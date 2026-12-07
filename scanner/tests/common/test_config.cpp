@@ -1,0 +1,47 @@
+#include <gtest/gtest.h>
+#include "common/config.hpp"
+#include "common/errors.hpp"
+#include <cmath>
+#include <fstream>
+using namespace scanner;
+static std::filesystem::path write_tmp(const std::string& s) {
+  auto p = std::filesystem::temp_directory_path() / ("cfg_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json");
+  std::ofstream(p) << s; return p;
+}
+TEST(Config, DefaultsWhenEmptyObject) {
+  auto c = load_config(write_tmp("{}"));
+  EXPECT_EQ(c.capture.frames_per_set, 3);
+  EXPECT_DOUBLE_EQ(c.board.square_x_mm, 22.0);
+  EXPECT_EQ(c.io.laser_gpio, 23);
+}
+TEST(Config, UnknownKeyIsErrorNamingKey) {
+  try { load_config(write_tmp(R"({"capture":{"frames_per_sett":3}})")); FAIL(); }
+  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("capture.frames_per_sett"), std::string::npos); }
+}
+TEST(Config, UnknownSectionIsError) {
+  try { load_config(write_tmp(R"({"captur":{}})")); FAIL(); }
+  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("captur"), std::string::npos); }
+}
+TEST(Config, TypeErrorNamesKey) {
+  try { load_config(write_tmp(R"({"io":{"laser_gpio":"x"}})")); FAIL(); }
+  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("io.laser_gpio"), std::string::npos); }
+}
+TEST(Config, MissingFileIsErrorNamingPath) {
+  try { load_config("/nonexistent/scanner.json"); FAIL(); }
+  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("/nonexistent/scanner.json"), std::string::npos); }
+}
+TEST(Config, ShippedDefaultFileLoads) {
+  Config c;
+  ASSERT_NO_THROW(c = load_config(std::filesystem::path(SCANNER_TEST_DATA) / "../../config/scanner.json"));
+  Config d;  // shipped file equals compiled-in defaults
+  EXPECT_EQ(c.profile.line_axis, d.profile.line_axis);
+  EXPECT_TRUE(std::isnan(c.peaks.sat_max_fwhm));
+  EXPECT_EQ(c.peaks.method, PeakMethod::Centroid);
+  EXPECT_EQ(c.capture.sessions_dir, d.capture.sessions_dir);
+}
+TEST(Config, EnumsParse) {
+  auto c = load_config(write_tmp(R"({"peaks":{"method":"gauss3"},"profile":{"line_axis":"rows"}})"));
+  EXPECT_EQ(c.peaks.method, PeakMethod::Gauss3);
+  EXPECT_EQ(c.profile.line_axis, LineAxis::Rows);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"method":"bogus"}})")), ConfigError);
+}

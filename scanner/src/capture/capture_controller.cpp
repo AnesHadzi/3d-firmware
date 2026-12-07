@@ -1,0 +1,180 @@
+#include "capture/capture_controller.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include "common/errors.hpp"
+namespace scanner {
+namespace {
+using clock = std::chrono::steady_clock;
+
+
+std::string stats_text(const PairerStats& s, int got0, int got1) {
+  char buf[200];
+  std::snprintf(buf, sizeof buf, "frames cam0=%d cam1=%d, pairs=%d, dropped cam0=%d cam1=%d, max |dt|=%.1f us",
+                got0, got1, s.pairs, s.dropped0, s.dropped1, double(s.max_abs_dt_ns) / 1000.0);
+  return buf;
+}
+}  // namespace
+
+CaptureController::CaptureController(Camera& cam0, Camera& cam1, PulseSource& pulses, OutputPin& laser, OutputPin& led, const CaptureConfig& cfg)
+    : c0_(cam0), c1_(cam1), pulses_(pulses), laser_(laser), led_(led), cfg_(cfg) {}
+
+CaptureController::~CaptureController() { all_off(); }
+
+namespace {
+// Calls a noexcept member on scope exit: stop_pulses on every exit from grab(), switch_off on every exit from a
+// capture action (laser off, LED off, pulses stopped).
+struct ExitCall { CaptureController* c; void (CaptureController::*f)() noexcept; ~ExitCall() { (c->*f)(); } };
+}  // namespace
+
+void CaptureController::check_running() const {
+  if (shutdown_.load()) throw CaptureError("shutting down");
+}
+void CaptureController::set_pins(bool laser, bool led) {
+  std::lock_guard<std::mutex> l(hw_m_);
+  check_running();
+  pulses_.stop();               // pins switch only while the pulses are stopped
+  laser_.set(laser);
+  led_.set(led);
+}
+void CaptureController::start_pulses() {
+  std::lock_guard<std::mutex> l(hw_m_);
+  check_running();
+  pulses_.start(cfg_.fps, cfg_.exposure_us);
+}
+void CaptureController::stop_pulses() noexcept {
+  std::lock_guard<std::mutex> l(hw_m_);
+  try { pulses_.stop(); } catch (...) {}
+}
+
+void CaptureController::start_cameras() {
+  CameraSettings s;
+  s.gain = cfg_.gain;
+  c0_.start(s);
+  try { c1_.start(s); }
+  catch (...) { c0_.stop(); throw; }
+}
+
+GrabResult CaptureController::grab(int n) {
+  if (n <= 0) throw CaptureError("grab: number of pairs must be > 0");
+  if (!(cfg_.fps > 0)) throw CaptureError("grab: fps must be > 0");
+  Camera* cams[2] = {&c0_, &c1_};
+  c0_.flush();
+  c1_.flush();
+  Pairer pairer(int64_t(cfg_.pair_tolerance_us) * 1000);
+  pairer.reset();
+  GrabResult res;
+  int got[2] = {0, 0};
+
+  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / cfg_.fps));
+  const auto limit = (2 * n + 5) * period;                        // 2n+5 pulse periods
+  const auto frame_timeout = std::chrono::milliseconds(cfg_.frame_timeout_ms);
+  // Wait slice when nothing is queued: short against the frame period, so neither camera's queue starves.
+  auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(period / 4);
+  slice = std::clamp(slice, std::chrono::milliseconds(1), std::chrono::milliseconds(20));
+
+  start_pulses();
+  ExitCall guard{this, &CaptureController::stop_pulses};
+  const auto t0 = clock::now();
+  auto t_first = clock::time_point::max();                         // when both cameras have delivered a frame
+  int next = 0;
+
+  auto handle = [&](int i, Frame&& f) {
+    f.cam = i;
+    ++got[i];
+    if (t_first == clock::time_point::max() && got[0] > 0 && got[1] > 0) t_first = clock::now();
+    pairer.push(std::move(f));
+  };
+
+  while (int(res.pairs.size()) < n) {
+    check_running();            // all_off() from another thread ends the capture at once
+    bool any = false;
+    for (int i = 0; i < 2; ++i)
+      while (auto f = cams[i]->wait_frame(std::chrono::milliseconds(0))) { handle(i, std::move(*f)); any = true; }
+    if (!any) {
+      if (auto f = cams[next]->wait_frame(slice)) handle(next, std::move(*f));
+      next ^= 1;
+    }
+    while (int(res.pairs.size()) < n) {
+      auto p = pairer.pop();
+      if (!p) break;
+      res.pairs.push_back(std::move(*p));
+    }
+    if (int(res.pairs.size()) >= n) break;
+
+    const auto now = clock::now();
+    if (now - t0 >= frame_timeout && (got[0] == 0 || got[1] == 0)) {
+      std::string which = got[0] == 0 && got[1] == 0 ? "cam0 and cam1" : got[0] == 0 ? "cam0" : "cam1";
+      throw CaptureError("no frames from " + which + " within " + std::to_string(cfg_.frame_timeout_ms) +
+                         " ms: check trigger wiring / trigger mode (" + stats_text(pairer.stats(), got[0], got[1]) + ")");
+    }
+    // The first frames may lag the first pulse by pipeline latency (bounded by frame_timeout_ms, after which
+    // a silent camera is reported above): count the 2n+5 periods from when both cameras have delivered.
+    const auto ref = std::min(t_first, t0 + frame_timeout);
+    if (now - ref >= limit)
+      throw CaptureError("only " + std::to_string(res.pairs.size()) + " of " + std::to_string(n) + " pairs after " +
+                         std::to_string(2 * n + 5) + " pulse periods: " + stats_text(pairer.stats(), got[0], got[1]));
+  }
+  res.stats = pairer.stats();
+  return res;
+}
+
+StereoPair CaptureController::snapshot(bool laser, bool led) {
+  ExitCall off{this, &CaptureController::switch_off};
+  set_pins(laser, led);
+  return std::move(grab(1).pairs.front());
+}
+
+namespace {
+void check_free_space(const Session& s, double min_gb) {
+  const double gb = free_space_gb(s.dir());
+  if (gb < min_gb) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.2f GB free, need %.2f GB", gb, min_gb);
+    throw CaptureError("not enough free space in " + s.dir().string() + ": " + buf);
+  }
+}
+}  // namespace
+
+std::filesystem::path CaptureController::calib_pair(Session& s) {
+  check_free_space(s, cfg_.min_free_gb);
+  ExitCall off{this, &CaptureController::switch_off};
+  set_pins(false, cfg_.led_for_calib);
+  GrabResult r = grab(1);
+  PairMeta m{FrameType::Calib, -1, 0, cfg_.exposure_us, cfg_.gain, cfg_.fps};
+  return s.save_pair(r.pairs.front(), m);
+}
+
+std::vector<std::filesystem::path> CaptureController::stop_set(Session& s, int step, int n) {
+  const int count = n > 0 ? n : cfg_.frames_per_set;
+  if (count <= 0) throw CaptureError("stop_set: frames per set must be > 0");
+  check_free_space(s, cfg_.min_free_gb);
+  ExitCall off{this, &CaptureController::switch_off};
+  struct Block { FrameType type; bool laser, led; };
+  const Block blocks[] = {{FrameType::LaserOn, true, false}, {FrameType::LaserOff, false, false}, {FrameType::Marker, false, true}};
+  std::vector<std::filesystem::path> saved;
+  for (const Block& b : blocks) {
+    set_pins(b.laser, b.led);
+    GrabResult r = grab(count);
+    for (int i = 0; i < count; ++i) {
+      PairMeta m{b.type, step, i, cfg_.exposure_us, cfg_.gain, cfg_.fps};
+      saved.push_back(s.save_pair(r.pairs[size_t(i)], m));
+    }
+  }
+  return saved;
+}
+
+void CaptureController::switch_off() noexcept {
+  std::lock_guard<std::mutex> l(hw_m_);
+  try { pulses_.stop(); } catch (...) {}
+  try { laser_.set(false); } catch (...) {}
+  try { led_.set(false); } catch (...) {}
+}
+
+void CaptureController::all_off() noexcept {
+  shutdown_.store(true);        // set before taking the lock: a grab() loop stops at its next check
+  switch_off();                 // under hw_m_: no set_pins / start_pulses can interleave, and none can follow
+}
+}  // namespace scanner

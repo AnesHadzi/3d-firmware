@@ -1,0 +1,2 @@
+#pragma once
+#define SCANNER_VERSION "@PROJECT_VERSION@"

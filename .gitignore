@@ -1,0 +1,20 @@
+# Build outputs
+scanner/build*/
+scanner/dist/
+os/.work/
+os/deploy/
+
+# Secrets and local credentials
+credentials.txt
+*.pem
+*_key
+*_key.pub
+
+# Agent workspace (development record, kept locally)
+.sdd/
+
+# OS / editor
+.DS_Store
+*.swp
+.vscode/
+.idea/

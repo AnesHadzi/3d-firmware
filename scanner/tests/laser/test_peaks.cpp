@@ -1,0 +1,142 @@
+#include <gtest/gtest.h>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <opencv2/imgcodecs.hpp>
+#include <nlohmann/json.hpp>
+#include "laser/peaks.hpp"
+using namespace scanner;
+using nlohmann::json;
+
+namespace {
+const std::string kDir = std::string(SCANNER_TEST_DATA) + "/peaks/";
+
+Image16 load_pgm(const std::string& path) {
+  cv::Mat m = cv::imread(path, cv::IMREAD_UNCHANGED);
+  EXPECT_FALSE(m.empty()) << path;
+  EXPECT_EQ(m.type(), CV_16UC1) << path;
+  Image16 im(m.cols, m.rows);
+  for (int y = 0; y < m.rows; ++y)
+    for (int x = 0; x < m.cols; ++x) im.at(x, y) = m.at<uint16_t>(y, x);
+  return im;
+}
+
+PeakParams params_from(const json& j) {
+  PeakParams p;
+  p.threshold = j["threshold"]; p.min_contrast = j["min_contrast"];
+  p.second_peak_ratio = j["second_peak_ratio"]; p.split_radius = j["split_radius"];
+  p.far_peak_ratio = j["far_peak_ratio"]; p.max_asymmetry = j["max_asymmetry"];
+  p.asym_slack = j["asym_slack"]; p.max_run = j["max_run"]; p.auto_fwhm = j["auto_fwhm"];
+  p.sat_level = j["sat_level"];
+  p.sat_max_fwhm = j["sat_max_fwhm"].is_null() ? NAN : j["sat_max_fwhm"].get<double>();
+  const std::string m = j["method"];
+  p.method = m == "gauss3" ? PeakMethod::Gauss3 : m == "auto" ? PeakMethod::Auto : PeakMethod::Centroid;
+  return p;
+}
+
+void check_case(const std::string& name) {
+  json j;
+  { std::ifstream f(kDir + name + ".json"); ASSERT_TRUE(f.good()) << name; f >> j; }
+  Image16 on = load_pgm(kDir + name + "_on.pgm");
+  Image16 off;
+  if (j["has_off"].get<bool>()) off = load_pgm(kDir + name + "_off.pgm");
+  Peaks pk = find_peaks(on, off.empty() ? nullptr : &off, params_from(j["params"]), LineAxis::Rows);
+  ASSERT_EQ(pk.size(), j["reason"].size());
+  int ok_lines = 0;
+  for (size_t i = 0; i < pk.size(); ++i) {
+    SCOPED_TRACE(name + " line " + std::to_string(i));
+    ASSERT_EQ(int(pk.reason[i]), j["reason"][i].get<int>());
+    ASSERT_EQ(pk.col[i], j["col"][i].get<int>());
+    ASSERT_EQ(int(pk.clipped[i]), j["clipped"][i].get<int>());
+    ASSERT_EQ(pk.width[i], j["width"][i].get<int>());
+    if (pk.reason[i] == Reason::Ok) {
+      ++ok_lines;
+      ASSERT_FALSE(j["pos"][i].is_null());
+      ASSERT_NEAR(pk.pos[i], j["pos"][i].get<double>(), 0.01);
+      ASSERT_NEAR(pk.fwhm[i], j["fwhm"][i].get<double>(), 0.01);
+    } else {
+      ASSERT_TRUE(std::isnan(pk.pos[i]));
+      ASSERT_TRUE(j["pos"][i].is_null());
+    }
+  }
+  std::cout << name << ": " << ok_lines << "/" << pk.size() << " ok lines compared\n";
+}
+
+Image16 synth(int w, int h, bool vertical_line, uint32_t seed) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> noise(0, 4);
+  Image16 im(w, h);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      double c = vertical_line ? 0.5 * w + 30 * std::sin(y / 40.0) : 0.5 * h + 30 * std::sin(x / 40.0);
+      double d = vertical_line ? x - c : y - c;
+      double v = 40 + 600 * std::exp(-0.5 * d * d / 2.0) + noise(rng);
+      im.at(x, y) = uint16_t(std::clamp(v, 0.0, 1023.0));
+    }
+  return im;
+}
+}  // namespace
+
+#define GOLDEN(id, name) TEST(Peaks, Golden_##id) { check_case(name); }
+GOLDEN(gauss_w1_5, "gauss_w1.5")
+GOLDEN(gauss_w3, "gauss_w3")
+GOLDEN(gauss_w5, "gauss_w5")
+GOLDEN(gauss_w8, "gauss_w8")
+GOLDEN(clipped_w2, "clipped_w2")
+GOLDEN(clipped_w7, "clipped_w7")
+GOLDEN(split, "split")
+GOLDEN(lopsided, "lopsided")
+GOLDEN(dark, "dark")
+GOLDEN(with_background, "with_background")
+GOLDEN(method_gauss3_w2, "method_gauss3_w2")
+GOLDEN(method_auto_w2, "method_auto_w2")
+GOLDEN(method_auto_w6, "method_auto_w6")
+
+TEST(Peaks, ColsAxisEqualsTransposedRows) {
+  Image16 a = load_pgm(kDir + "gauss_w3_on.pgm");
+  Image16 t(a.height, a.width);
+  for (int y = 0; y < a.height; ++y)
+    for (int x = 0; x < a.width; ++x) t.at(y, x) = a.at(x, y);
+  PeakParams p;
+  Peaks r = find_peaks(a, nullptr, p, LineAxis::Rows);
+  Peaks c = find_peaks(t, nullptr, p, LineAxis::Cols);
+  ASSERT_EQ(r.size(), c.size());
+  EXPECT_EQ(c.axis, LineAxis::Cols);
+  for (size_t i = 0; i < r.size(); ++i) {
+    EXPECT_EQ(r.reason[i], c.reason[i]);
+    EXPECT_EQ(r.col[i], c.col[i]);
+    if (r.reason[i] == Reason::Ok) { EXPECT_DOUBLE_EQ(r.pos[i], c.pos[i]); }
+  }
+}
+
+TEST(Peaks, AllDarkGivesNoLaserEverywhere) {
+  Image16 im(300, 50, 30);
+  Peaks pk = find_peaks(im, nullptr, PeakParams{}, LineAxis::Rows);
+  for (size_t i = 0; i < pk.size(); ++i) {
+    EXPECT_EQ(pk.reason[i], Reason::NoLaser);
+    EXPECT_TRUE(std::isnan(pk.pos[i]));
+  }
+}
+
+TEST(Peaks, LineAtImageEdgeIsNoLaser) {
+  Image16 im(100, 20, 40);
+  for (int y = 0; y < 20; ++y) { im.at(1, y) = 800; im.at(0, y) = 300; im.at(2, y) = 300; }
+  Peaks pk = find_peaks(im, nullptr, PeakParams{}, LineAxis::Rows);
+  for (size_t i = 0; i < pk.size(); ++i) EXPECT_EQ(pk.reason[i], Reason::NoLaser);
+}
+
+TEST(Peaks, FullFrameTiming) {
+  Image16 im = synth(1456, 1088, false, 7);  // horizontal line -> one peak per column
+  PeakParams p;
+  find_peaks(im, nullptr, p, LineAxis::Cols);  // warm-up
+  auto t0 = std::chrono::steady_clock::now();
+  Peaks pk = find_peaks(im, nullptr, p, LineAxis::Cols);
+  double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::cout << "find_peaks 1456x1088 Cols: " << ms << " ms\n";
+  int ok = 0;
+  for (auto r : pk.reason) ok += r == Reason::Ok;
+  EXPECT_GT(ok, 1400);
+  EXPECT_LT(ms, 100.0);
+}

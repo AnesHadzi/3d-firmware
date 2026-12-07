@@ -1,0 +1,142 @@
+# scanner: device program for the Pi 5
+
+C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardware-triggered stereo pairs from two IMX296 cameras, calibrates the rig, fits the laser plane and writes laser-line profiles as point clouds. Units: mm for 3D, pixels for images, us for exposure, ns for timestamps. Frames are 10-bit values (0-1023) in uint16, full sensor 1456x1088, never rotated in storage. The rig frame is the cam0 camera frame; stereo extrinsics follow OpenCV: `X_cam1 = R * X_cam0 + T`.
+
+## Module map (`src/`)
+| Folder | Role |
+|---|---|
+| `common/` | `Config` (strict: unknown keys are an error), `Image16`, errors, version |
+| `io/` | PWM trigger (sysfs), GPIO pins (libgpiod), trigger-mode kernel parameter, fake pulse source |
+| `camera/` | `Camera` interface, libcamera backend (raw R16), fake camera for tests |
+| `stereo/` | `Pairer`: matches frames of the two cameras by timestamp |
+| `capture/` | `CaptureController`: snapshot, calib pair, stop set; every exit path turns laser and LED off and stops the PWM |
+| `storage/` | Sessions on disk, 16-bit PNG I/O, config snapshot for `session.json` |
+| `laser/` | Sub-pixel laser peak finder (thresholds in 10-bit units) |
+| `calib/` | ChArUco detection, camera and stereo calibration, laser plane fit, `calib.json` I/O |
+| `geometry/` | Rays, triangulation, plane, PLY writer and reader |
+| `profile/` | Per-stop profile from laser-on minus laser-off pairs |
+| `cli/` | Subcommands, signal handling, hardware setup |
+
+## Build and test
+Everything runs in a container.
+
+    docker/build.sh image                        # build the toolchain image
+    docker/build.sh build                        # compile (arm64)
+    docker/build.sh test                         # run all tests; add ctest args, e.g. -R Cli
+    docker/build.sh package                      # dist/scanner_<version>_arm64.deb
+
+`BUILD_DIR=<name>` selects the build directory (default `build`).
+
+## Commands
+`scanner [--config PATH] [--verbose] <command>`; the default config is `/etc/scanner/scanner.json`.
+
+| Command | What it does |
+|---|---|
+| `status` | Cameras, trigger mode, PWM (chip, channel state, `export` writable by this user), GPIO, disk, calibration. Read-only. Missing calibration is WARN only |
+| `off` | Laser and LED GPIOs low, PWM channel disabled if it is exported and enabled. Needs no cameras and does not touch `trigger_mode`. **If the laser is on after a crash, run `scanner off`** |
+| `snapshot [--exp-us N] [--gain G] [--laser] [--led] [--out DIR]` | One pair as `DIR/snapshot_cam0.png` and `snapshot_cam1.png` (default `DIR` `/tmp/scanner`), 8-bit (value >> 2), rotated 90 deg clockwise for viewing, plus stats on stdout. Only these previews are rotated; frames stored in sessions never are |
+| `session new <name>` / `session list` | Create and select a session / list them (`*` = current) |
+| `calib-pair` | One calibration pair (laser off) into the current session |
+| `stop-set --step K [--n N]` | N laser-on, N laser-off and N LED pairs for stop K |
+| `calibrate <session>` | Stereo calibration into `calib.json` (laser plane cleared) |
+| `fit-plane <session>` | Laser plane from the session's stop-sets, added to `calib.json` |
+| `profile <session> [--step K]` | Profiles per stop. Works without a laser plane (before `fit-plane`): then only two-camera points, with a warning |
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | OK |
+| 1 | Hardware, capture or I/O error; a FAIL line in `status`; `off` could not switch everything off; no `laser_on` pairs for `fit-plane` / `profile` |
+| 2 | Command line error (CLI11) |
+| 3 | `scanner.json` missing or invalid |
+| 4 | `calibrate` or `fit-plane` failed (report still written), or another calibration error |
+| 5 | `calib.json` missing (`fit-plane`, `profile`) |
+
+A process killed by SIGINT, SIGTERM, SIGHUP or SIGQUIT first switches laser, LED and PWM off and then dies by that signal (exit status 128 + signal in the shell). SIGPIPE is ignored, so a closed output pipe ends the command with an error and the normal cleanup. Only SIGKILL (or a power loss) can leave the laser on: run `scanner off`. From boot, the firmware drives GPIO 23 and 24 low (`gpio=23,24=op,dl` in `config.txt`).
+
+## Permissions and installed files
+`scanner` runs as user `scanner` without sudo. The user is in groups `video` (cameras), `gpio` (GPIO chip and PWM sysfs). The .deb installs:
+
+| File | Purpose |
+|---|---|
+| `/usr/bin/scanner` | The program |
+| `/etc/scanner/scanner.json` | Config (conffile) |
+| `/usr/lib/scanner/hw_check.sh` | On-device hardware checklist; run as `scanner`, not root (it refuses uid 0); output goes to a new `mktemp -d` directory (or `OUT=`) |
+| `/etc/udev/rules.d/99-scanner-pwm.rules` | Gives group `gpio` write access to `/sys/class/pwm/pwmchipN` and the exported `pwmN/` (conffile). Raspberry Pi OS's `/usr/lib/udev/rules.d/99-com.rules` already has the same rule; this is a fallback |
+| `/usr/lib/tmpfiles.d/scanner.conf` | Creates `/var/lib/scanner`, `sessions/` and `calib/` (0775, owner `scanner`) at boot if they are missing. The image's stage also creates them at build time |
+
+udev changes the group of `pwmN/` a moment after the export, so the first `start` after boot retries permission errors for up to 1 s.
+
+## Config keys (`config/scanner.json`, installed as `/etc/scanner/scanner.json`)
+| Key | Default | Meaning |
+|---|---|---|
+| `capture.exposure_us` | 2000 | Exposure |
+| `capture.gain` | 1.0 | Analogue gain |
+| `capture.fps` | 10 | Trigger rate |
+| `capture.frames_per_set` | 3 | Pairs per block in a stop-set |
+| `capture.pair_tolerance_us` | 1000 | Max timestamp difference of a pair |
+| `capture.frame_timeout_ms` | 2000 | Per-camera frame timeout |
+| `capture.led_for_calib` | false | LED on during calib pairs |
+| `capture.min_free_gb` | 1.0 | Refuse to capture below this free space |
+| `capture.sessions_dir` | `/var/lib/scanner/sessions` | Session root |
+| `capture.calib_dir` | `/var/lib/scanner/calib` | Calibration output |
+| `capture.libcamera_config` | `/etc/scanner/libcamera-timeout.yaml` | libcamera pipeline config |
+| `io.pwm_sysfs` | `/sys/class/pwm` | PWM sysfs root |
+| `io.pwm_device_suffix` | `1f00098000.pwm` | Suffix of the PWM chip's device link |
+| `io.pwm_channel` | 2 | PWM channel (GPIO18) |
+| `io.gpio_chip_label` | `pinctrl-rp1` | GPIO chip, found by label |
+| `io.laser_gpio` / `io.led_gpio` | 23 / 24 | Laser gate and LED pins |
+| `io.trigger_mode_param` | `/sys/module/imx296/parameters/trigger_mode` | Kernel parameter for external trigger |
+| `io.cam0_id_match` / `io.cam1_id_match` | `i2c@88000` / `i2c@80000` | Camera id substrings |
+| `board.cols` / `board.rows` | 11 / 8 | ChArUco squares |
+| `board.square_x_mm` / `board.square_y_mm` | 22.0 / 22.0 | Square size |
+| `board.marker_ratio` | 0.75 | Marker to square ratio |
+| `board.dictionary` | `DICT_4X4_1000` | ArUco dictionary |
+| `board.legacy_pattern` | false | OpenCV legacy ChArUco layout |
+| `limits.max_cam_rms_px` / `limits.max_stereo_rms_px` | 0.3 / 0.5 | RMS limits |
+| `limits.axis_angle_deg` / `limits.axis_angle_tol_deg` | 60 / 5 | Expected angle between camera axes and tolerance |
+| `limits.min_coverage` | 0.75 | Minimum image coverage of the board poses |
+| `limits.min_corners` | 12 | Minimum ChArUco corners per image |
+| `limits.min_images_per_cam` / `limits.min_pairs` | 10 / 8 | Minimum usable images |
+| `limits.outlier_factor` | 3.0 | Outlier rejection factor |
+| `peaks.threshold` | 160 | Peak threshold (10-bit units) |
+| `peaks.min_contrast` | 2.0 | Minimum peak contrast |
+| `peaks.second_peak_ratio` / `peaks.split_radius` / `peaks.far_peak_ratio` | 0.5 / 40 / 0.8 | Split-line detection |
+| `peaks.max_asymmetry` / `peaks.asym_slack` | 2.0 / 0.15 | Lopsided-peak rejection |
+| `peaks.max_run` | 40 | Maximum width of a peak run |
+| `peaks.method` | `centroid` | Sub-pixel method |
+| `peaks.auto_fwhm` | 4.0 | FWHM for the automatic window |
+| `peaks.sat_level` / `peaks.sat_max_fwhm` | 1023 / null | Saturation handling |
+| `profile.line_axis` | `cols` | Direction of the laser line in the image (check on the real rig) |
+| `profile.match_radius_px` | 3.0 | Cross-camera match radius |
+| `profile.plane_reject_sigma` | 3.0 | Reject points this far from the plane |
+| `profile.ransac_inlier_mm` / `profile.ransac_iters` | 0.1 / 500 | Plane fit RANSAC |
+
+## File formats
+### Session
+`/var/lib/scanner/sessions/<YYYY-MM-DD_HHMM>_<name>/` (a `_2`, `_3` suffix on a name clash). The path of the current one is in `/var/lib/scanner/current_session`.
+
+    session.json                 name, created, software_version, config snapshot, camera_ids (after first capture)
+    NNNN_<type>[_stepKKK]_<index>/
+        cam0.png, cam1.png       16-bit grayscale PNG, values 0-1023, sensor orientation
+        pair.json
+    profiles/stepKKK.ply, stepKKK.json    after `scanner profile`
+
+`<type>` is `calib`, `laser_on`, `laser_off`, `marker` (LED) or `snapshot`. NNNN counts up through the session. Examples: `0001_calib_0`, `0002_laser_on_step003_1`.
+
+### pair.json
+`type, step (-1 for calib), index, t_cam0_ns, t_cam1_ns, dt_us, seq_cam0, seq_cam1, exposure_us, gain, fps`.
+
+### calib.json
+`/var/lib/scanner/calib/calib.json`. A new calibration moves the previous file to `calib_<timestamp>.json`; each `calibrate` or `fit-plane` run writes its report (`calib_report.txt` or `plane_report.txt`, plus overlays) to `calib/<timestamp>/`.
+- `version, created, software_version`
+- `board`: `rows, cols, square_x_mm, square_y_mm, marker_ratio, dict, legacy_pattern`
+- `cam0`, `cam1`: `K` (3x3), `dist`, `size`, `rms`
+- `stereo`: `R`, `T` (mm), `rms`, `baseline_mm`, `axis_angle_deg`
+- `laser_plane`: `null` until `fit-plane`, then `n` (unit normal), `d`, `rms_mm`, `n_points`, `date`; the plane is `n . X = d` in the rig frame
+
+### Profile
+`stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source`. A stop with no laser gives a valid empty PLY.
+
+`stepKKK.json`: `step, points, two_cam, one_cam0, one_cam1, rejected_plane, unmatched, plane_drift_mm, gap_mean_mm` (null if not finite), `reasons_cam0` and `reasons_cam1` (counts of `Ok, NoLaser, Split, Lopsided, TooWide, Saturated`), `elapsed_ms`.

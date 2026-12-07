@@ -1,0 +1,137 @@
+#include "common/config.hpp"
+#include <cmath>
+#include <fstream>
+#include <set>
+#include <nlohmann/json.hpp>
+#include "common/errors.hpp"
+
+namespace scanner {
+namespace {
+using json = nlohmann::json;
+
+// Walks one JSON object against a known schema; finish() rejects keys that were never read.
+class Reader {
+public:
+  Reader(const json& obj, std::string path, const std::string& file) : obj_(obj), path_(std::move(path)), file_(file) {
+    if (!obj.is_object()) fail(path_.empty() ? "<root>" : path_, "expected an object");
+  }
+  std::string full(const std::string& key) const { return path_.empty() ? key : path_ + "." + key; }
+  [[noreturn]] void fail(const std::string& key, const std::string& what) const {
+    throw ConfigError("key '" + key + "' in " + file_ + ": " + what);
+  }
+  const json* find(const std::string& key) {
+    seen_.insert(key);
+    auto it = obj_.find(key);
+    return it == obj_.end() ? nullptr : &*it;
+  }
+  void get(const std::string& key, double& out) {
+    if (auto* v = find(key)) { if (!v->is_number()) fail(full(key), "expected a number"); out = v->get<double>(); }
+  }
+  void get(const std::string& key, int& out) {
+    if (auto* v = find(key)) { if (!v->is_number_integer()) fail(full(key), "expected an integer"); out = v->get<int>(); }
+  }
+  void get(const std::string& key, bool& out) {
+    if (auto* v = find(key)) { if (!v->is_boolean()) fail(full(key), "expected true or false"); out = v->get<bool>(); }
+  }
+  void get(const std::string& key, std::string& out) {
+    if (auto* v = find(key)) { if (!v->is_string()) fail(full(key), "expected a string"); out = v->get<std::string>(); }
+  }
+  // null means NaN (nlohmann serializes NaN as null).
+  void get_nan(const std::string& key, double& out) {
+    if (auto* v = find(key)) {
+      if (v->is_null()) out = NAN;
+      else if (v->is_number()) out = v->get<double>();
+      else fail(full(key), "expected a number or null");
+    }
+  }
+  template <class E>
+  void get_enum(const std::string& key, E& out, std::initializer_list<std::pair<const char*, E>> choices) {
+    if (auto* v = find(key)) {
+      std::string names;
+      if (v->is_string()) {
+        for (auto& c : choices) if (v->get<std::string>() == c.first) { out = c.second; return; }
+      }
+      for (auto& c : choices) names += (names.empty() ? "\"" : "|\"") + std::string(c.first) + "\"";
+      fail(full(key), "expected one of " + names);
+    }
+  }
+  Reader section(const std::string& key) {
+    auto* v = find(key);
+    static const json empty = json::object();
+    return Reader(v ? *v : empty, full(key), file_);
+  }
+  void finish() const {
+    for (auto it = obj_.begin(); it != obj_.end(); ++it)
+      if (!seen_.count(it.key()))
+        throw ConfigError("unknown key '" + full(it.key()) + "' in " + file_);
+  }
+private:
+  const json& obj_; std::string path_; const std::string& file_; std::set<std::string> seen_;
+};
+}  // namespace
+
+Config load_config(const std::filesystem::path& file) {
+  const std::string name = file.string();
+  std::ifstream in(file);
+  if (!in) throw ConfigError("cannot open config file " + name);
+  json root;
+  try { root = json::parse(in); }
+  catch (const json::parse_error& e) { throw ConfigError("cannot parse config file " + name + ": " + e.what()); }
+
+  Config c;
+  Reader top(root, "", name);
+  {
+    auto r = top.section("capture"); auto& x = c.capture;
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("fps", x.fps);
+    r.get("frames_per_set", x.frames_per_set); r.get("pair_tolerance_us", x.pair_tolerance_us);
+    r.get("frame_timeout_ms", x.frame_timeout_ms); r.get("led_for_calib", x.led_for_calib);
+    r.get("min_free_gb", x.min_free_gb); r.get("sessions_dir", x.sessions_dir);
+    r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config);
+    r.finish();
+  }
+  {
+    auto r = top.section("io"); auto& x = c.io;
+    r.get("pwm_sysfs", x.pwm_sysfs); r.get("pwm_device_suffix", x.pwm_device_suffix);
+    r.get("pwm_channel", x.pwm_channel); r.get("gpio_chip_label", x.gpio_chip_label);
+    r.get("laser_gpio", x.laser_gpio); r.get("led_gpio", x.led_gpio);
+    r.get("trigger_mode_param", x.trigger_mode_param);
+    r.get("cam0_id_match", x.cam0_id_match); r.get("cam1_id_match", x.cam1_id_match);
+    r.finish();
+  }
+  {
+    auto r = top.section("board"); auto& x = c.board;
+    r.get("cols", x.cols); r.get("rows", x.rows); r.get("square_x_mm", x.square_x_mm);
+    r.get("square_y_mm", x.square_y_mm); r.get("marker_ratio", x.marker_ratio);
+    r.get("dictionary", x.dictionary); r.get("legacy_pattern", x.legacy_pattern);
+    r.finish();
+  }
+  {
+    auto r = top.section("limits"); auto& x = c.limits;
+    r.get("max_cam_rms_px", x.max_cam_rms_px); r.get("max_stereo_rms_px", x.max_stereo_rms_px);
+    r.get("axis_angle_deg", x.axis_angle_deg); r.get("axis_angle_tol_deg", x.axis_angle_tol_deg);
+    r.get("min_coverage", x.min_coverage); r.get("min_corners", x.min_corners);
+    r.get("min_images_per_cam", x.min_images_per_cam); r.get("min_pairs", x.min_pairs);
+    r.get("outlier_factor", x.outlier_factor);
+    r.finish();
+  }
+  {
+    auto r = top.section("peaks"); auto& x = c.peaks;
+    r.get("threshold", x.threshold); r.get("min_contrast", x.min_contrast);
+    r.get("second_peak_ratio", x.second_peak_ratio); r.get("split_radius", x.split_radius);
+    r.get("far_peak_ratio", x.far_peak_ratio); r.get("max_asymmetry", x.max_asymmetry);
+    r.get("asym_slack", x.asym_slack); r.get("max_run", x.max_run);
+    r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}});
+    r.get("auto_fwhm", x.auto_fwhm); r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
+    r.finish();
+  }
+  {
+    auto r = top.section("profile"); auto& x = c.profile;
+    r.get_enum("line_axis", x.line_axis, {{"rows", LineAxis::Rows}, {"cols", LineAxis::Cols}});
+    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma);
+    r.get("ransac_inlier_mm", x.ransac_inlier_mm); r.get("ransac_iters", x.ransac_iters);
+    r.finish();
+  }
+  top.finish();
+  return c;
+}
+}  // namespace scanner

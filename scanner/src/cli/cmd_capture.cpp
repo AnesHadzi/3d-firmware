@@ -1,0 +1,43 @@
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include "capture/capture_controller.hpp"
+#include "cli/cli_util.hpp"
+#include "cli/commands.hpp"
+#include "cli/hardware.hpp"
+#include "common/errors.hpp"
+namespace fs = std::filesystem;
+namespace scanner {
+namespace {
+double pair_dt_us(const fs::path& folder) {
+  std::ifstream in(folder / "pair.json");
+  nlohmann::json j;
+  try { in >> j; return j.at("dt_us").get<double>(); } catch (...) { return NAN; }
+}
+}  // namespace
+
+int run_calib_pair(const Config& cfg) {
+  Session s = Session::current(cfg.capture.sessions_dir);
+  with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware& hw) {
+    record_camera_ids(s.dir(), hw.cam0->id(), hw.cam1->id());
+    const fs::path f = ctl.calib_pair(s);
+    std::printf("saved %s (dt_us=%.1f)\n", f.string().c_str(), pair_dt_us(f));
+  });
+  return kExitOk;
+}
+
+int run_stop_set(const Config& cfg, int step, int n) {
+  if (step < 0) throw CaptureError("--step must be >= 0");
+  Session s = Session::current(cfg.capture.sessions_dir);
+  with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware& hw) {
+    record_camera_ids(s.dir(), hw.cam0->id(), hw.cam1->id());
+    const std::vector<fs::path> saved = ctl.stop_set(s, step, n);
+    double max_dt = 0;
+    for (const fs::path& f : saved) max_dt = std::max(max_dt, std::abs(pair_dt_us(f)));
+    std::printf("step %03d: saved %zu pairs in %s (max |dt_us|=%.1f)\n", step, saved.size(), s.dir().string().c_str(), max_dt);
+  });
+  return kExitOk;
+}
+}  // namespace scanner

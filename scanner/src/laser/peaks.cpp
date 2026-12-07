@@ -1,0 +1,160 @@
+#include "laser/peaks.hpp"
+#include <algorithm>
+#include <stdexcept>
+// Faithful per-line port of oak4dpr laserline.find_peaks (vectorized numpy -> one scalar routine per line).
+namespace scanner {
+namespace {
+
+constexpr double kInf = INFINITY;
+
+// np.median on a scratch copy (mean of the two middle values for even counts), float32 like numpy.
+float median_f32(std::vector<float>& tmp, const float* v, int n) {
+  tmp.assign(v, v + n);
+  const int mid = n / 2;
+  std::nth_element(tmp.begin(), tmp.begin() + mid, tmp.end());
+  float hi = tmp[mid];
+  if (n % 2) return hi;
+  float lo = *std::max_element(tmp.begin(), tmp.begin() + mid);
+  return float((double(lo) + double(hi)) * 0.5);  // numpy mean of float32 pair
+}
+
+struct LineOut {
+  double pos = NAN, value = 0, fwhm = NAN;
+  int width = 0, col = 0;
+  Reason reason = Reason::NoLaser;
+  uint8_t clipped = 0;
+};
+
+// im: processed intensities (float32, background removed), raw: raw values (float32), n = line length.
+LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams& p, std::vector<float>& tmp) {
+  LineOut o;
+  // argmax (first max, like numpy)
+  int xi = 0;
+  for (int i = 1; i < n; ++i) if (im[i] > im[xi]) xi = i;
+  const float peak = im[xi];
+  const float med = median_f32(tmp, im, n);
+  o.col = xi;
+
+  const int W = std::max(p.max_run, 0);
+  auto val = [&](int off) -> float {  // vals[offs]: zero outside the image
+    int c = xi + off;
+    return (c >= 0 && c < n) ? im[c] : 0.0f;
+  };
+  const float halfpk = 0.5f * peak;
+  // left/right run lengths: consecutive offsets with vals >= 0.5*peak
+  int left = 0, right = 0;
+  while (left < W && val(-(left + 1)) >= halfpk) ++left;
+  while (right < W && val(right + 1) >= halfpk) ++right;
+  const int width = left + right + 1;
+
+  // centroid of the top half, run only (float32 accumulation order is a sum over offsets ascending)
+  double s = 0, sw = 0;  // numpy sums float32 pairwise; double here, differences are far below 1e-3
+  for (int off = -left; off <= right; ++off) {
+    float wt = std::max(val(off) - halfpk, 0.0f);
+    s += wt;
+    sw += double(wt) * off;
+  }
+  double x = (s > 0) ? xi + sw / s : (sw == 0 ? NAN : (sw > 0 ? kInf : -kInf));
+
+  // sub-pixel FWHM
+  auto vclip = [&](int off) { return val(std::clamp(off, -W, W)); };
+  const float lo_in = vclip(-left), lo_out = vclip(-left - 1);
+  const float ro_in = vclip(right), ro_out = vclip(right + 1);
+  auto frac = [&](float outv, float inv) -> double {
+    double f = (double(halfpk) - outv) / (double(inv) - outv);
+    if (std::isnan(f)) return NAN;
+    return std::clamp(f, 0.0, 1.0);
+  };
+  const double fl = frac(lo_out, lo_in), fr = frac(ro_out, ro_in);
+  double fwhm = (right + 1 - fr) - (-left - 1 + fl);
+  if (!std::isfinite(fwhm)) fwhm = double(width);
+
+  // gauss3 / auto
+  if (p.method == PeakMethod::Gauss3 || p.method == PeakMethod::Auto) {
+    const bool use = (p.method == PeakMethod::Auto) ? fwhm < p.auto_fwhm : true;
+    auto g = [&](int c) { return std::max(im[std::clamp(c, 0, n - 1)] - med, 0.5f); };
+    const float a = g(xi - 1), b = g(xi), c = g(xi + 1);
+    const float la = std::log(a), lb = std::log(b), lc = std::log(c);
+    const float den = la - 2 * lb + lc;
+    const float dx = 0.5f * (la - lc) / den;
+    if (use && den < 0 && std::fabs(dx) <= 1) x = double(xi + dx);
+    else if (p.method == PeakMethod::Gauss3) x = double(xi);  // fallback None -> xi + 0
+  }
+
+  // saturation: raw values within the run
+  bool clipped = false;
+  if (p.sat_level > 0) {
+    float m = 0;
+    for (int off = -left; off <= right; ++off) {
+      int c = xi + off;
+      if (c >= 0 && c < n) m = std::max(m, raw[c]);
+    }
+    clipped = m >= float(p.sat_level);
+  }
+
+  const bool ok = (peak > p.threshold) && (peak > p.min_contrast * (double(med) + 1)) && (s > 0) && (xi > 2) &&
+                  (xi < n - 3);
+  Reason reason = ok ? Reason::Ok : Reason::NoLaser;
+
+  // split
+  const int outside_d = 2 * std::max(width, 2) + 1;
+  float second_near = 0, second_far = 0;
+  for (int i = 0; i < n; ++i) {
+    int d = std::abs(i - xi);
+    if (d > outside_d && d <= p.split_radius) second_near = std::max(second_near, im[i]);
+    if (d > p.split_radius) second_far = std::max(second_far, im[i]);
+  }
+  const bool split = (second_near >= p.second_peak_ratio * peak) || (second_far >= p.far_peak_ratio * peak);
+
+  // lopsided
+  int flat_cnt = 0;
+  for (int off = -left; off <= right; ++off) if (val(off) >= 0.85f * peak) ++flat_cnt;
+  const bool flat_top = flat_cnt > 0.5 * width;
+  const double slack = std::max(1.0, p.asym_slack * width);
+  bool lopsided = false;
+  if (p.max_asymmetry != 0 && std::isfinite(p.max_asymmetry))
+    lopsided = (std::max(left, right) > p.max_asymmetry * std::min(left, right) + slack) && !flat_top;
+
+  if (ok && split) reason = Reason::Split;
+  if (ok && !split && lopsided) reason = Reason::Lopsided;
+  const double thin_lim = std::isnan(p.sat_max_fwhm) ? p.auto_fwhm : p.sat_max_fwhm;
+  const bool thin = (p.method == PeakMethod::Gauss3) ? true : fwhm < thin_lim;
+  if (ok && clipped && thin) reason = Reason::Saturated;
+
+  o.reason = reason;
+  o.clipped = (ok && clipped) ? 1 : 0;
+  if (reason == Reason::Ok) {
+    o.pos = x; o.value = peak; o.width = width; o.fwhm = fwhm;
+  }
+  return o;
+}
+
+}  // namespace
+
+Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis) {
+  if (on.empty()) throw std::invalid_argument("find_peaks: empty image");
+  if (off && (off->width != on.width || off->height != on.height))
+    throw std::invalid_argument("find_peaks: laser_off size differs from laser_on");
+  const int w = on.width, h = on.height;
+  const bool rows = axis == LineAxis::Rows;
+  const int nlines = rows ? h : w, len = rows ? w : h;
+  Peaks out;
+  out.axis = axis;
+  out.pos.resize(nlines); out.value.resize(nlines); out.width.resize(nlines); out.col.resize(nlines);
+  out.fwhm.resize(nlines); out.reason.resize(nlines); out.clipped.resize(nlines);
+
+  std::vector<float> im(len), raw(len), tmp;
+  tmp.reserve(len);
+  for (int i = 0; i < nlines; ++i) {
+    for (int k = 0; k < len; ++k) {
+      const size_t idx = rows ? size_t(i) * w + k : size_t(k) * w + i;
+      raw[k] = float(on.data[idx]);
+      im[k] = off ? std::max(raw[k] - float(off->data[idx]), 0.0f) : raw[k];
+    }
+    LineOut o = analyze_line(im.data(), raw.data(), len, p, tmp);
+    out.pos[i] = o.pos; out.value[i] = o.value; out.width[i] = o.width; out.col[i] = o.col;
+    out.fwhm[i] = o.fwhm; out.reason[i] = o.reason; out.clipped[i] = o.clipped;
+  }
+  return out;
+}
+}

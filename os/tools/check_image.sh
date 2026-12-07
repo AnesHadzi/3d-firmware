@@ -1,0 +1,53 @@
+#!/bin/bash
+# Usage: check_image.sh <image.img.xz>   (needs Docker)
+set -euo pipefail
+IMG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+if [ "${INSIDE_CHECK:-}" != 1 ]; then
+  exec docker run --rm --privileged -e INSIDE_CHECK=1 -e CHECK_SHOW_LOOPS="${CHECK_SHOW_LOOPS:-}" -v "$IMG:/image.img.xz:ro" \
+    -v "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_image.sh:/check.sh:ro" \
+    debian:trixie bash /check.sh /image.img.xz
+fi
+apt-get update -qq >/dev/null && apt-get install -y -qq xz-utils mount fdisk util-linux >/dev/null
+TMP=/tmp/check.img
+xz -dc "$1" > "$TMP"
+LOOP="$(losetup -fP --show "$TMP")"
+cleanup() {
+  umount /mnt/boot 2>/dev/null || true
+  umount /mnt/root 2>/dev/null || true
+  losetup -d "$LOOP" 2>/dev/null || true
+  rm -f "$TMP"
+  [ -z "${CHECK_SHOW_LOOPS:-}" ] || { echo "losetup -a after cleanup:"; losetup -a; }
+}
+trap cleanup EXIT
+# in containers the partition nodes may be missing; create them
+for p in 1 2; do
+  [ -b "${LOOP}p$p" ] || { mm="$(cat /sys/class/block/$(basename "$LOOP")p$p/dev)"; mknod "${LOOP}p$p" b "${mm%:*}" "${mm#*:}"; }
+done
+mkdir -p /mnt/boot /mnt/root
+mount -o ro "${LOOP}p2" /mnt/root
+mount -o ro "${LOOP}p1" /mnt/boot
+R=/mnt/root
+FAIL=0
+chk() { # name, command...
+  local n="$1"; shift
+  if "$@" >/dev/null 2>&1; then echo "PASS: $n"; else echo "FAIL: $n"; FAIL=1; fi
+}
+for line in "# scanner3d" "camera_auto_detect=0" "dtoverlay=imx296,always-on,cam0" \
+            "dtoverlay=imx296,always-on,cam1" "dtparam=i2c_arm=on" "dtoverlay=pwm,pin=18,func=2" \
+            "gpio=23,24=op,dl"; do
+  chk "config.txt: $line" grep -qxF "$line" /mnt/boot/config.txt
+done
+chk "imx296.conf trigger_mode=1" grep -q 'trigger_mode=1' $R/etc/modprobe.d/imx296.conf
+chk "libcamera-timeout.yaml exists" test -f $R/etc/scanner/libcamera-timeout.yaml
+chk "authorized_keys non-empty" test -s $R/home/scanner/.ssh/authorized_keys
+chk "sshd PasswordAuthentication no" grep -rqiE '^\s*PasswordAuthentication\s+no' $R/etc/ssh/sshd_config $R/etc/ssh/sshd_config.d
+chk "/var/lib/scanner/sessions exists" test -d $R/var/lib/scanner/sessions
+chk "/var/lib/scanner/calib exists" test -d $R/var/lib/scanner/calib
+if [ "${EXPECT_DEB:-auto}" = skip ] || ! [ -e $R/usr/bin/scanner ] && [ "${EXPECT_DEB:-auto}" != yes ]; then
+  echo "SKIP: /usr/bin/scanner (image built without deb)"
+else
+  chk "/usr/bin/scanner exists" test -x $R/usr/bin/scanner
+  chk "udev rule 99-scanner-pwm.rules" test -f $R/etc/udev/rules.d/99-scanner-pwm.rules
+  chk "tmpfiles.d/scanner.conf" grep -q '^d /var/lib/scanner ' $R/usr/lib/tmpfiles.d/scanner.conf
+fi
+[ $FAIL = 0 ] && echo "ALL PASS" || { echo "SOME CHECKS FAILED"; exit 1; }

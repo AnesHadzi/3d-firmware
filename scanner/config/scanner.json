@@ -1,0 +1,67 @@
+{
+  "capture": {
+    "exposure_us": 2000,
+    "gain": 1.0,
+    "fps": 10,
+    "frames_per_set": 3,
+    "pair_tolerance_us": 1000,
+    "frame_timeout_ms": 2000,
+    "led_for_calib": false,
+    "min_free_gb": 1.0,
+    "sessions_dir": "/var/lib/scanner/sessions",
+    "calib_dir": "/var/lib/scanner/calib",
+    "libcamera_config": "/etc/scanner/libcamera-timeout.yaml"
+  },
+  "io": {
+    "pwm_sysfs": "/sys/class/pwm",
+    "pwm_device_suffix": "1f00098000.pwm",
+    "pwm_channel": 2,
+    "gpio_chip_label": "pinctrl-rp1",
+    "laser_gpio": 23,
+    "led_gpio": 24,
+    "trigger_mode_param": "/sys/module/imx296/parameters/trigger_mode",
+    "cam0_id_match": "i2c@88000",
+    "cam1_id_match": "i2c@80000"
+  },
+  "board": {
+    "cols": 11,
+    "rows": 8,
+    "square_x_mm": 22.0,
+    "square_y_mm": 22.0,
+    "marker_ratio": 0.75,
+    "dictionary": "DICT_4X4_1000",
+    "legacy_pattern": false
+  },
+  "limits": {
+    "max_cam_rms_px": 0.3,
+    "max_stereo_rms_px": 0.5,
+    "axis_angle_deg": 60.0,
+    "axis_angle_tol_deg": 5.0,
+    "min_coverage": 0.75,
+    "min_corners": 12,
+    "min_images_per_cam": 10,
+    "min_pairs": 8,
+    "outlier_factor": 3.0
+  },
+  "peaks": {
+    "threshold": 160,
+    "min_contrast": 2.0,
+    "second_peak_ratio": 0.5,
+    "split_radius": 40,
+    "far_peak_ratio": 0.8,
+    "max_asymmetry": 2.0,
+    "asym_slack": 0.15,
+    "max_run": 40,
+    "method": "centroid",
+    "auto_fwhm": 4.0,
+    "sat_level": 1023,
+    "sat_max_fwhm": null
+  },
+  "profile": {
+    "line_axis": "cols",
+    "match_radius_px": 3.0,
+    "plane_reject_sigma": 3.0,
+    "ransac_inlier_mm": 0.1,
+    "ransac_iters": 500
+  }
+}

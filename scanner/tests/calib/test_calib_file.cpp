@@ -1,0 +1,140 @@
+#include <gtest/gtest.h>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <opencv2/calib3d.hpp>
+#include "calib/calib_file.hpp"
+#include "common/errors.hpp"
+using namespace scanner;
+namespace fs = std::filesystem;
+
+namespace {
+fs::path fresh_dir(const std::string& name) {
+  const fs::path d = fs::temp_directory_path() / ("calibfile_" + name + "_" +
+                                                  std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+  fs::remove_all(d);
+  fs::create_directories(d);
+  return d;
+}
+CalibFile sample() {
+  CalibFile c;
+  c.version = 1;
+  c.created = "2026-12-07T15:30:00";
+  c.software_version = "0.1.0";
+  c.board.cols = 11; c.board.rows = 8; c.board.square_x_mm = 22.0; c.board.square_y_mm = 22.1;
+  c.board.marker_ratio = 0.75; c.board.dictionary = "DICT_4X4_1000"; c.board.legacy_pattern = true;
+  c.model.cam0.K = cv::Matx33d(1159.4, 0.1, 727.5, 0, 1160.2, 543.5, 0, 0, 1);
+  c.model.cam0.dist = {-0.05, 0.01, 0.001, -0.002, 0.003};
+  c.model.cam0.size = cv::Size(1456, 1088);
+  c.model.cam1.K = cv::Matx33d(1158.1, 0, 720.25, 0, 1158.3, 540.75, 0, 0, 1);
+  c.model.cam1.dist = {-0.04, 0.02, 0, 0, -0.001};
+  c.model.cam1.size = cv::Size(1456, 1088);
+  cv::Rodrigues(cv::Vec3d(0.01, 1.04, -0.02), c.model.R);
+  c.model.T = cv::Vec3d(0.5, 206.98, 119.5);
+  c.rms0 = 0.11; c.rms1 = 0.12; c.rms_stereo = 0.21; c.baseline_mm = 239.0; c.axis_angle_deg = 60.1;
+  Plane p;
+  p.n = cv::Vec3d(0.5, 0, -0.8660254037844386); p.d = 119.5; p.rms_mm = 0.021; p.n_points = 4321;
+  c.laser_plane = p;
+  c.plane_date = "2026-12-08";
+  return c;
+}
+void expect_mat_eq(const cv::Matx33d& a, const cv::Matx33d& b) {
+  for (int i = 0; i < 9; ++i) EXPECT_DOUBLE_EQ(a.val[i], b.val[i]) << i;
+}
+}  // namespace
+
+TEST(CalibFile, RoundTripAllFields) {
+  const fs::path f = fresh_dir("rt") / "calib.json";
+  const CalibFile a = sample();
+  save_calib(f, a);
+  const CalibFile b = load_calib(f);
+  EXPECT_EQ(b.version, a.version);
+  EXPECT_EQ(b.created, a.created);
+  EXPECT_EQ(b.software_version, a.software_version);
+  EXPECT_EQ(b.board.cols, 11); EXPECT_EQ(b.board.rows, 8);
+  EXPECT_DOUBLE_EQ(b.board.square_x_mm, 22.0); EXPECT_DOUBLE_EQ(b.board.square_y_mm, 22.1);
+  EXPECT_DOUBLE_EQ(b.board.marker_ratio, 0.75);
+  EXPECT_EQ(b.board.dictionary, "DICT_4X4_1000");
+  EXPECT_TRUE(b.board.legacy_pattern);
+  expect_mat_eq(b.model.cam0.K, a.model.cam0.K);
+  expect_mat_eq(b.model.cam1.K, a.model.cam1.K);
+  EXPECT_EQ(b.model.cam0.dist, a.model.cam0.dist);
+  EXPECT_EQ(b.model.cam1.dist, a.model.cam1.dist);
+  EXPECT_EQ(b.model.cam0.size, a.model.cam0.size);
+  EXPECT_EQ(b.model.cam1.size, a.model.cam1.size);
+  expect_mat_eq(b.model.R, a.model.R);
+  for (int i = 0; i < 3; ++i) EXPECT_DOUBLE_EQ(b.model.T[i], a.model.T[i]);
+  EXPECT_DOUBLE_EQ(b.rms0, a.rms0); EXPECT_DOUBLE_EQ(b.rms1, a.rms1); EXPECT_DOUBLE_EQ(b.rms_stereo, a.rms_stereo);
+  EXPECT_DOUBLE_EQ(b.baseline_mm, a.baseline_mm); EXPECT_DOUBLE_EQ(b.axis_angle_deg, a.axis_angle_deg);
+  ASSERT_TRUE(b.laser_plane.has_value());
+  for (int i = 0; i < 3; ++i) EXPECT_DOUBLE_EQ(b.laser_plane->n[i], a.laser_plane->n[i]);
+  EXPECT_DOUBLE_EQ(b.laser_plane->d, a.laser_plane->d);
+  EXPECT_DOUBLE_EQ(b.laser_plane->rms_mm, a.laser_plane->rms_mm);
+  EXPECT_EQ(b.laser_plane->n_points, a.laser_plane->n_points);
+  EXPECT_EQ(b.plane_date, a.plane_date);
+}
+
+TEST(CalibFile, LayoutMatchesSpec) {
+  const fs::path f = fresh_dir("layout") / "calib.json";
+  save_calib(f, sample());
+  std::ifstream in(f);
+  const auto j = nlohmann::json::parse(in);
+  for (const char* k : {"version", "created", "software_version", "board", "cam0", "cam1", "stereo", "laser_plane"})
+    EXPECT_TRUE(j.contains(k)) << k;
+  EXPECT_EQ(j["cam0"]["K"].size(), 9u);                       // row-major
+  EXPECT_DOUBLE_EQ(j["cam0"]["K"][2].get<double>(), 727.5);
+  EXPECT_DOUBLE_EQ(j["cam0"]["K"][5].get<double>(), 543.5);
+  EXPECT_EQ(j["cam0"]["size"][0].get<int>(), 1456);
+  EXPECT_EQ(j["board"]["dict"].get<std::string>(), "DICT_4X4_1000");
+  EXPECT_EQ(j["laser_plane"]["date"].get<std::string>(), "2026-12-08");
+}
+
+TEST(CalibFile, SaveKeepsPreviousFile) {
+  const fs::path dir = fresh_dir("keep");
+  const fs::path f = dir / "calib.json";
+  CalibFile old = sample();
+  old.rms0 = 0.777;
+  save_calib(f, old);
+  CalibFile now = sample();
+  now.rms0 = 0.111;
+  save_calib(f, now);
+  EXPECT_DOUBLE_EQ(load_calib(f).rms0, 0.111);
+  std::vector<fs::path> kept;
+  for (const auto& e : fs::directory_iterator(dir)) {
+    const std::string n = e.path().filename().string();
+    if (n.rfind("calib_", 0) == 0 && e.path().extension() == ".json") kept.push_back(e.path());
+  }
+  ASSERT_EQ(kept.size(), 1u);
+  EXPECT_DOUBLE_EQ(load_calib(kept[0]).rms0, 0.777);
+  // A third save keeps a second, distinct backup even within the same second.
+  save_calib(f, now);
+  int n = 0;
+  for (const auto& e : fs::directory_iterator(dir)) n += e.path().filename().string().rfind("calib_", 0) == 0;
+  EXPECT_EQ(n, 2);
+}
+
+TEST(CalibFile, MissingFileThrowsNamingPath) {
+  const std::string p = "/nonexistent/dir/calib.json";
+  try { load_calib(p); FAIL(); }
+  catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find(p), std::string::npos) << e.what(); }
+}
+
+TEST(CalibFile, BrokenFileThrowsNamingPath) {
+  const fs::path f = fresh_dir("broken") / "calib.json";
+  std::ofstream(f) << R"({"version": 1, "board": {}})";
+  try { load_calib(f); FAIL(); }
+  catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find(f.string()), std::string::npos) << e.what(); }
+}
+
+TEST(CalibFile, NoLaserPlaneGivesNullopt) {
+  const fs::path dir = fresh_dir("noplane");
+  CalibFile c = sample();
+  c.laser_plane.reset();
+  save_calib(dir / "a.json", c);   // written as null
+  EXPECT_FALSE(load_calib(dir / "a.json").laser_plane.has_value());
+  nlohmann::json j;
+  { std::ifstream in(dir / "a.json"); j = nlohmann::json::parse(in); }
+  EXPECT_TRUE(j["laser_plane"].is_null());
+  j.erase("laser_plane");          // key absent altogether
+  std::ofstream(dir / "b.json") << j.dump();
+  EXPECT_FALSE(load_calib(dir / "b.json").laser_plane.has_value());
+}

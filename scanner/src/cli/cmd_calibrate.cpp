@@ -1,0 +1,83 @@
+#include <iostream>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+#include "calib/calib_file.hpp"
+#include "calib/calibrate.hpp"
+#include "cli/cli_util.hpp"
+#include "cli/commands.hpp"
+#include "common/errors.hpp"
+#include "common/version.hpp"
+namespace fs = std::filesystem;
+namespace scanner {
+namespace {
+// Detected ChArUco corners drawn on the image (sensor orientation), with the view name and corner count.
+void write_overlay(const fs::path& file, const cv::Mat& gray, const BoardConfig& board, const std::string& label) {
+  const Detection d = detect_charuco(gray, board);
+  cv::Mat bgr;
+  cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
+  for (size_t i = 0; i < d.corners.size(); ++i) {
+    cv::circle(bgr, d.corners[i], 6, {0, 0, 255}, 2, cv::LINE_AA);
+    if (i < d.ids.size())
+      cv::putText(bgr, std::to_string(d.ids[i]), d.corners[i] + cv::Point2f(7, -7), cv::FONT_HERSHEY_SIMPLEX, 0.5,
+                  {0, 255, 255}, 1, cv::LINE_AA);
+  }
+  cv::putText(bgr, label + ": " + std::to_string(d.corners.size()) + " corners, " + std::to_string(d.markers) + " markers",
+              {20, 40}, cv::FONT_HERSHEY_SIMPLEX, 1.0, {0, 255, 0}, 2, cv::LINE_AA);
+  cv::imwrite(file.string(), bgr);
+}
+}  // namespace
+
+int run_calibrate(const Config& cfg, const fs::path& session_dir) {
+  const Session session = Session::open(session_dir);
+  std::vector<CalibInput> views;
+  for (const PairDir& p : list_pairs(session.dir())) {
+    if (p.type != FrameType::Calib) continue;
+    CalibInput in;
+    in.name = p.dir.filename().string();
+    in.img0 = to_gray8(read_png16(p.dir / "cam0.png"));
+    in.img1 = to_gray8(read_png16(p.dir / "cam1.png"));
+    views.push_back(std::move(in));
+  }
+  const fs::path out_dir = fs::path(cfg.capture.calib_dir) / local_stamp("%Y-%m-%d_%H%M%S");
+  fs::create_directories(out_dir);
+  const std::string header = "session: " + session.dir().string() + "\ncalibration pairs: " + std::to_string(views.size()) + "\n\n";
+  for (const CalibInput& v : views) {
+    write_overlay(out_dir / ("overlay_" + v.name + "_cam0.png"), v.img0, cfg.board, v.name + " cam0");
+    write_overlay(out_dir / ("overlay_" + v.name + "_cam1.png"), v.img1, cfg.board, v.name + " cam1");
+  }
+  const fs::path report = out_dir / "calib_report.txt";
+  if (views.empty()) {
+    write_text_file(report, header + "ERROR: no *_calib_* pairs in the session\n");
+    std::cerr << "scanner: calibrate: no *_calib_* pairs in " << session.dir().string() << " (report: " << report.string() << ")\n";
+    return kExitCalib;
+  }
+  CalibResult partial;
+  CalibResult r;
+  try {
+    r = calibrate_stereo(views, cfg.board, cfg.limits, &partial);
+  } catch (const CalibError& e) {
+    write_text_file(report, header + format_report(partial) + "\nERROR: " + e.what() + "\n");
+    std::cout << format_report(partial);
+    std::cerr << "scanner: calibrate failed: " << e.what() << " (report: " << report.string() << ")\n";
+    return kExitCalib;
+  }
+  CalibFile c;
+  c.created = local_stamp("%Y-%m-%dT%H:%M:%S%z");
+  c.software_version = SCANNER_VERSION;
+  c.board = cfg.board;
+  c.model = r.model;
+  c.rms0 = r.rms0;
+  c.rms1 = r.rms1;
+  c.rms_stereo = r.rms_stereo;
+  c.baseline_mm = r.baseline_mm;
+  c.axis_angle_deg = r.axis_angle_deg;
+  c.laser_plane = std::nullopt;   // a new camera calibration invalidates the laser plane
+  const fs::path cf = calib_file(cfg);
+  save_calib(cf, c);
+  write_text_file(report, header + format_report(r) + "\ncalib.json: " + cf.string() + "\n");
+  std::cout << format_report(r);
+  std::cout << "wrote " << cf.string() << " (report and overlays in " << out_dir.string() << ")\n";
+  std::cout << "laser plane cleared: run 'scanner fit-plane <session>' again\n";
+  return kExitOk;
+}
+}  // namespace scanner
