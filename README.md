@@ -16,9 +16,12 @@ Build the image, then log in with the password from `os/deploy/credentials.txt` 
     cd firmware/scanner && docker/build.sh package        # scanner_*_arm64.deb into dist/
     cd ../os && SSH_PUBKEY_FILE=none REBUILD=1 ./build.sh # password login, like Raspberry Pi Imager
     cd ../os && REBUILD=1 ./build.sh                      # or key-only login with ~/.ssh/id_ed25519.pub (or SSH_PUBKEY_FILE=...)
-    EXPECT_DEB=yes tools/check_image.sh deploy/scanner3d-*.img.xz   # requires /usr/bin/scanner, udev rule, tmpfiles
+    EXPECT_DEB=yes tools/check_image.sh deploy/scanner3d-*.img.xz   # requires /usr/bin/scanner, udev rule, tmpfiles, web UI files, enabled scanner-web.service
 
 Flash `os/deploy/scanner3d-<date>.img.xz` with Raspberry Pi Imager ("Use custom") or `xzcat ... | sudo dd of=/dev/rdiskN bs=4m`. `REBUILD=1` is needed whenever the .deb changed. Details: `os/README.md`.
+
+## Web UI
+Once the Pi is up, open `http://scanner3d.local/` (service `scanner-web`, `systemctl status scanner-web`). The image records its build date in `/etc/scanner3d-release`. To work on the UI on a Mac: `python3 scanner/web/dev/mock_api.py --three-root <three dir>` (details in `scanner/README.md`).
 
 ## First boot checklist
 1. `ssh scanner@scanner3d.local` (password from `os/deploy/credentials.txt`, or your key if the image was built key-only). Use Ethernet for the first boot: Wi-Fi is not configured in the image.

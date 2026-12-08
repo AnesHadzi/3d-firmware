@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now scanner-web.service || true
+    else
+        rm -f /etc/systemd/system/multi-user.target.wants/scanner-web.service
+    fi
+fi
+exit 0

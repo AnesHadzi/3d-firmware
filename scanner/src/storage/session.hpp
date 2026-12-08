@@ -13,6 +13,9 @@ public:
   static Session create(const std::filesystem::path& root, const std::string& name, const Config& cfg, const std::string& software_version);
   static Session open(const std::filesystem::path& dir);
   static Session current(const std::filesystem::path& root);       // throws CaptureError if none
+  // Makes an existing session (dir with session.json) the current one: writes <root>/../current_session.
+  static void select(const std::filesystem::path& root, const std::filesystem::path& dir);
+  static std::filesystem::path current_file(const std::filesystem::path& root);   // <root>/../current_session
   const std::filesystem::path& dir() const { return dir_; }
   // Writes NNNN_<type>[_stepKKK]_<index>/{cam0.png,cam1.png,pair.json}; NNNN increments. Returns the folder.
   std::filesystem::path save_pair(const StereoPair& p, const PairMeta& m);

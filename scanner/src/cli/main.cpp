@@ -3,6 +3,7 @@
 #include <string>
 #include <CLI/CLI.hpp>
 #include "cli/commands.hpp"
+#include "cli/hw_lock.hpp"
 #include "cli/signals.hpp"
 #include "common/errors.hpp"
 #include "common/version.hpp"
@@ -38,13 +39,18 @@ int main(int argc, char** argv) {
   auto* session_new = session->add_subcommand("new", "Create and select a session");
   session_new->add_option("name", session_name, "Session name")->required();
   auto* session_list = session->add_subcommand("list", "List sessions (* = current)");
+  auto* session_use = session->add_subcommand("use", "Select an existing session");
+  session_use->add_option("name", session_name, "Session folder name (as shown by 'session list')")->required();
 
   auto* calib_pair = app.add_subcommand("calib-pair", "One calibration pair (laser off) into the current session");
+  std::string capture_dir;
+  auto* o_cp_session = calib_pair->add_option("--session", capture_dir, "Session directory (default: the current session)");
 
   int step = -1, n = 0;
   auto* stop_set = app.add_subcommand("stop-set", "N laser-on, N laser-off, N LED pairs into the current session");
   stop_set->add_option("--step", step, "Stop number K")->required()->check(CLI::NonNegativeNumber);
   stop_set->add_option("--n", n, "Pairs per block (default: capture.frames_per_set)")->check(CLI::PositiveNumber);
+  auto* o_ss_session = stop_set->add_option("--session", capture_dir, "Session directory (default: the current session)");
 
   std::string session_dir;
   auto* calibrate = app.add_subcommand("calibrate", "Stereo calibration from the session's calib pairs -> calib.json");
@@ -55,6 +61,15 @@ int main(int argc, char** argv) {
   auto* profile = app.add_subcommand("profile", "Profiles per stop -> <session>/profiles/stepKKK.{ply,json}");
   profile->add_option("session", session_dir, "Session directory")->required();
   auto* o_pstep = profile->add_option("--step", profile_step, "Only this stop")->check(CLI::NonNegativeNumber);
+
+  ServeOptions serve_opt;
+  std::string web_root = serve_opt.web_root.string(), three_root = serve_opt.three_root.string();
+  auto* serve = app.add_subcommand("serve", "Web UI: HTTP server on the given port (hardware actions run this CLI)");
+  serve->add_option("--port", serve_opt.port, "TCP port")->capture_default_str()->check(CLI::Range(1, 65535));
+  serve->add_option("--bind", serve_opt.bind, "Address to listen on")->capture_default_str();
+  serve->add_option("--web-root", web_root, "Directory with the web UI files")->capture_default_str();
+  serve->add_option("--three-root", three_root, "three.js directory (served at /three)")->capture_default_str();
+  serve->add_option("--cli", serve_opt.cli, "Program run for hardware actions (tests)")->group("");
 
   try {
     app.parse(argc, argv);
@@ -82,12 +97,25 @@ int main(int argc, char** argv) {
     }
     if (session_new->parsed()) return run_session_new(cfg, session_name);
     if (session_list->parsed()) return run_session_list(cfg);
-    if (calib_pair->parsed()) return run_calib_pair(cfg);
-    if (stop_set->parsed()) return run_stop_set(cfg, step, n);
+    if (session_use->parsed()) return run_session_use(cfg, session_name);
+    if (serve->parsed()) {
+      serve_opt.config_path = config_path;
+      serve_opt.web_root = web_root;
+      serve_opt.three_root = three_root;
+      return run_serve(cfg, serve_opt);
+    }
+    if (calib_pair->parsed())
+      return run_calib_pair(cfg, o_cp_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
+    if (stop_set->parsed())
+      return run_stop_set(cfg, step, n,
+                          o_ss_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (fit_plane->parsed()) return run_fit_plane(cfg, session_dir);
     if (profile->parsed())
       return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);
+  } catch (const HwBusyError& e) {
+    std::cerr << "scanner: " << e.what() << "\n";
+    return kExitFail;
   } catch (const ConfigError& e) {
     std::cerr << "scanner: config error: " << e.what() << "\n";
     return kExitConfig;

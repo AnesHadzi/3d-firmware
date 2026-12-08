@@ -6,6 +6,6 @@ RUN printf 'Types: deb\nURIs: http://archive.raspberrypi.com/debian/\nSuites: tr
     > /etc/apt/sources.list.d/raspi.sources \
  && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates build-essential cmake ninja-build pkg-config file dpkg-dev \
-    libcamera-dev libopencv-dev libgpiod-dev nlohmann-json3-dev libcli11-dev libgtest-dev libgmock-dev \
+    libcamera-dev libopencv-dev libgpiod-dev nlohmann-json3-dev libcli11-dev libgtest-dev libgmock-dev libcpp-httplib-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

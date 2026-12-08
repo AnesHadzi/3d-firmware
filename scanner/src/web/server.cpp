@@ -1,0 +1,465 @@
+#include "web/server.hpp"
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
+#include "calib/calib_file.hpp"
+#include "common/version.hpp"
+#include "web/iso_time.hpp"
+namespace fs = std::filesystem;
+using nlohmann::json;
+using httplib::Request;
+using httplib::Response;
+namespace scanner::web {
+namespace {
+void send_error(Response& res, int status, const std::string& msg) {
+  res.status = status;
+  res.set_content(json{{"error", msg}}.dump(), "application/json");
+}
+void send_json(Response& res, const json& j) { res.set_content(j.dump(), "application/json"); }
+json body_json(const Request& req) {
+  try {
+    json j = json::parse(req.body);
+    if (!j.is_object()) throw ProjectError(400, "request body must be a JSON object");
+    return j;
+  } catch (const json::exception&) {
+    throw ProjectError(400, "request body is not valid JSON");
+  }
+}
+std::string body_string(const json& j, const char* key) {
+  if (!j.contains(key) || !j[key].is_string()) throw ProjectError(400, std::string("missing string field '") + key + "'");
+  return j[key].get<std::string>();
+}
+std::string read_file(const fs::path& f) {
+  std::ifstream in(f, std::ios::binary);
+  if (!in) return "";
+  std::ostringstream s;
+  s << in.rdbuf();
+  return s.str();
+}
+std::string trim(std::string s) {
+  while (!s.empty() && (s.back() == '\0' || std::isspace(static_cast<unsigned char>(s.back())))) s.pop_back();
+  size_t i = 0;
+  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+  return s.substr(i);
+}
+std::string or_unknown(const std::string& s) { return s.empty() ? "unknown" : s; }
+// Output of a fixed shell command (no user input ever reaches it).
+std::string run_text(const std::string& cmd, int* exit_code = nullptr) {
+  std::string out;
+  FILE* p = ::popen(cmd.c_str(), "r");
+  if (!p) return out;
+  char buf[4096];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, p)) > 0) out.append(buf, n);
+  const int st = ::pclose(p);
+  if (exit_code) *exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+  return out;
+}
+std::string local_stamp() {
+  std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
+  return buf;
+}
+json job_json(const JobStatus& s) {
+  return {{"name", s.name.empty() ? json() : json(s.name)},
+          {"state", to_string(s.state)},
+          {"exit_code", s.exit_code ? json(*s.exit_code) : json()},
+          {"log", s.log},
+          {"started_at", s.started_at.empty() ? json() : json(s.started_at)},
+          {"cancelled", s.cancelled}};
+}
+std::optional<CalibFile> try_load_calib(const Config& cfg) {
+  const fs::path f = fs::path(cfg.capture.calib_dir) / "calib.json";
+  if (!fs::exists(f)) return std::nullopt;
+  try { return load_calib(f); } catch (const std::exception&) { return std::nullopt; }
+}
+}  // namespace
+
+std::string describe_agent(const std::string& ua) {
+  auto has = [&](const char* s) { return ua.find(s) != std::string::npos; };
+  std::string browser = has("Edg/") ? "Edge" : has("Firefox/") ? "Firefox" : has("Chrome/") ? "Chrome"
+                      : has("Safari/") ? "Safari" : has("curl/") ? "curl" : "Browser";
+  std::string os = has("iPhone") || has("iPad") ? "iOS" : has("Android") ? "Android" : has("Mac OS X") ? "macOS"
+                 : has("Windows") ? "Windows" : has("Linux") ? "Linux" : "";
+  return os.empty() ? browser : browser + " on " + os;
+}
+
+bool host_allowed(const std::string& host_header, const std::string& hostname) {
+  std::string h = host_header;
+  for (char& ch : h) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  unsigned char buf[16];
+  if (!h.empty() && h.front() == '[') {   // [IPv6]:port
+    const size_t end = h.find(']');
+    return end != std::string::npos && inet_pton(AF_INET6, h.substr(1, end - 1).c_str(), buf) == 1;
+  }
+  if (const size_t colon = h.rfind(':'); colon != std::string::npos) h.resize(colon);
+  if (h.empty()) return false;
+  if (inet_pton(AF_INET, h.c_str(), buf) == 1 || h == "localhost") return true;
+  std::string n = hostname;
+  for (char& ch : n) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  return !n.empty() && (h == n || h == n + ".local");
+}
+
+Server::Server(ServerOptions o)
+    : o_(std::move(o)),
+      projects_(o_.cfg.capture.sessions_dir),
+      lock_([] { return std::chrono::steady_clock::now(); }, o_.lock_timeout),
+      jobs_(cli({"off"}), o_.kill_after),
+      http_(std::make_unique<httplib::Server>()) {
+  char host[256] = {0};
+  ::gethostname(host, sizeof host - 1);
+  hostname_ = host;
+  http_->set_payload_max_length(64 * 1024);   // every API body is a small JSON object
+  routes();
+  timer_ = std::thread([this] {
+    std::unique_lock<std::mutex> g(timer_mu_);
+    while (!stopping_) {
+      timer_cv_.wait_for(g, std::chrono::seconds(1), [this] { return stopping_; });
+      if (stopping_) break;
+      g.unlock();
+      check_expiry();
+      g.lock();
+    }
+  });
+}
+
+Server::~Server() {
+  stop();
+  {
+    std::lock_guard<std::mutex> g(timer_mu_);
+    stopping_ = true;
+  }
+  timer_cv_.notify_all();
+  if (timer_.joinable()) timer_.join();
+}
+
+bool Server::bind(const std::string& host, int port) { return http_->bind_to_port(host, port); }
+int Server::bind_to_any_port(const std::string& host) { return http_->bind_to_any_port(host); }
+bool Server::listen_after_bind() { return http_->listen_after_bind(); }
+void Server::stop() { http_->stop(); }
+
+std::vector<std::string> Server::cli(std::vector<std::string> args) const {
+  std::vector<std::string> v{o_.cli, "--config", o_.config_path.string()};
+  v.insert(v.end(), args.begin(), args.end());
+  return v;
+}
+
+void Server::check_expiry() {
+  if (lock_.release_if_expired() && jobs_.running()) jobs_.cancel();   // the owner went away mid-job
+}
+
+bool Server::check_host(const Request& req, Response& res) const {
+  if (host_allowed(req.get_header_value("Host"), hostname_)) return true;
+  send_error(res, 403, "unexpected Host header");
+  return false;
+}
+
+Server::Handler Server::owner_only(Handler h) {
+  return [this, h](const Request& req, Response& res) {
+    if (!check_host(req, res)) return;
+    check_expiry();
+    const std::string id = req.get_header_value("X-Client-Id");
+    if (id.empty()) return send_error(res, 400, "missing X-Client-Id header");
+    if (!lock_.acquire_or_refresh(id, req.remote_addr, describe_agent(req.get_header_value("User-Agent"))))
+      return send_error(res, 403, "scanner already in use");
+    try {
+      h(req, res);
+    } catch (const ProjectError& e) {
+      send_error(res, e.status, e.what());
+    } catch (const std::exception& e) {
+      send_error(res, 500, e.what());
+    }
+  };
+}
+
+bool Server::start_job(Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
+                       bool off_on_failure) {
+  if (!jobs_.start(name, std::move(cmds), off_on_failure)) {
+    send_error(res, 409, "a job is running");
+    return false;
+  }
+  send_json(res, {{"ok", true}});
+  return true;
+}
+
+void Server::require_no_job() const {
+  if (jobs_.running()) throw ProjectError(409, "a job is running");
+}
+
+std::string Server::newest(const std::string& kind) const { return projects_.latest_of_kind(kind).value_or(""); }
+
+std::string Server::create_calib_project(const std::string& kind) {
+  const std::string base = kind + "-" + local_stamp();
+  std::string name = base;   // "-2", "-3" within the same second; still sorts after base (newest = last by name)
+  for (int k = 2; fs::exists(projects_.dir(name)); ++k) name = base + "-" + std::to_string(k);
+  projects_.create(name, o_.cfg, false);   // the user's open project stays open
+  return name;
+}
+
+std::string Server::newest_or_create(const std::string& kind) {
+  const std::string n = newest(kind);
+  return n.empty() ? create_calib_project(kind) : n;
+}
+
+void Server::routes() {
+  httplib::Server& s = *http_;
+  if (fs::is_directory(o_.three_root)) s.set_mount_point("/three", o_.three_root.string());
+  if (fs::is_directory(o_.web_root)) s.set_mount_point("/", o_.web_root.string());
+  s.set_error_handler([](const Request&, Response& res) {   // errors are JSON, also for unknown routes
+    if (res.body.empty()) send_error(res, res.status, res.status == 404 ? "not found" : httplib::status_message(res.status));
+  });
+
+  s.Get("/api/status", [this](const Request& req, Response& res) {
+    if (!check_host(req, res)) return;
+    check_expiry();
+    const std::string id = req.get_header_value("X-Client-Id");
+    if (id.empty()) return send_error(res, 400, "missing X-Client-Id header");
+    const bool owner = lock_.acquire_or_refresh(id, req.remote_addr, describe_agent(req.get_header_value("User-Agent")));
+    json j{{"owner", owner}, {"in_use", nullptr}, {"job", job_json(jobs_.status())}, {"calib", nullptr},
+           {"project", nullptr}};
+    if (!owner) {
+      if (const auto o = lock_.owner_info()) j["in_use"] = {{"ip", o->ip}, {"agent", o->agent}, {"since", o->since}};
+      return send_json(res, j);
+    }
+    const auto c = try_load_calib(o_.cfg);
+    j["calib"] = {{"cameras", c.has_value()}, {"plane", c && c->laser_plane.has_value()}};
+    if (const auto cur = projects_.current()) {
+      try {
+        const ProjectInfo p = projects_.info(*cur);
+        j["project"] = {{"name", p.name}, {"stops", p.stops}, {"kind", p.kind}};
+      } catch (const std::exception&) {}
+    }
+    send_json(res, j);
+  });
+
+  s.Post("/api/scan", owner_only([this](const Request& req, Response& res) {
+    const std::string mode = body_string(body_json(req), "mode");
+    int n;
+    if (mode == "quick") n = 1;
+    else if (mode == "auto") n = o_.cfg.capture.frames_per_set;
+    else if (mode == "detailed") n = 8;
+    else throw ProjectError(400, "unknown mode '" + mode + "'");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const auto cur = projects_.current();
+    if (!cur || project_kind(*cur) != "scan") throw ProjectError(400, "no open scan project");
+    const std::string k = std::to_string(projects_.next_step(*cur));
+    const std::string dir = projects_.dir(*cur).string();
+    start_job(res, "scan", {cli({"stop-set", "--step", k, "--n", std::to_string(n), "--session", dir}),
+                            cli({"profile", dir, "--step", k})}, true);
+  }));
+  s.Post("/api/job/cancel", owner_only([this](const Request&, Response& res) {
+    jobs_.cancel();
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post("/api/off", owner_only([this](const Request&, Response& res) {
+    if (jobs_.running()) {
+      jobs_.cancel();   // runs `scanner off` after the job has stopped
+      return send_json(res, {{"ok", true}});
+    }
+    start_job(res, "off", {cli({"off"})});
+  }));
+
+  s.Post("/api/calib/pose", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const std::string p = newest_or_create("calib");
+    start_job(res, "calib-pose", {cli({"calib-pair", "--session", projects_.dir(p).string()})}, true);
+  }));
+  s.Post("/api/calib/run", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const std::string p = newest("calib");
+    if (p.empty()) throw ProjectError(400, "no calibration project: capture poses first");
+    start_job(res, "calib-run", {cli({"calibrate", projects_.dir(p).string()})});
+  }));
+  s.Post("/api/plane/position", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const std::string p = newest_or_create("plane");
+    start_job(res, "plane-position", {cli({"stop-set", "--step", std::to_string(projects_.next_step(p)), "--session",
+                                           projects_.dir(p).string()})}, true);
+  }));
+  s.Post("/api/plane/fit", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const std::string p = newest("plane");
+    if (p.empty()) throw ProjectError(400, "no laser plane project: capture positions first");
+    start_job(res, "plane-fit", {cli({"fit-plane", projects_.dir(p).string()})});
+  }));
+  s.Post("/api/calib/new", owner_only([this](const Request& req, Response& res) {   // "Start over"
+    const std::string kind = body_string(body_json(req), "kind");
+    if (kind != "calib" && kind != "plane") throw ProjectError(400, "unknown kind '" + kind + "'");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    send_json(res, {{"ok", true}, {"name", create_calib_project(kind)}});
+  }));
+  s.Get("/api/calib/state", owner_only([this](const Request&, Response& res) {
+    const std::string cp = newest("calib"), pp = newest("plane");
+    const auto c = try_load_calib(o_.cfg);
+    json report = nullptr;
+    if (c) {
+      report = {{"created", c->created}, {"rms0", c->rms0}, {"rms1", c->rms1}, {"rms_stereo", c->rms_stereo},
+                {"baseline_mm", c->baseline_mm}, {"axis_angle_deg", c->axis_angle_deg},
+                {"plane_rms_mm", c->laser_plane ? json(c->laser_plane->rms_mm) : json()},
+                {"plane_date", c->laser_plane ? json(c->plane_date) : json()}};
+    }
+    send_json(res, {{"poses", cp.empty() ? 0 : projects_.calib_pairs(cp)},
+                    {"cameras_ok", c.has_value()},
+                    {"plane_positions", pp.empty() ? 0 : projects_.stops(pp)},
+                    {"plane_ok", c && c->laser_plane.has_value()},
+                    {"report", report}});
+  }));
+
+  s.Get("/api/projects", owner_only([this](const Request&, Response& res) {
+    json a = json::array();
+    for (const ProjectInfo& p : projects_.list())
+      a.push_back({{"name", p.name}, {"kind", p.kind}, {"stops", p.stops}, {"modified", p.modified}});
+    send_json(res, a);
+  }));
+  s.Post("/api/projects", owner_only([this](const Request& req, Response& res) {
+    const std::string name = body_string(body_json(req), "name");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    projects_.create(name, o_.cfg);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post(R"(/api/projects/([^/]+)/open)", owner_only([this](const Request& req, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    projects_.open(req.matches[1]);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post(R"(/api/projects/([^/]+)/rename)", owner_only([this](const Request& req, Response& res) {
+    const std::string to = body_string(body_json(req), "to");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    projects_.rename(req.matches[1], to);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post(R"(/api/projects/([^/]+)/copy)", owner_only([this](const Request& req, Response& res) {
+    const std::string to = body_string(body_json(req), "to");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    projects_.copy(req.matches[1], to);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Delete(R"(/api/projects/([^/]+))", owner_only([this](const Request& req, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    projects_.remove(req.matches[1]);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post("/api/project/save", owner_only([this](const Request& req, Response& res) {
+    const std::string mode = body_string(body_json(req), "mode");
+    const auto cur = projects_.current();
+    if (!cur) throw ProjectError(400, "no open project");
+    projects_.save(*cur, mode);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Get(R"(/api/projects/([^/]+)/stops)", owner_only([this](const Request& req, Response& res) {
+    const std::string name = req.matches[1];
+    json a = json::array();
+    for (const std::string& f : projects_.stop_files(name)) a.push_back("/files/" + name + "/profiles/" + f);
+    send_json(res, a);
+  }));
+
+  // Read-only downloads: plain GETs (three.js loader, <a download>) without the X-Client-Id header.
+  s.Get(R"(/files/([A-Za-z0-9_-]{1,40})/profiles/(step[0-9]{3}\.ply))", [this](const Request& req, Response& res) {
+    const fs::path f = projects_.root() / req.matches[1].str() / "profiles" / req.matches[2].str();
+    if (!fs::is_regular_file(f)) return send_error(res, 404, "not found");
+    res.set_content(read_file(f), "application/octet-stream");
+  });
+  s.Get("/api/export", [this](const Request& req, Response& res) {
+    try {
+      const std::string name = req.get_param_value("project"), format = req.get_param_value("format");
+      const fs::path d = projects_.dir(name);
+      if (!fs::is_regular_file(d / "session.json")) return send_error(res, 404, "no project '" + name + "'");
+      const std::string data = merge_export(d, format);
+      res.set_header("Content-Disposition", "attachment; filename=\"" + name + "." + format + "\"");
+      res.set_content(data, format == "ply" ? "application/octet-stream" : "text/plain");
+    } catch (const ProjectError& e) {
+      send_error(res, e.status, e.what());
+    }
+  });
+
+  s.Get("/api/system", owner_only([](const Request&, Response& res) {
+    std::string ram;
+    std::ifstream mi("/proc/meminfo");
+    for (std::string line; std::getline(mi, line);) {
+      long kb = 0;
+      if (std::sscanf(line.c_str(), "MemTotal: %ld kB", &kb) == 1) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.1f", double(kb) / (1024.0 * 1024.0));
+        ram = b;
+        break;
+      }
+    }
+    std::string base;
+    std::ifstream os("/etc/os-release");
+    for (std::string line; std::getline(os, line);)
+      if (line.rfind("PRETTY_NAME=", 0) == 0) {
+        base = line.substr(12);
+        if (base.size() >= 2 && base.front() == '"' && base.back() == '"') base = base.substr(1, base.size() - 2);
+      }
+    std::string image;
+    {
+      std::ifstream rel("/etc/scanner3d-release");
+      std::getline(rel, image);
+    }
+    char host[256] = {0};
+    ::gethostname(host, sizeof host - 1);
+    utsname u{};
+    ::uname(&u);
+    auto pkg = [](const char* name) {
+      return or_unknown(trim(run_text(std::string("dpkg-query -W -f '${Version}' ") + name + " 2>/dev/null")));
+    };
+    send_json(res, {{"model", or_unknown(trim(read_file("/proc/device-tree/model")))},
+                    {"ram_gb", ram.empty() ? json() : json(std::stod(ram))},
+                    {"serial", or_unknown(trim(read_file("/proc/device-tree/serial-number")))},
+                    {"hostname", or_unknown(host)},
+                    {"image", or_unknown(trim(image))},
+                    {"base", or_unknown(base)},
+                    {"kernel", or_unknown(u.release)},
+                    {"scanner", SCANNER_VERSION},
+                    {"libcamera", pkg("libcamera0.8")},
+                    {"opencv", pkg("libopencv-core410")},
+                    {"libgpiod", pkg("libgpiod3")}});
+  }));
+  s.Get("/api/config", owner_only([this](const Request&, Response& res) {
+    std::ifstream in(o_.config_path);
+    if (!in) throw ProjectError(500, "cannot read " + o_.config_path.string());
+    json j;
+    try { in >> j; } catch (const json::exception& e) { throw ProjectError(500, e.what()); }
+    send_json(res, j);
+  }));
+  s.Post("/api/hwcheck", owner_only([this](const Request&, Response& res) {
+    start_job(res, "hwcheck", {{o_.hwcheck}});
+  }));
+  s.Get("/api/logs", owner_only([](const Request&, Response& res) {
+    res.set_content(run_text("journalctl -u scanner-web -n 500 --no-pager 2>&1"), "text/plain");
+  }));
+  s.Post("/api/power", owner_only([this](const Request& req, Response& res) {
+    const std::string action = body_string(body_json(req), "action");
+    if (action != "reboot" && action != "shutdown") throw ProjectError(400, "unknown action '" + action + "'");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    int code = -1;
+    const std::string out = run_text(std::string("sudo -n systemctl ") + (action == "reboot" ? "reboot" : "poweroff") +
+                                     " 2>&1", &code);
+    if (code != 0) throw ProjectError(500, "systemctl " + action + " failed: " + trim(out));
+    send_json(res, {{"ok", true}});
+  }));
+}
+}  // namespace scanner::web

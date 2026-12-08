@@ -1,4 +1,5 @@
 #include "cli/cli_util.hpp"
+#include "cli/hw_lock.hpp"
 #include <algorithm>
 #include <ctime>
 #include <fstream>
@@ -151,6 +152,7 @@ void record_camera_ids(const fs::path& session_dir, const std::string& id0, cons
 
 void with_capture(const Config& cfg, const CaptureConfig& cap,
                   const std::function<void(CaptureController&, Hardware&)>& body) {
+  HwLock lock;   // before opening anything: another command or the web UI may be using the hardware
   Hardware hw = open_hardware(cfg);
   struct Finish {   // runs after the controller (and its all-off) on every exit
     Hardware& hw;

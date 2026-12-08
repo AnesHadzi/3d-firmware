@@ -64,9 +64,20 @@ A process killed by SIGINT, SIGTERM, SIGHUP or SIGQUIT first switches laser, LED
 | `/etc/scanner/scanner.json` | Config (conffile) |
 | `/usr/lib/scanner/hw_check.sh` | On-device hardware checklist; run as `scanner`, not root (it refuses uid 0); output goes to a new `mktemp -d` directory (or `OUT=`) |
 | `/etc/udev/rules.d/99-scanner-pwm.rules` | Gives group `gpio` write access to `/sys/class/pwm/pwmchipN` and the exported `pwmN/` (conffile). Raspberry Pi OS's `/usr/lib/udev/rules.d/99-com.rules` already has the same rule; this is a fallback |
+| `/usr/lib/systemd/system/scanner-web.service` | Web UI and API: `scanner serve --port 80` as user `scanner` (port 80 via `CAP_NET_BIND_SERVICE`), enabled by the postinst |
+| `/usr/share/scanner/web/` | Web UI static files (`web/` without `dev/`); three.js comes from the `libjs-three` package at `/usr/share/javascript/three`, served as `/three` |
 | `/usr/lib/tmpfiles.d/scanner.conf` | Creates `/var/lib/scanner`, `sessions/` and `calib/` (0775, owner `scanner`) at boot if they are missing. The image's stage also creates them at build time |
 
 udev changes the group of `pwmN/` a moment after the export, so the first `start` after boot retries permission errors for up to 1 s.
+
+## Web UI
+Open `http://scanner3d.local/` from a phone or laptop on the same network. The server is the systemd service `scanner-web` (`systemctl status scanner-web`, `journalctl -u scanner-web`). The postinst runs `systemd-tmpfiles --create` (so `/run/scanner` exists before the next boot) and enables the service; the power buttons run `sudo -n systemctl reboot|poweroff` (the image's user has passwordless sudo).
+
+To run the UI on a Mac without hardware, use the mock API (stdlib Python, canned data, fake running job):
+
+    python3 web/dev/mock_api.py --three-root <dir containing build/three.module.js and examples/jsm>
+
+and open the printed URL. See `web/README.md`.
 
 ## Config keys (`config/scanner.json`, installed as `/etc/scanner/scanner.json`)
 | Key | Default | Meaning |

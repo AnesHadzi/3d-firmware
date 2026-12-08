@@ -9,3 +9,4 @@ install -d "${ROOTFS_DIR}/var/lib/scanner/sessions" "${ROOTFS_DIR}/var/lib/scann
 on_chroot << EOF
 chown -R "${FIRST_USER_NAME}:${FIRST_USER_NAME}" /var/lib/scanner
 EOF
+echo "scanner3d-$(date -d "${IMG_DATE:-now}" +%F 2>/dev/null || date +%F)" > "${ROOTFS_DIR}/etc/scanner3d-release"

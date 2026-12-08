@@ -96,6 +96,13 @@ Session Session::open(const fs::path& dir) {
   return Session(strip_trailing_slash(dir));
 }
 
+void Session::select(const fs::path& root, const fs::path& dir) {
+  const Session s = open(dir);
+  write_text_atomic(current_file(root), fs::absolute(s.dir()).string() + "\n");
+}
+
+fs::path Session::current_file(const fs::path& root) { return scanner::current_file(root); }
+
 Session Session::current(const fs::path& root) {
   const fs::path f = current_file(root);
   std::ifstream in(f);

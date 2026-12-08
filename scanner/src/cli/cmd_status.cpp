@@ -9,6 +9,7 @@
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
 #include "cli/hardware.hpp"
+#include "cli/hw_lock.hpp"
 #include "common/version.hpp"
 #include "io/trigger_mode.hpp"
 #include "storage/session.hpp"
@@ -51,6 +52,7 @@ int run_status(const Config& cfg, const fs::path& config_file) {
 #ifdef SCANNER_WITH_LIBCAMERA
   std::vector<std::string> ids;
   check(lines, "cameras", [&]() -> Line {
+    HwLock lock;   // a capture in another process owns the cameras: report busy instead of probing
     LibcameraSystem sys(cfg.capture.libcamera_config);   // lists only, acquires nothing
     ids = sys.camera_ids();
     std::string all;

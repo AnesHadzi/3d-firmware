@@ -1,0 +1,81 @@
+// Thin fetch wrapper for the scanner HTTP API plus the 1 s status poll.
+
+function makeClientId() {
+  const fresh = () => (crypto.randomUUID ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2) + Date.now().toString(36));
+  try {
+    let id = sessionStorage.getItem('clientId');
+    if (!id) { id = fresh(); sessionStorage.setItem('clientId', id); }
+    return id;
+  } catch (e) {
+    return fresh();
+  }
+}
+
+export const clientId = makeClientId();
+
+export class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+async function send(method, path, body) {
+  const headers = { 'X-Client-Id': clientId };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (e) {
+    throw new ApiError('Cannot reach the scanner', 0);
+  }
+  if (!res.ok) {
+    let msg = res.status + ' ' + res.statusText;
+    try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (e) { /* not JSON */ }
+    throw new ApiError(msg, res.status);
+  }
+  return res;
+}
+
+export const get = async (path) => (await send('GET', path)).json();
+export const post = async (path, body) => {
+  const res = await send('POST', path, body === undefined ? {} : body);
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+};
+export const del = async (path) => { await send('DELETE', path); };
+export const getText = async (path) => (await send('GET', path)).text();
+export const getBuffer = async (path) => (await send('GET', path)).arrayBuffer();
+
+// Downloads need the X-Client-Id header, so fetch the file and save the blob.
+export async function download(path, filename) {
+  const blob = await (await send('GET', path)).blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Polls /api/status once per second (next poll starts after the previous one ends).
+export function startPolling(onStatus, onError, intervalMs = 1000) {
+  let timer = null;
+  const stopped = false;
+  let latest = 0;   // newest request started
+  let applied = 0;  // newest response handed to onStatus
+  async function tick() {
+    const seq = ++latest;
+    try {
+      const st = await get('/api/status');
+      if (seq > applied) { applied = seq; onStatus(st); } // drop out-of-order responses
+    } catch (e) { if (seq > applied) onError(e); }
+    if (!stopped && seq === latest) { clearTimeout(timer); timer = setTimeout(tick, intervalMs); }
+  }
+  tick();
+  return { pollNow: tick };
+}

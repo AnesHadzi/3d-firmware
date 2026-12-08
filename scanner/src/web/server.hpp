@@ -1,0 +1,69 @@
+#pragma once
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include "common/config.hpp"
+#include "web/job.hpp"
+#include "web/lock.hpp"
+#include "web/projects.hpp"
+namespace httplib { class Server; struct Request; struct Response; }
+namespace scanner::web {
+struct ServerOptions {
+  Config cfg;
+  std::filesystem::path config_path = "/etc/scanner/scanner.json";
+  std::string cli = "/proc/self/exe";   // every hardware action runs `<cli> --config <config_path> ...` as a child
+  std::filesystem::path web_root = "/usr/share/scanner/web";
+  std::filesystem::path three_root = "/usr/share/javascript/three";
+  std::string hwcheck = "/usr/lib/scanner/hw_check.sh";
+  std::chrono::milliseconds lock_timeout = std::chrono::seconds(10);
+  std::chrono::milliseconds kill_after = std::chrono::seconds(5);
+};
+// "Chrome on macOS" etc. from a User-Agent header.
+std::string describe_agent(const std::string& user_agent);
+// DNS-rebinding guard: true if the Host header (port ignored, case-insensitive) is an IP literal, "localhost",
+// `hostname` or `hostname`.local.
+bool host_allowed(const std::string& host_header, const std::string& hostname);
+// The web UI's HTTP server (API in docs/superpowers/plans/2026-12-08-web-ui.md). Never touches the hardware itself.
+class Server {
+public:
+  explicit Server(ServerOptions o);
+  ~Server();
+  Server(const Server&) = delete;
+  Server& operator=(const Server&) = delete;
+  bool bind(const std::string& host, int port);
+  int bind_to_any_port(const std::string& host);   // returns the port (tests)
+  bool listen_after_bind();                        // blocks until stop()
+  void stop();
+  JobRunner& jobs() { return jobs_; }
+private:
+  using Handler = std::function<void(const httplib::Request&, httplib::Response&)>;
+  void routes();
+  Handler owner_only(Handler h);
+  void check_expiry();
+  std::vector<std::string> cli(std::vector<std::string> args) const;
+  bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
+                 bool off_on_failure = false);
+  void require_no_job() const;
+  // Calibration ("calib") and laser plane ("plane") captures go into the newest project of that kind, never the
+  // open project. newest(): "" if none. newest_or_create(): creates <kind>-YYYYMMDD-HHMMSS (not opened) if none.
+  std::string newest(const std::string& kind) const;
+  std::string newest_or_create(const std::string& kind);
+  std::string create_calib_project(const std::string& kind);
+  bool check_host(const httplib::Request& req, httplib::Response& res) const;   // false: 403 sent
+  ServerOptions o_;
+  std::string hostname_;
+  Projects projects_;
+  OwnerLock lock_;
+  JobRunner jobs_;
+  std::mutex ops_mu_;   // held across "no job running" check + project change / job start
+  std::unique_ptr<httplib::Server> http_;
+  std::mutex timer_mu_;
+  std::condition_variable timer_cv_;
+  bool stopping_ = false;
+  std::thread timer_;
+};
+}  // namespace scanner::web

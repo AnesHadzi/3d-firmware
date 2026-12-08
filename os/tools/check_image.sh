@@ -54,5 +54,9 @@ else
   chk "/usr/bin/scanner exists" test -x $R/usr/bin/scanner
   chk "udev rule 99-scanner-pwm.rules" test -f $R/etc/udev/rules.d/99-scanner-pwm.rules
   chk "tmpfiles.d/scanner.conf" grep -q '^d /var/lib/scanner ' $R/usr/lib/tmpfiles.d/scanner.conf
+  chk "web UI index.html installed" test -f $R/usr/share/scanner/web/index.html
+  chk "scanner-web.service enabled" test -L $R/etc/systemd/system/multi-user.target.wants/scanner-web.service
+  chk "/etc/scanner3d-release exists" test -s $R/etc/scanner3d-release
+  chk "three.module.js installed (libjs-three)" test -f $R/usr/share/javascript/three/build/three.module.js
 fi
 [ $FAIL = 0 ] && echo "ALL PASS" || { echo "SOME CHECKS FAILED"; exit 1; }

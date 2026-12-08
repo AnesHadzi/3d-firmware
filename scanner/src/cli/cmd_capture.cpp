@@ -16,10 +16,13 @@ double pair_dt_us(const fs::path& folder) {
   nlohmann::json j;
   try { in >> j; return j.at("dt_us").get<double>(); } catch (...) { return NAN; }
 }
+Session capture_session(const Config& cfg, const std::optional<fs::path>& session) {
+  return session ? Session::open(*session) : Session::current(cfg.capture.sessions_dir);
+}
 }  // namespace
 
-int run_calib_pair(const Config& cfg) {
-  Session s = Session::current(cfg.capture.sessions_dir);
+int run_calib_pair(const Config& cfg, const std::optional<fs::path>& session) {
+  Session s = capture_session(cfg, session);
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware& hw) {
     record_camera_ids(s.dir(), hw.cam0->id(), hw.cam1->id());
     const fs::path f = ctl.calib_pair(s);
@@ -28,9 +31,9 @@ int run_calib_pair(const Config& cfg) {
   return kExitOk;
 }
 
-int run_stop_set(const Config& cfg, int step, int n) {
+int run_stop_set(const Config& cfg, int step, int n, const std::optional<fs::path>& session) {
   if (step < 0) throw CaptureError("--step must be >= 0");
-  Session s = Session::current(cfg.capture.sessions_dir);
+  Session s = capture_session(cfg, session);
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware& hw) {
     record_camera_ids(s.dir(), hw.cam0->id(), hw.cam1->id());
     const std::vector<fs::path> saved = ctl.stop_set(s, step, n);

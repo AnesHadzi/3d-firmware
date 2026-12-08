@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+# /run/scanner only exists after boot; create it now (works in a chroot too).
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/scanner.conf || true
+fi
+# Enable the web service. In a chroot / image build this only creates the symlink.
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    # $2 = previously configured version: empty on first install. Upgrades keep an admin's disable.
+    if [ -z "$2" ]; then systemctl enable --now scanner-web.service || true
+    else systemctl try-restart scanner-web.service || true; fi
+else
+    mkdir -p /etc/systemd/system/multi-user.target.wants
+    ln -sf /usr/lib/systemd/system/scanner-web.service \
+        /etc/systemd/system/multi-user.target.wants/scanner-web.service
+fi
+exit 0

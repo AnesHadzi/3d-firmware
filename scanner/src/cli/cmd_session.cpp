@@ -4,12 +4,22 @@
 #include <nlohmann/json.hpp>
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
+#include "common/errors.hpp"
 #include "common/version.hpp"
 namespace fs = std::filesystem;
 namespace scanner {
 int run_session_new(const Config& cfg, const std::string& name) {
   Session s = Session::create(cfg.capture.sessions_dir, name, cfg, SCANNER_VERSION);
   std::cout << "session " << s.dir().string() << " created and selected\n";
+  return kExitOk;
+}
+
+int run_session_use(const Config& cfg, const std::string& name) {
+  if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos)
+    throw CaptureError("invalid session name '" + name + "'");
+  const fs::path dir = fs::path(cfg.capture.sessions_dir) / name;
+  Session::select(cfg.capture.sessions_dir, dir);
+  std::cout << "session " << Session::current(cfg.capture.sessions_dir).dir().string() << " selected\n";
   return kExitOk;
 }
 

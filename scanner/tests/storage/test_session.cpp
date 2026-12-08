@@ -136,3 +136,14 @@ TEST(Session, FreeSpaceIsPositive) {
   EXPECT_GT(free_space_gb(d.p), 0.0);
   EXPECT_GT(free_space_gb(d.p / "not" / "yet"), 0.0);
 }
+
+TEST(Session, SelectWritesCurrentFile) {
+  TmpDir d;
+  Session a = Session::create(d.p / "sessions", "a", Config{}, "v");
+  Session b = Session::create(d.p / "sessions", "b", Config{}, "v");
+  EXPECT_EQ(Session::current(d.p / "sessions").dir(), b.dir());
+  Session::select(d.p / "sessions", a.dir());
+  EXPECT_EQ(Session::current(d.p / "sessions").dir(), a.dir());
+  EXPECT_EQ(Session::current_file(d.p / "sessions/"), d.p / "current_session");
+  EXPECT_THROW(Session::select(d.p / "sessions", d.p / "sessions/none"), CaptureError);
+}

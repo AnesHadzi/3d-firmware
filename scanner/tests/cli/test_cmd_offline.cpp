@@ -9,6 +9,8 @@
 #include "calib/synthetic.hpp"
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
+#include "cli/hw_lock.hpp"
+#include "common/errors.hpp"
 #include "geometry/ply.hpp"
 #include "storage/session.hpp"
 namespace fs = std::filesystem;
@@ -277,4 +279,45 @@ TEST(CliOffline, SessionNewAndCameraIds) {
   EXPECT_EQ(j["camera_ids"]["cam0"], "/base/axi/pcie@120000/rp1/i2c@88000/imx296@1a");
   EXPECT_EQ(j["name"], "demo");
   EXPECT_EQ(run_session_list(cfg), kExitOk);
+}
+
+TEST(CliOffline, SessionUseSelectsExisting) {
+  TmpDir t("session_use");
+  const Config cfg = offline_config(t.p);
+  ASSERT_EQ(run_session_new(cfg, "first"), kExitOk);
+  const fs::path first = Session::current(cfg.capture.sessions_dir).dir();
+  ASSERT_EQ(run_session_new(cfg, "second"), kExitOk);
+  EXPECT_NE(Session::current(cfg.capture.sessions_dir).dir(), first);
+  EXPECT_EQ(run_session_use(cfg, first.filename().string()), kExitOk);
+  EXPECT_EQ(Session::current(cfg.capture.sessions_dir).dir(), first);
+  EXPECT_THROW(run_session_use(cfg, "missing"), CaptureError);
+  EXPECT_THROW(run_session_use(cfg, "../sessions"), CaptureError);
+}
+
+TEST(CliOffline, HwLockIsExclusive) {
+  TmpDir t("hwlock");
+  const fs::path f = t.p / "hw.lock";
+  {
+    HwLock a(f);
+    EXPECT_THROW(HwLock b(f), HwBusyError);
+  }
+  HwLock c(f);   // released with a
+  EXPECT_THROW(HwLock d(t.p / "nodir" / "hw.lock"), HardwareError);
+}
+
+TEST(CliOffline, CaptureSessionOptionOverridesCurrent) {
+  TmpDir t("capture_session");
+  const Config cfg = offline_config(t.p);   // no current session at all
+  try {
+    run_stop_set(cfg, 0, 1, t.p / "nope");
+    FAIL() << "no throw";
+  } catch (const CaptureError& e) {
+    EXPECT_NE(std::string(e.what()).find("not a session"), std::string::npos) << e.what();
+  }
+  try {
+    run_calib_pair(cfg, t.p / "nope");
+    FAIL() << "no throw";
+  } catch (const CaptureError& e) {
+    EXPECT_NE(std::string(e.what()).find("not a session"), std::string::npos) << e.what();
+  }
 }
