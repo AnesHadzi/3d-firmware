@@ -3,7 +3,7 @@
 set -euo pipefail
 IMG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 if [ "${INSIDE_CHECK:-}" != 1 ]; then
-  exec docker run --rm --privileged -e INSIDE_CHECK=1 -e CHECK_SHOW_LOOPS="${CHECK_SHOW_LOOPS:-}" -v "$IMG:/image.img.xz:ro" \
+  exec docker run --rm --privileged -e INSIDE_CHECK=1 -e CHECK_SHOW_LOOPS="${CHECK_SHOW_LOOPS:-}" -e EXPECT_DEB="${EXPECT_DEB:-auto}" -e SSH_LOGIN="${SSH_LOGIN:-key}" -v "$IMG:/image.img.xz:ro" \
     -v "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_image.sh:/check.sh:ro" \
     debian:trixie bash /check.sh /image.img.xz
 fi
@@ -39,8 +39,13 @@ for line in "# scanner3d" "camera_auto_detect=0" "dtoverlay=imx296,always-on,cam
 done
 chk "imx296.conf trigger_mode=1" grep -q 'trigger_mode=1' $R/etc/modprobe.d/imx296.conf
 chk "libcamera-timeout.yaml exists" test -f $R/etc/scanner/libcamera-timeout.yaml
-chk "authorized_keys non-empty" test -s $R/home/scanner/.ssh/authorized_keys
-chk "sshd PasswordAuthentication no" grep -rqiE '^\s*PasswordAuthentication\s+no' $R/etc/ssh/sshd_config $R/etc/ssh/sshd_config.d
+# SSH_LOGIN=key (default) or password, matching how build.sh was run.
+if [ "${SSH_LOGIN:-key}" = password ]; then
+  chk "sshd allows password login" sh -c "! grep -rqiE '^\s*PasswordAuthentication\s+no' $R/etc/ssh/sshd_config $R/etc/ssh/sshd_config.d"
+else
+  chk "authorized_keys non-empty" test -s $R/home/scanner/.ssh/authorized_keys
+  chk "sshd PasswordAuthentication no" grep -rqiE '^\s*PasswordAuthentication\s+no' $R/etc/ssh/sshd_config $R/etc/ssh/sshd_config.d
+fi
 chk "/var/lib/scanner/sessions exists" test -d $R/var/lib/scanner/sessions
 chk "/var/lib/scanner/calib exists" test -d $R/var/lib/scanner/calib
 if [ "${EXPECT_DEB:-auto}" = skip ] || ! [ -e $R/usr/bin/scanner ] && [ "${EXPECT_DEB:-auto}" != yes ]; then

@@ -35,21 +35,34 @@ if [ "$DEB" != "skip" ]; then
   cp "$DEB" "$PIGEN/stage-scanner/03-scanner/files/"
 fi
 
-# 4. SSH key
+# 4. SSH login
+# Default: key login if a public key is found, else password login (like Raspberry Pi Imager).
+#   SSH_PUBKEY_FILE=none  -> do not look for a key (password login)
+#   SSH_PASSWORD=1        -> allow password login even when a key is installed
+#   SCANNER_PASSWORD=...  -> use this password instead of a random one
 KEYFILE=""
-for f in "${SSH_PUBKEY_FILE:-}" "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
-  if [ -n "$f" ] && [ -f "$f" ]; then KEYFILE="$f"; break; fi
-done
-[ -n "$KEYFILE" ] || { echo "ERROR: no SSH public key. Set SSH_PUBKEY_FILE or create ~/.ssh/id_ed25519.pub" >&2; exit 1; }
-PUBKEY="$(head -n1 "$KEYFILE")"
+if [ "${SSH_PUBKEY_FILE:-}" != "none" ]; then
+  for f in "${SSH_PUBKEY_FILE:-}" "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+    if [ -n "$f" ] && [ -f "$f" ]; then KEYFILE="$f"; break; fi
+  done
+  if [ -n "${SSH_PUBKEY_FILE:-}" ] && [ -z "$KEYFILE" ]; then
+    echo "ERROR: SSH_PUBKEY_FILE=$SSH_PUBKEY_FILE not found" >&2; exit 1
+  fi
+fi
+PUBKEY=""
+[ -n "$KEYFILE" ] && PUBKEY="$(head -n1 "$KEYFILE")"
+if [ -z "$PUBKEY" ] || [ -n "${SSH_PASSWORD:-}" ]; then PUBKEY_ONLY=0; else PUBKEY_ONLY=1; fi
+if [ -z "$PUBKEY" ]; then
+  echo "NOTE: no SSH public key - SSH accepts the password (see deploy/credentials.txt)."
+fi
 
 # 5. credentials + config
 # A reused pigen_work container keeps the rootfs (user, password, authorized_keys) from the
-# earlier build, so CONTINUE is only allowed when the key is unchanged; then the previous
-# password is reused as well. Otherwise the container is removed and everything is rebuilt.
+# earlier build, so CONTINUE is only allowed when key, login mode and password choice are
+# unchanged; then the previous password is reused as well. Otherwise the container is removed and everything is rebuilt.
 STATE="$WORK/last_build_inputs"
 PASSFILE="$WORK/last_password"
-KEYHASH="$(printf '%s' "$PUBKEY" | shasum -a 256 | cut -d' ' -f1)"
+KEYHASH="$(printf '%s|%s|%s' "$PUBKEY" "$PUBKEY_ONLY" "${SCANNER_PASSWORD:-}" | shasum -a 256 | cut -d' ' -f1)"
 USE_CONTINUE=""
 if [ -z "${REBUILD:-}" ] && docker container inspect pigen_work >/dev/null 2>&1 \
    && [ -f "$STATE" ] && [ "$(cat "$STATE")" = "$KEYHASH" ] && [ -s "$PASSFILE" ]; then
@@ -58,11 +71,12 @@ if [ -z "${REBUILD:-}" ] && docker container inspect pigen_work >/dev/null 2>&1 
 else
   docker rm -v pigen_work >/dev/null 2>&1 || true
   rm -f "$STATE" "$PASSFILE"
-  PASS="$(openssl rand -base64 18)"
+  PASS="${SCANNER_PASSWORD:-$(openssl rand -base64 18)}"
 fi
 tpl="$(cat "$HERE/config.template")"
 tpl="${tpl//@FIRST_USER_PASS@/$PASS}"
 tpl="${tpl//@PUBKEY@/$PUBKEY}"
+tpl="${tpl//@PUBKEY_ONLY@/$PUBKEY_ONLY}"
 printf '%s\n' "$tpl" > "$PIGEN/config"
 
 # 6. build
@@ -81,6 +95,7 @@ echo "Image: $OUT"
 (umask 077
  printf '%s' "$PASS" > "$PASSFILE"
  printf '%s' "$KEYHASH" > "$STATE"
- printf 'user scanner / password %s — console only, SSH is key-only\n' "$PASS" > "$HERE/deploy/credentials.txt.tmp")
+ if [ "$PUBKEY_ONLY" = 1 ]; then how="console only, SSH is key-only"; else how="console and SSH"; fi
+ printf 'user scanner / password %s (%s)\n' "$PASS" "$how" > "$HERE/deploy/credentials.txt.tmp")
 chmod 600 "$HERE/deploy/credentials.txt.tmp"
 mv "$HERE/deploy/credentials.txt.tmp" "$HERE/deploy/credentials.txt"

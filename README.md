@@ -11,16 +11,17 @@ Everything that runs on the scanner's Raspberry Pi 5.
 | `docs/` | Design spec: `docs/superpowers/specs/2026-12-07-rpi5-firmware-design.md` (open items in section 8) | Current |
 
 ## Quick start
-You must build the flashable image yourself, with your own SSH key. The development image in `os/deploy/` only accepts a throwaway key, so you cannot log in to it.
+Build the image, then log in with the password from `os/deploy/credentials.txt` or with your SSH key.
 
     cd firmware/scanner && docker/build.sh package        # scanner_*_arm64.deb into dist/
-    cd ../os && REBUILD=1 ./build.sh                      # your key: ~/.ssh/id_ed25519.pub (or SSH_PUBKEY_FILE=...)
+    cd ../os && SSH_PUBKEY_FILE=none REBUILD=1 ./build.sh # password login, like Raspberry Pi Imager
+    cd ../os && REBUILD=1 ./build.sh                      # or key-only login with ~/.ssh/id_ed25519.pub (or SSH_PUBKEY_FILE=...)
     EXPECT_DEB=yes tools/check_image.sh deploy/scanner3d-*.img.xz   # requires /usr/bin/scanner, udev rule, tmpfiles
 
 Flash `os/deploy/scanner3d-<date>.img.xz` with Raspberry Pi Imager ("Use custom") or `xzcat ... | sudo dd of=/dev/rdiskN bs=4m`. `REBUILD=1` is needed whenever the .deb changed. Details: `os/README.md`.
 
 ## First boot checklist
-1. `ssh scanner@scanner3d.local` (key only).
+1. `ssh scanner@scanner3d.local` (password from `os/deploy/credentials.txt`, or your key if the image was built key-only). Use Ethernet for the first boot: Wi-Fi is not configured in the image.
 2. `/usr/lib/scanner/hw_check.sh` as user `scanner`, **without sudo** (it refuses root, so that permission problems show up; output goes to a new `mktemp -d` directory it prints). Step 5 needs a bright, static scene: it compares raw means and the sensor black level (about 60 of 1023) is not subtracted.
 3. First hardware checks (none of this has run on a Pi yet: `LibcameraCamera`, the gpiod pins and the PWM are untested):
    - R16 at 1456x1088 is accepted by both cameras.
