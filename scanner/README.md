@@ -148,6 +148,6 @@ and open the printed URL. See `web/README.md`.
 - `laser_plane`: `null` until `fit-plane`, then `n` (unit normal), `d`, `rms_mm`, `n_points`, `date`; the plane is `n . X = d` in the rig frame
 
 ### Profile
-`stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source`. A stop with no laser gives a valid empty PLY.
+`stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source` (0 = cam0 only, 1 = cam1 only, 2 = both cameras). The header carries `comment source 0=cam0 1=cam1 2=both`; files without it predate these codes (re-run `scanner profile`). A stop with no laser gives a valid empty PLY.
 
 `stepKKK.json`: `step, points, two_cam, one_cam0, one_cam1, rejected_plane, unmatched, plane_drift_mm, gap_mean_mm` (null if not finite), `reasons_cam0` and `reasons_cam1` (counts of `Ok, NoLaser, Split, Lopsided, TooWide, Saturated`), `elapsed_ms`.

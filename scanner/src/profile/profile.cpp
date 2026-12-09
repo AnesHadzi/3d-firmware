@@ -84,7 +84,7 @@ void match_with_plane(Acc& a, const StereoModel& m, const Plane& plane, const Pe
     if (best >= 0) tr = triangulate_midpoint(r0, cam1_ray(m, o1[size_t(best)].dir));
     if (!tr) {   // no partner (or degenerate pair): one-camera point from the plane
       ++a.r.stats.unmatched;
-      a.r.points.push_back(make_point(*hit, one_cam_weight(ob.fwhm), 1));
+      a.r.points.push_back(make_point(*hit, one_cam_weight(ob.fwhm), 0));
       ++a.r.stats.one_cam0;
       continue;
     }

@@ -14,7 +14,7 @@ constexpr size_t kVertexBytes = 4 * sizeof(float) + 1;
 void write_ply(const std::filesystem::path& file, const std::vector<ProfilePoint>& pts) {
   std::ofstream f(file, std::ios::binary | std::ios::trunc);
   if (!f) throw std::runtime_error("cannot write " + file.string());
-  f << "ply\nformat binary_little_endian 1.0\nelement vertex " << pts.size()
+  f << "ply\nformat binary_little_endian 1.0\n" << kSourceComment << "\nelement vertex " << pts.size()
     << "\nproperty float x\nproperty float y\nproperty float z\nproperty float weight\nproperty uchar source\nend_header\n";
   std::string buf(pts.size() * kVertexBytes, '\0');
   char* o = buf.data();

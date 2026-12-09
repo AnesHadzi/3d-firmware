@@ -18,7 +18,7 @@ std::string slurp(const std::filesystem::path& f) {
   return s.str();
 }
 const std::string kHeader3 =
-    "ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\n"
+    "ply\nformat binary_little_endian 1.0\ncomment source 0=cam0 1=cam1 2=both\nelement vertex 3\nproperty float x\nproperty float y\n"
     "property float z\nproperty float weight\nproperty uchar source\nend_header\n";
 }  // namespace
 
@@ -43,7 +43,7 @@ TEST(Ply, EmptyWritesHeaderOnly) {
   const auto f = tmp_file("empty.ply");
   write_ply(f, {});
   EXPECT_EQ(slurp(f),
-            "ply\nformat binary_little_endian 1.0\nelement vertex 0\nproperty float x\nproperty float y\n"
+            "ply\nformat binary_little_endian 1.0\ncomment source 0=cam0 1=cam1 2=both\nelement vertex 0\nproperty float x\nproperty float y\n"
             "property float z\nproperty float weight\nproperty uchar source\nend_header\n");
   EXPECT_TRUE(read_ply(f).empty());
 }

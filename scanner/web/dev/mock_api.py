@@ -37,7 +37,7 @@ def stamp():
 
 # ---------------------------------------------------------------- sample PLY
 def make_ply(step, n=2500):
-    """Binary little-endian PLY: x y z float, weight float, source uchar.
+    """Binary little-endian PLY: x y z float, weight float, source uchar (0 = cam0 only, 1 = cam1 only, 2 = both).
     A vase-like surface patch; each step covers a different 70 degree sector."""
     verts = []
     a0 = math.radians(step * 60)

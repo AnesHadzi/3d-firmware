@@ -110,7 +110,10 @@ TEST(Profile, MissingCam1PeaksGiveOneCameraPoints) {
   for (const auto& p : r.points) {
     EXPECT_LT(nearest(X, v3(p)), kFloatTol);
     EXPECT_NEAR(signed_distance(rig.plane, v3(p)), 0.0, kFloatTol);
-    if (p.source == 1) EXPECT_FLOAT_EQ(p.weight, float(1.0 / 9.0 / 1.96));
+    if (p.source != 2) {
+      EXPECT_EQ(p.source, 0);   // cam1 missing: the point was seen by cam0 only
+      EXPECT_FLOAT_EQ(p.weight, float(1.0 / 9.0 / 1.96));
+    }
     else EXPECT_FLOAT_EQ(p.weight, float(1.0 / 9.0));
   }
 }
@@ -127,7 +130,10 @@ TEST(Profile, UnusedCam1PeaksGiveOneCameraPoints) {
   EXPECT_EQ(r.stats.two_cam, 200 - removed);
   EXPECT_EQ(r.stats.one_cam1, removed);
   EXPECT_EQ(r.stats.one_cam0, 0);
-  for (const auto& p : r.points) EXPECT_LT(nearest(X, v3(p)), kFloatTol);
+  for (const auto& p : r.points) {
+    EXPECT_LT(nearest(X, v3(p)), kFloatTol);
+    if (p.source != 2) { EXPECT_EQ(p.source, 1); }   // cam0 missing: seen by cam1 only
+  }
 }
 
 TEST(Profile, EpipolarMatchingWithoutPlane) {
