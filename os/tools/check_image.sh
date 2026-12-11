@@ -34,9 +34,10 @@ chk() { # name, command...
 }
 for line in "# scanner3d" "camera_auto_detect=0" "dtoverlay=imx296,always-on,cam0" \
             "dtoverlay=imx296,always-on,cam1" "dtparam=i2c_arm=on" "dtoverlay=pwm,pin=18,func=2" \
-            "gpio=23,24=op,dl"; do
+            "gpio=23,24=op,dl" "enable_uart=1" "dtparam=uart0_console"; do
   chk "config.txt: $line" grep -qxF "$line" /mnt/boot/config.txt
 done
+chk "Wi-Fi country set (cmdline.txt cfg80211.ieee80211_regdom)" grep -q 'cfg80211.ieee80211_regdom=[A-Z][A-Z]' /mnt/boot/cmdline.txt
 chk "imx296.conf trigger_mode=1" grep -q 'trigger_mode=1' $R/etc/modprobe.d/imx296.conf
 chk "libcamera-timeout.yaml exists" test -f $R/etc/scanner/libcamera-timeout.yaml
 # SSH_LOGIN=key (default) or password, matching how build.sh was run.
@@ -55,6 +56,8 @@ else
   chk "udev rule 99-scanner-pwm.rules" test -f $R/etc/udev/rules.d/99-scanner-pwm.rules
   chk "tmpfiles.d/scanner.conf" grep -q '^d /var/lib/scanner ' $R/usr/lib/tmpfiles.d/scanner.conf
   chk "web UI index.html installed" test -f $R/usr/share/scanner/web/index.html
+  chk "app updater installed" test -x $R/usr/lib/scanner/scanner-update
+  chk "update public key installed" test -s $R/usr/share/scanner/update-key.pem
   chk "scanner-web.service enabled" test -L $R/etc/systemd/system/multi-user.target.wants/scanner-web.service
   chk "/etc/scanner3d-release exists" test -s $R/etc/scanner3d-release
   chk "three.module.js installed (libjs-three)" test -f $R/usr/share/javascript/three/build/three.module.js

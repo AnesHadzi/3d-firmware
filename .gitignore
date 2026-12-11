@@ -9,6 +9,9 @@ credentials.txt
 *.pem
 *_key
 *_key.pub
+scanner/.keys/
+# the update public key is installed on every scanner and belongs in git
+!scanner/config/update-key.*
 
 # Agent workspace (development record, kept locally)
 .sdd/
@@ -18,3 +21,4 @@ credentials.txt
 *.swp
 .vscode/
 .idea/
+__pycache__/

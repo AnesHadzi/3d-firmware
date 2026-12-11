@@ -39,7 +39,7 @@ fi
 # Default: key login if a public key is found, else password login (like Raspberry Pi Imager).
 #   SSH_PUBKEY_FILE=none  -> do not look for a key (password login)
 #   SSH_PASSWORD=1        -> allow password login even when a key is installed
-#   SCANNER_PASSWORD=...  -> use this password instead of a random one
+#   SCANNER_PASSWORD=...  -> password for user scanner (default: scanner; 'random' = random one)
 KEYFILE=""
 if [ "${SSH_PUBKEY_FILE:-}" != "none" ]; then
   for f in "${SSH_PUBKEY_FILE:-}" "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
@@ -62,7 +62,10 @@ fi
 # unchanged; then the previous password is reused as well. Otherwise the container is removed and everything is rebuilt.
 STATE="$WORK/last_build_inputs"
 PASSFILE="$WORK/last_password"
-KEYHASH="$(printf '%s|%s|%s' "$PUBKEY" "$PUBKEY_ONLY" "${SCANNER_PASSWORD:-}" | shasum -a 256 | cut -d' ' -f1)"
+SCANNER_PASSWORD="${SCANNER_PASSWORD:-scanner}"
+WIFI_COUNTRY="${WIFI_COUNTRY:-DE}"   # Wi-Fi regulatory country (no "EU" code exists; DE suits EU/ETSI rules)
+case "$WIFI_COUNTRY" in [A-Z][A-Z]) ;; *) echo "ERROR: WIFI_COUNTRY must be two capital letters, e.g. DE" >&2; exit 1 ;; esac
+KEYHASH="$(printf '%s|%s|%s|%s' "$PUBKEY" "$PUBKEY_ONLY" "$SCANNER_PASSWORD" "$WIFI_COUNTRY" | shasum -a 256 | cut -d' ' -f1)"
 USE_CONTINUE=""
 if [ -z "${REBUILD:-}" ] && docker container inspect pigen_work >/dev/null 2>&1 \
    && [ -f "$STATE" ] && [ "$(cat "$STATE")" = "$KEYHASH" ] && [ -s "$PASSFILE" ]; then
@@ -71,12 +74,13 @@ if [ -z "${REBUILD:-}" ] && docker container inspect pigen_work >/dev/null 2>&1 
 else
   docker rm -v pigen_work >/dev/null 2>&1 || true
   rm -f "$STATE" "$PASSFILE"
-  PASS="${SCANNER_PASSWORD:-$(openssl rand -base64 18)}"
+  if [ "$SCANNER_PASSWORD" = random ]; then PASS="$(openssl rand -base64 18)"; else PASS="$SCANNER_PASSWORD"; fi
 fi
 tpl="$(cat "$HERE/config.template")"
 tpl="${tpl//@FIRST_USER_PASS@/$PASS}"
 tpl="${tpl//@PUBKEY@/$PUBKEY}"
 tpl="${tpl//@PUBKEY_ONLY@/$PUBKEY_ONLY}"
+tpl="${tpl//@WIFI_COUNTRY@/$WIFI_COUNTRY}"
 printf '%s\n' "$tpl" > "$PIGEN/config"
 
 # 6. build
