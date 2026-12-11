@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Usage: docker/build.sh {image|build|test|package} [extra args -> ctest for 'test']
+# Usage: docker/build.sh {image|build|test|package|keygen|update} [extra args -> ctest for 'test']
+#   keygen: create the update signing key in $KEY_DIR (default .keys/, gitignored) and write the public
+#           key to config/update-key.pem (installed on the scanner; commit it)
+#   update: package, then sign dist/scanner_*_arm64.deb into dist/scanner-<version>.update
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -19,5 +22,17 @@ case "$cmd" in
   build) run "$CFG" ;;
   test)  run "$CFG && ctest --test-dir \"\$BUILD_DIR\" --output-on-failure \"\$@\"" "$@" ;;
   package) run "$CFG && mkdir -p dist && (cd \"\$BUILD_DIR\" && cpack -G DEB -B /src/dist)" ;;
-  *) echo "usage: $0 {image|build|test|package}" >&2; exit 1 ;;
+  keygen|update)
+    KEY_DIR="${KEY_DIR:-$ROOT/.keys}"
+    mkdir -p "$KEY_DIR"; chmod 700 "$KEY_DIR"
+    keyrun() { docker run --rm --platform linux/arm64 -v "$ROOT:/src" -v "$KEY_DIR:/keys" -w /src "$TAG" bash -euo pipefail -c "$1"; }
+    if [ "$cmd" = keygen ]; then
+      [ -f "$KEY_DIR/update-signing.pem" ] && { echo "key exists: $KEY_DIR/update-signing.pem" >&2; exit 1; }
+      keyrun "umask 077 && openssl genpkey -algorithm ed25519 -out /keys/update-signing.pem && openssl pkey -in /keys/update-signing.pem -pubout -out config/update-key.pem"
+      echo "private key: $KEY_DIR/update-signing.pem (back it up; updates need it)"; echo "public key: config/update-key.pem"
+    else
+      "$0" package
+      keyrun 'deb=$(ls -t dist/scanner_*_arm64.deb | head -1) && tools/make_update.sh "$deb" /keys/update-signing.pem dist'
+    fi ;;
+  *) echo "usage: $0 {image|build|test|package|keygen|update}" >&2; exit 1 ;;
 esac

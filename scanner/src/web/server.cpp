@@ -4,6 +4,7 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <arpa/inet.h>
@@ -116,11 +117,33 @@ Server::Server(ServerOptions o)
       projects_(o_.cfg.capture.sessions_dir),
       lock_([] { return std::chrono::steady_clock::now(); }, o_.lock_timeout),
       jobs_(cli({"off"}), o_.kill_after),
+      net_(o_.net),
+      settings_(o_.settings_path),
       http_(std::make_unique<httplib::Server>()) {
   char host[256] = {0};
   ::gethostname(host, sizeof host - 1);
-  hostname_ = host;
-  http_->set_payload_max_length(64 * 1024);   // every API body is a small JSON object
+  names_.push_back(host);
+  // Every API body is a small JSON object, except an update file. The pre-routing check runs before the body is read.
+  http_->set_payload_max_length(o_.update_max_bytes);
+  http_->set_pre_routing_handler([this](const Request& req, Response& res) {
+    using R = httplib::Server::HandlerResponse;
+    if (req.path == "/api/update" && req.method == "POST") {
+      // The update body (up to update_max_bytes) is only read for the owner, never for any client on the network.
+      if (!check_host(req, res)) return R::Handled;
+      const std::string id = req.get_header_value("X-Client-Id");
+      if (id.empty()) { send_error(res, 400, "missing X-Client-Id header"); return R::Handled; }
+      if (!lock_.acquire_or_refresh(id, req.remote_addr, describe_agent(req.get_header_value("User-Agent")))) {
+        send_error(res, 403, "scanner already in use");
+        return R::Handled;
+      }
+      return R::Unhandled;
+    }
+    unsigned long long n = 0;
+    try { n = std::stoull(req.get_header_value("Content-Length", "0")); } catch (const std::exception&) {}
+    if (n <= 64 * 1024 && !req.has_header("Transfer-Encoding")) return R::Unhandled;   // chunked: no length to check
+    send_error(res, 413, "request body too large");
+    return R::Handled;
+  });
   routes();
   timer_ = std::thread([this] {
     std::unique_lock<std::mutex> g(timer_mu_);
@@ -160,7 +183,12 @@ void Server::check_expiry() {
 }
 
 bool Server::check_host(const Request& req, Response& res) const {
-  if (host_allowed(req.get_header_value("Host"), hostname_)) return true;
+  const std::string h = req.get_header_value("Host");
+  {
+    std::lock_guard<std::mutex> g(names_mu_);
+    for (const std::string& n : names_)
+      if (host_allowed(h, n)) return true;
+  }
   send_error(res, 403, "unexpected Host header");
   return false;
 }
@@ -185,6 +213,10 @@ Server::Handler Server::owner_only(Handler h) {
 
 bool Server::start_job(Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                        bool off_on_failure) {
+  if (name != "off" && update_running()) {   // the install restarts this service; "all outputs off" stays allowed
+    send_error(res, 409, "an update is installing");
+    return false;
+  }
   if (!jobs_.start(name, std::move(cmds), off_on_failure)) {
     send_error(res, 409, "a job is running");
     return false;
@@ -193,8 +225,13 @@ bool Server::start_job(Response& res, const std::string& name, std::vector<std::
   return true;
 }
 
+bool Server::update_running() const {
+  return !o_.update_active.empty() && run_capture(o_.update_active, std::chrono::seconds(5)).code == 0;
+}
+
 void Server::require_no_job() const {
   if (jobs_.running()) throw ProjectError(409, "a job is running");
+  if (update_running()) throw ProjectError(409, "an update is installing");
 }
 
 std::string Server::newest(const std::string& kind) const { return projects_.latest_of_kind(kind).value_or(""); }
@@ -449,6 +486,96 @@ void Server::routes() {
   }));
   s.Get("/api/logs", owner_only([](const Request&, Response& res) {
     res.set_content(run_text("journalctl -u scanner-web -n 500 --no-pager 2>&1"), "text/plain");
+  }));
+  // Network panel: LAN state, Wi-Fi state and setup (nmcli). Independent of jobs; Network serializes its commands.
+  s.Get("/api/network", owner_only([this](const Request& req, Response& res) {
+    send_json(res, net_.status(req.local_addr));
+  }));
+  s.Get("/api/wifi/scan", owner_only([this](const Request&, Response& res) {
+    send_json(res, {{"networks", net_.scan()}});
+  }));
+  s.Post("/api/wifi/connect", owner_only([this](const Request& req, Response& res) {
+    const json b = body_json(req);
+    std::string password;
+    if (b.contains("password") && !b["password"].is_null()) password = body_string(b, "password");
+    net_.connect(body_string(b, "ssid"), password);
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post("/api/wifi/forget", owner_only([this](const Request& req, Response& res) {
+    net_.forget(body_string(body_json(req), "name"));
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post("/api/wifi/country", owner_only([this](const Request& req, Response& res) {
+    net_.set_country(body_string(body_json(req), "code"));
+    send_json(res, {{"ok", true}});
+  }));
+  // Settings: last-used scan mode / finish / export format, scanner name, storage, app updates.
+  s.Get("/api/settings", owner_only([this](const Request&, Response& res) {
+    json j = settings_.get();
+    char host[256] = {0};
+    ::gethostname(host, sizeof host - 1);
+    j["name"] = host;
+    send_json(res, j);
+  }));
+  s.Post("/api/settings", owner_only([this](const Request& req, Response& res) {
+    send_json(res, settings_.update(body_json(req)));
+  }));
+  s.Post("/api/scanner/name", owner_only([this](const Request& req, Response& res) {
+    const std::string name = net_.set_hostname(body_string(body_json(req), "name"));
+    {
+      std::lock_guard<std::mutex> g(names_mu_);   // the old name keeps working until the next restart
+      names_.push_back(name);
+    }
+    send_json(res, {{"name", name}});
+  }));
+  s.Get("/api/storage", owner_only([this](const Request&, Response& res) {
+    struct statvfs v{};
+    json j{{"total_bytes", nullptr}, {"free_bytes", nullptr}, {"projects", json::array()}};
+    if (::statvfs(projects_.root().c_str(), &v) == 0) {
+      j["total_bytes"] = std::uintmax_t(v.f_blocks) * v.f_frsize;
+      j["free_bytes"] = std::uintmax_t(v.f_bavail) * v.f_frsize;
+    }
+    std::vector<std::pair<std::uintmax_t, ProjectInfo>> ps;
+    for (const ProjectInfo& p : projects_.list()) ps.emplace_back(projects_.bytes(p.name), p);
+    std::stable_sort(ps.begin(), ps.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [n, p] : ps)
+      j["projects"].push_back({{"name", p.name}, {"kind", p.kind}, {"bytes", n}, {"modified", p.modified}});
+    send_json(res, j);
+  }));
+  s.Get("/api/update", owner_only([this](const Request&, Response& res) {
+    json last;
+    try { last = json::parse(read_file(o_.update_state / "result.json")); } catch (const json::exception&) {}
+    std::string log = read_file(o_.update_state / "update.log");
+    if (log.size() > 16384) log = log.substr(log.size() - 16384);
+    send_json(res, {{"version", SCANNER_VERSION}, {"installing", update_running()}, {"last", last}, {"log", log}});
+  }));
+  s.Post("/api/update", owner_only([this](const Request& req, Response& res) {
+    if (req.body.empty()) throw ProjectError(400, "no update file");
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();   // also refuses while an update is installing
+    std::error_code ec;
+    fs::create_directories(o_.update_dir, ec);
+    const fs::path file = o_.update_dir / "upload.update";
+    {
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out.write(req.body.data(), std::streamsize(req.body.size()));
+      if (!out) throw ProjectError(500, "cannot store the update file in " + o_.update_dir.string());
+    }
+    // The same or an older signed app may be installed too (a downgrade on purpose), so always --allow-older.
+    std::vector<std::string> verify{o_.updater, "verify", file.string(), "--allow-older"};
+    const CmdResult v = run_capture(verify, std::chrono::seconds(60));
+    if (v.code != 0) {
+      fs::remove(file, ec);
+      const std::string msg = trim(v.err.empty() ? v.out : v.err);
+      throw ProjectError(400, msg.empty() ? "update file rejected" : msg);
+    }
+    json info;
+    try { info = json::parse(v.out); } catch (const json::exception&) { info = json::object(); }
+    std::vector<std::string> launch = o_.update_launch;
+    launch.insert(launch.end(), {o_.updater, "install", file.string(), "--allow-older"});
+    const CmdResult l = run_capture(launch, std::chrono::seconds(30));
+    if (l.code != 0) throw ProjectError(500, "cannot start the install: " + trim(l.err.empty() ? l.out : l.err));
+    send_json(res, {{"ok", true}, {"version", info.value("version", "")}, {"installed", info.value("installed", "")}});
   }));
   s.Post("/api/power", owner_only([this](const Request& req, Response& res) {
     const std::string action = body_string(body_json(req), "action");

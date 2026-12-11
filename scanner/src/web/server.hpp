@@ -9,7 +9,9 @@
 #include "common/config.hpp"
 #include "web/job.hpp"
 #include "web/lock.hpp"
+#include "web/network.hpp"
 #include "web/projects.hpp"
+#include "web/settings.hpp"
 namespace httplib { class Server; struct Request; struct Response; }
 namespace scanner::web {
 struct ServerOptions {
@@ -21,6 +23,17 @@ struct ServerOptions {
   std::string hwcheck = "/usr/lib/scanner/hw_check.sh";
   std::chrono::milliseconds lock_timeout = std::chrono::seconds(10);
   std::chrono::milliseconds kill_after = std::chrono::seconds(5);
+  NetCommands net;   // nmcli / raspi-config / hostnamectl for the Network tab and the scanner name
+  std::filesystem::path settings_path = "/var/lib/scanner/settings.json";
+  // App updates (Settings -> Updates): `<updater> verify FILE` as this user, then `<update_launch> <updater> install
+  // FILE` as a transient systemd unit (root) that outlives the restart of this service. update_active: exit 0 while
+  // that unit runs.
+  std::string updater = "/usr/lib/scanner/scanner-update";
+  std::filesystem::path update_dir = "/var/lib/scanner/updates";         // uploads (this user writes)
+  std::filesystem::path update_state = "/var/lib/scanner-update";        // result.json, update.log (root writes)
+  std::vector<std::string> update_launch{"sudo", "-n", "systemd-run", "--unit=scanner-update", "--collect", "--quiet", "--"};
+  std::vector<std::string> update_active{"systemctl", "is-active", "--quiet", "scanner-update"};
+  size_t update_max_bytes = 64 * 1024 * 1024;   // every other request body is limited to 64 KiB
 };
 // "Chrome on macOS" etc. from a User-Agent header.
 std::string describe_agent(const std::string& user_agent);
@@ -54,11 +67,15 @@ private:
   std::string newest_or_create(const std::string& kind);
   std::string create_calib_project(const std::string& kind);
   bool check_host(const httplib::Request& req, httplib::Response& res) const;   // false: 403 sent
+  bool update_running() const;
   ServerOptions o_;
-  std::string hostname_;
+  mutable std::mutex names_mu_;
+  std::vector<std::string> names_;   // host names accepted in the Host header: the boot hostname and renames since
   Projects projects_;
   OwnerLock lock_;
   JobRunner jobs_;
+  Network net_;
+  Settings settings_;
   std::mutex ops_mu_;   // held across "no job running" check + project change / job start
   std::unique_ptr<httplib::Server> http_;
   std::mutex timer_mu_;

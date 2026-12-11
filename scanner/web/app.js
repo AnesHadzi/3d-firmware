@@ -10,9 +10,9 @@ const KIND = { scan: 'Scan', calib: 'Calibration', plane: 'Laser plane' };
 const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>';
 
 const S = {
-  view: 'scan', calMode: 'manual', mode: sessionStorage.getItem('mode') || 'auto',
+  view: 'scan', calMode: 'manual', mode: 'auto',
   status: null, calib: null, viewer: null, viewerKey: '', poller: null,
-  savedStops: {}, lastJobState: '',
+  savedStops: {}, lastJobState: '', net: null, updating: false,
 };
 if (!MODES[S.mode]) S.mode = 'auto';
 
@@ -54,6 +54,26 @@ async function act(fn) {
   }
 }
 
+// The scanner remembers the last scan mode, object finish and export format for every browser.
+const touched = new Set();   // keys changed on this page before the stored settings arrived win over them
+function saveSetting(key, value) { touched.add(key); api.post('/api/settings', { [key]: value }).catch(() => {}); }
+// The scanner's name (its host name) at the top left and in the browser tab.
+function setBrand(name) {
+  if (!name) return;
+  $('brandName').textContent = name;
+  document.title = name;
+}
+async function loadSettings() {
+  let st;
+  try { st = await api.get('/api/settings'); } catch (e) { return; }
+  setBrand(st.name);
+  if (MODES[st.mode] && !touched.has('mode')) { S.mode = st.mode; renderModes(); renderScan(); }
+  if (st.finish && !touched.has('finish')) $('finish').value = st.finish;
+  const r = document.querySelector('input[name=fmt][value="' + st.export_format + '"]');
+  if (r && !r.disabled && !touched.has('export_format')) r.checked = true;
+}
+const fmtBytes = (n) => n == null ? '–' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' kB';
+
 // ---------- dialogs ----------
 function askName({ title, value = '', ok = 'OK', note = '' }) {
   return new Promise((resolve) => {
@@ -86,7 +106,7 @@ function confirmBox({ title, text, ok = 'OK', danger = false }) {
 // ---------- navigation ----------
 function showView(v) {
   S.view = v;
-  for (const id of ['scan', 'library', 'advanced', 'about', 'calib']) $('view-' + id).hidden = id !== v;
+  for (const id of ['scan', 'library', 'network', 'settings', 'advanced', 'about', 'calib']) $('view-' + id).hidden = id !== v;
   document.querySelectorAll('.navbtn').forEach((b) => {
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -98,6 +118,8 @@ function showView(v) {
 function loadView() {
   if (!S.status) return;
   if (S.view === 'library') loadLibrary();
+  if (S.view === 'network') loadNetwork();
+  if (S.view === 'settings') loadSettingsView();
   if (S.view === 'advanced') loadConfig();
   if (S.view === 'about') loadAbout();
   if (S.view === 'calib') loadCalib();
@@ -113,7 +135,7 @@ function onStatus(st) {
   $('inUse').hidden = true;
   const firstTime = !S.status;
   S.status = st;
-  if (firstTime) loadView();
+  if (firstTime) { loadView(); loadSettings(); }
   const p = st.project;
   if (p && !(p.name in S.savedStops)) S.savedStops[p.name] = p.stops;
   renderHeader();
@@ -166,7 +188,7 @@ function renderModes() {
     b.setAttribute('aria-pressed', String(S.mode === k));
     b.setAttribute('aria-label', m.label + '. ' + m.desc);
     b.addEventListener('click', () => {
-      S.mode = k; sessionStorage.setItem('mode', k);
+      S.mode = k; saveSetting('mode', k);
       renderModes(); if (S.status) renderScan();
     });
     return b;
@@ -285,6 +307,8 @@ $('btnExport').addEventListener('click', () => {
   $('exportText').textContent = p.stops ? '' : 'This project has no stops yet';
   $('exportDialog').showModal();
 });
+$('finish').addEventListener('change', () => saveSetting('finish', $('finish').value));
+document.querySelectorAll('input[name=fmt]').forEach((r) => r.addEventListener('change', () => { if (r.checked) saveSetting('export_format', r.value); }));
 $('exportGo').addEventListener('click', async () => {
   const p = project(); if (!p) return;
   const fmt = document.querySelector('input[name=fmt]:checked').value;
@@ -338,6 +362,10 @@ function flatten(obj, prefix = '') {
   }
   return rows;
 }
+// One read-only group of scanner.json, laid out like the other rows.
+const configRow = (title, box) => el('section', { className: 'sec' },
+  el('div', { className: 'sec-head' }, el('h2', { textContent: title }), el('p', { textContent: 'From scanner.json, read-only.' })),
+  el('div', { className: 'panel pad' }, box));
 async function loadConfig() {
   let cfg;
   try { cfg = await api.get('/api/config'); } catch (e) { toast(e.message); return; }
@@ -347,14 +375,13 @@ async function loadConfig() {
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       const box = el('div');
       setKv(box, flatten(v));
-      cards.push(el('section', { className: 'panel pad' }, el('h2', { textContent: titleCase(k) }), box));
+      cards.push(configRow(titleCase(k), box));
     } else general.push([k, Array.isArray(v) ? JSON.stringify(v) : String(v), true]);
   }
   if (general.length) {
     const box = el('div'); setKv(box, general);
-    cards.unshift(el('section', { className: 'panel pad' }, el('h2', { textContent: 'General' }), box));
+    cards.unshift(configRow('General', box));
   }
-  cards.push(el('div', { className: 'dashed span-all', textContent: 'Settings are read-only here. Edit scanner.json on the scanner to change them.' }));
   $('configCards').replaceChildren(...cards);
 }
 function renderMaintenanceJob() {
@@ -382,6 +409,237 @@ for (const [id, action, label] of [['mReboot', 'reboot', 'Reboot'], ['mShutdown'
     }
   });
 }
+
+// ---------- network ----------
+const LOCK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" aria-label="secured" role="img"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+let netBusy = false;
+function stateText(d, kind) {
+  const st = (d && d.state) || '';
+  if (st === 'connected') return 'Connected';
+  if (st.startsWith('connecting')) return 'Connecting…';
+  if (st === 'disconnected') return 'Not connected';
+  if (st === 'unavailable') return kind === 'lan' ? 'Cable unplugged' : 'Off';
+  if (st === 'unmanaged') return 'Not managed';
+  return st || 'unknown';
+}
+function setNetBusy(b) {
+  netBusy = b;
+  for (const id of ['netRefresh', 'wifiScan', 'wifiCountrySet']) $(id).disabled = b;
+  document.querySelectorAll('#wifiList button, #wifiSaved button').forEach((x) => { x.disabled = b; });
+}
+function renderNetwork(n) {
+  S.net = n;
+  const lan = n.lan;
+  if (!lan) setKv($('lanInfo'), [['Status', 'No Ethernet port found']]);
+  else setKv($('lanInfo'), [
+    ['Status', stateText(lan, 'lan') + (n.via === 'lan' ? ' · this browser' : '')],
+    ['Address', lan.ipv4.join(', ') || '–', true],
+    ['Gateway', lan.gateway || '–', true],
+    ['DNS', lan.dns.join(', ') || '–', true],
+    ['MAC', lan.mac || '–', true],
+  ]);
+  const w = n.wifi;
+  $('wifiCountryForm').hidden = !w;
+  $('wifiScan').parentElement.hidden = !w || !w.country;
+  if (!w) {
+    setKv($('wifiInfo'), [['Status', 'No Wi-Fi device found']]);
+    $('wifiList').replaceChildren();
+    $('wifiSavedBox').hidden = true;
+    return;
+  }
+  const status = !w.country ? 'Off · set the country first' : !w.radio ? 'Off' : stateText(w, 'wifi');
+  setKv($('wifiInfo'), [
+    ['Status', status + (n.via === 'wifi' ? ' · this browser' : '')],
+    ['Network', w.ssid ? w.ssid + (w.signal != null ? ' · ' + w.signal + '%' : '') : '–'],
+    ['Address', w.ipv4.join(', ') || '–', true],
+    ['Country', w.country || 'not set', true],
+    ['MAC', w.mac || '–', true],
+  ]);
+  if (document.activeElement !== $('wifiCountry')) $('wifiCountry').value = w.country || '';
+  $('wifiSavedBox').hidden = !w.saved.length;
+  $('wifiSaved').replaceChildren(...w.saved.map((name) => el('div', { className: 'row between gap8' },
+    el('span', { className: 'ssid', textContent: name + (name === w.ssid ? ' (connected)' : '') }),
+    el('button', { className: 'linkbtn bad', textContent: 'Forget', disabled: netBusy, onclick: () => forgetWifi(name) }))));
+}
+async function loadNetwork() {
+  try { renderNetwork(await api.get('/api/network')); } catch (e) { toast(e.message); }
+}
+async function netAction(fn, busyText) {
+  if (netBusy) return undefined;
+  setNetBusy(true);
+  if (busyText) $('wifiScanNote').textContent = busyText;
+  try { return await act(fn); } finally {
+    setNetBusy(false);
+    $('wifiScanNote').textContent = '';
+    loadNetwork();
+  }
+}
+// Changing Wi-Fi while this page is reached over Wi-Fi may cut it off; ask first.
+async function okToChangeWifi(what) {
+  if (!S.net || S.net.via !== 'wifi') return true;
+  return confirmBox({ title: what, text: 'This browser reaches the scanner over Wi-Fi. The page may lose its connection; it comes back by itself if the scanner gets a network. If not, use Ethernet or http://scanner3d.local after joining the same network.', ok: 'Continue', danger: true });
+}
+function askWifiPassword(ssid) {
+  return new Promise((resolve) => {
+    const d = $('wifiDialog');
+    $('wifiTitle').textContent = 'Connect to ' + ssid;
+    $('wifiPass').value = '';
+    $('wifiPass').type = 'password';
+    $('wifiShow').checked = false;
+    $('wifiNote').hidden = true;
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? $('wifiPass').value : null), { once: true });
+    d.returnValue = 'cancel';
+    d.showModal();
+    $('wifiPass').focus();
+  });
+}
+$('wifiShow').addEventListener('change', () => { $('wifiPass').type = $('wifiShow').checked ? 'text' : 'password'; });
+$('wifiCancel').addEventListener('click', () => $('wifiDialog').close('cancel'));
+async function connectWifi(net) {
+  let password = '';
+  if (net.secure) {
+    password = await askWifiPassword(net.ssid);
+    if (password === null) return;
+  }
+  if (!(await okToChangeWifi('Connect to ' + net.ssid + '?'))) return;
+  const r = await netAction(() => api.post('/api/wifi/connect', { ssid: net.ssid, password }), 'Connecting to ' + net.ssid + '… (up to 40 s)');
+  if (r) toast('Connected to ' + net.ssid, true);
+}
+async function forgetWifi(name) {
+  const current = S.net && S.net.wifi && S.net.wifi.ssid === name;
+  if (!(await confirmBox({ title: 'Forget ' + name + '?', text: 'The scanner deletes the saved password and stops joining this network.' + (current ? ' It is the network in use now.' : ''), ok: 'Forget', danger: true }))) return;
+  if (current && !(await okToChangeWifi('Disconnect from ' + name + '?'))) return;
+  if (await netAction(() => api.post('/api/wifi/forget', { name }))) toast('Forgot ' + name, true);
+}
+$('netRefresh').addEventListener('click', () => netAction(async () => true));
+$('wifiCountryForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const code = $('wifiCountry').value.trim().toUpperCase();
+  if (await netAction(() => api.post('/api/wifi/country', { code }))) toast('Wi-Fi country set to ' + code, true);
+});
+$('wifiScan').addEventListener('click', async () => {
+  const r = await netAction(() => api.get('/api/wifi/scan'), 'Scanning…');
+  if (!r) return;
+  const nets = r.networks || [];
+  $('wifiList').replaceChildren(...(nets.length ? nets.map((n) => {
+    const b = el('button', { className: 'netrow' + (n.in_use ? ' cur' : ''), type: 'button', onclick: () => connectWifi(n) },
+      el('span', { className: 'ssid', textContent: n.ssid }));
+    if (n.in_use) b.append(el('span', { className: 'tag', textContent: 'Connected' }));
+    if (n.secure) b.insertAdjacentHTML('beforeend', LOCK_ICON);
+    b.append(el('span', { className: 'sig', textContent: n.signal + '%' }));
+    return b;
+  }) : [el('div', { className: 'muted small', textContent: 'No networks found.' })]));
+});
+
+// ---------- settings ----------
+function loadSettingsView() { loadName(); loadStorage(); loadUpdate(); }
+async function loadName() {
+  try {
+    const st = await api.get('/api/settings');
+    setBrand(st.name);
+    if (document.activeElement !== $('scannerName')) $('scannerName').value = st.name || '';
+    $('scannerNameUrl').textContent = $('scannerName').value || 'name';
+  } catch (e) { toast(e.message); }
+}
+$('scannerName').addEventListener('input', () => { $('scannerNameUrl').textContent = $('scannerName').value.toLowerCase() || 'name'; });
+$('nameForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const name = $('scannerName').value.trim();
+  if (!(await confirmBox({ title: 'Rename the scanner to ' + name.toLowerCase() + '?', text: 'The scanner will be at http://' + name.toLowerCase() + '.local/. Bookmarks to the old name stop working after the next restart.', ok: 'Rename' }))) return;
+  const r = await act(() => api.post('/api/scanner/name', { name }));
+  if (!r) return;
+  toast('Renamed to ' + r.name, true);
+  setBrand(r.name);
+  if (!location.hostname.endsWith('.local')) { loadName(); return; }
+  // Move to the new name once it answers (mDNS needs a moment after the avahi restart); give up after 20 s.
+  const target = 'http://' + r.name + '.local' + (location.port ? ':' + location.port : '') + '/';
+  $('scannerNameNote').textContent = 'Waiting for ' + target + ' …';
+  for (let i = 0; i < 20; i++) {
+    try { await fetch(target + 'index.html', { mode: 'no-cors', cache: 'no-store' }); location.href = target + location.hash; return; } catch (e) { /* not yet */ }
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  $('scannerNameNote').textContent = 'The scanner is renamed, but ' + target + ' does not answer yet. Open it later, or use the IP address.';
+});
+async function loadStorage() {
+  let st;
+  try { st = await api.get('/api/storage'); } catch (e) { toast(e.message); return; }
+  const used = st.total_bytes != null ? st.total_bytes - st.free_bytes : null;
+  const pct = used != null && st.total_bytes ? Math.round(100 * used / st.total_bytes) : 0;
+  $('storageBar').style.width = pct + '%';
+  $('storageBar').className = 'bar-fill' + (pct < 85 ? ' ok' : '');
+  $('storageBarBox').setAttribute('aria-label', 'Disk ' + pct + '% used');
+  $('storageText').textContent = used != null ? fmtBytes(used) + ' used of ' + fmtBytes(st.total_bytes) + ' · ' + fmtBytes(st.free_bytes) + ' free' : 'Disk size unknown';
+  const rows = st.projects.map((p) => el('div', { className: 'srow' },
+    el('span', { className: 'ssid', textContent: p.name }),
+    el('span', { className: 'muted small', textContent: (KIND[p.kind] || p.kind) + ' · ' + fmtBytes(p.bytes) }),
+    el('button', { className: 'linkbtn bad', textContent: 'Delete', onclick: async () => {
+      if (await confirmBox({ title: 'Delete ' + p.name + '?', text: 'The project and all its frames are removed from the scanner. This cannot be undone.', ok: 'Delete', danger: true })
+        && await act(() => api.del('/api/projects/' + encodeURIComponent(p.name)))) loadStorage();
+    } })));
+  $('storageList').replaceChildren(...(rows.length ? rows : [el('div', { className: 'muted small', textContent: 'No projects yet.' })]));
+}
+$('storageRefresh').addEventListener('click', loadStorage);
+function renderUpdate(u) {
+  const last = u.last;
+  const rows = [['Installed version', u.version, true]];
+  if (last) rows.push(['Last update', (last.ok ? 'Installed ' + last.version : 'Failed') + (last.finished_at ? ' · ' + fmtDate(last.finished_at) : '')]);
+  if (last && !last.ok && last.message) rows.push(['Reason', last.message]);
+  setKv($('updInfo'), rows);
+  $('updLogBox').hidden = !u.log;
+  $('updLog').textContent = u.log || '';
+  $('updPick').disabled = !!u.installing || S.updating;
+  if (u.installing) $('updStatus').textContent = 'An update is installing…';
+}
+async function loadUpdate() {
+  try { renderUpdate(await api.get('/api/update')); } catch (e) { toast(e.message); }
+}
+// Compares dotted versions numerically ("0.10.0" > "0.9.1"); only for the status text.
+function cmpVer(a, b) {
+  const x = String(a).split(/[.\-+~]/), y = String(b).split(/[.\-+~]/);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = parseInt(x[i] || '0', 10), q = parseInt(y[i] || '0', 10);
+    if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+$('updPick').addEventListener('click', () => { $('updFile').value = ''; $('updFile').click(); });
+$('updFile').addEventListener('change', async () => {
+  const f = $('updFile').files[0];
+  if (!f) return;
+  if (running()) { toast('Wait until the running job has finished'); return; }
+  if (!(await confirmBox({ title: 'Install ' + f.name + '?', text: 'The scanner checks the file, installs the new app and restarts it. This page reconnects by itself. Your projects, calibration and settings are kept.', ok: 'Install' }))) return;
+  S.updating = true;
+  $('updPick').disabled = true;
+  $('updStatus').textContent = 'Uploading and checking ' + f.name + '…';
+  let r, before = null;
+  try {
+    const u0 = await api.get('/api/update');
+    before = u0.last ? u0.last.finished_at : null;   // a new result.json is the end of this install (no clock compare)
+    r = await api.postFile('/api/update', f);
+  } catch (e) {
+    S.updating = false; $('updPick').disabled = false;
+    $('updStatus').textContent = '';
+    toast(e.message);
+    return;
+  }
+  const older = r.installed && r.version !== r.installed ? (cmpVer(r.version, r.installed) < 0 ? ' (older than ' + r.installed + ')' : '') : (r.version === r.installed ? ' (same version again)' : '');
+  $('updStatus').textContent = 'Installing ' + r.version + older + '… The scanner restarts; this page reconnects.';
+  const t0 = Date.now();
+  const poll = async () => {
+    let u = null;
+    try { u = await api.get('/api/update'); } catch (e) { /* restarting */ }
+    if (u && !u.installing && u.last && u.last.finished_at !== before) {
+      S.updating = false;
+      renderUpdate(u);
+      if (u.last.ok) { $('updStatus').textContent = ''; toast('Updated to ' + (u.last.version || u.version), true); setTimeout(() => location.reload(), 1200); }
+      else $('updStatus').textContent = 'Update failed: ' + (u.last.message || 'see the update log');
+      return;
+    }
+    if (Date.now() - t0 > 180000) { S.updating = false; $('updStatus').textContent = 'No answer from the scanner after 3 minutes. Check the update log.'; loadUpdate(); return; }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2000);
+});
 
 // ---------- about ----------
 let aboutText = '';
@@ -477,6 +735,6 @@ for (const [id, kind, label] of [['btnNewCalib', 'calib', 'camera calibration po
 // ---------- start ----------
 renderModes();
 const first = location.hash.slice(1);
-showView(['scan', 'library', 'advanced', 'about', 'calib'].includes(first) ? first : 'scan');
+showView(['scan', 'library', 'network', 'settings', 'advanced', 'about', 'calib'].includes(first) ? first : 'scan');
 S.poller = api.startPolling(onStatus, onStatusError);
 initViewer();

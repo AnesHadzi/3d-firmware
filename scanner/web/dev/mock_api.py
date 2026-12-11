@@ -76,6 +76,15 @@ class State:
         self.report = None
         self.job = dict(name=None, state='idle', exit_code=None, log=[], started_at=None, cancelled=False)
         self.job_token = 0
+        self.wifi_country = None
+        self.wifi_ssid = None
+        self.wifi_saved = []
+        self.settings = dict(mode='auto', finish='normal', export_format='ply')
+        self.hostname = 'scanner3d'
+        self.version = '0.2.0'
+        self.update_until = 0
+        self.update_last = None
+        self.update_log = ''
 
     # --- owner lock
     def expire(self):
@@ -217,7 +226,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path = unquote(u.path)
         if path.startswith('/api/') or path.startswith('/files/'):
-            body = self.read_json() if method == 'POST' else {}
+            if method == 'POST' and path == '/api/update':   # raw update file
+                body = {'_raw': self.rfile.read(int(self.headers.get('Content-Length') or 0))}
+            else:
+                body = self.read_json() if method == 'POST' else {}
             with lock:
                 try:
                     self.api(method, path, parse_qs(u.query), body)
@@ -308,6 +320,95 @@ class Handler(BaseHTTPRequestHandler):
             if body.get('action') not in ('reboot', 'shutdown'):
                 return self.err(400, 'bad action')
             return self.send_json(200, {'ok': True})
+        if path == '/api/network' and method == 'GET':
+            wifi_on = S.wifi_country is not None
+            return self.send_json(200, {
+                'lan': dict(device='eth0', state='connected', connection='Wired connection 1', mac='D8:3A:DD:00:00:01',
+                            ipv4=['192.168.1.50/24'], gateway='192.168.1.1', dns=['192.168.1.1']),
+                'wifi': dict(device='wlan0', state=('connected' if S.wifi_ssid else 'disconnected') if wifi_on else 'unavailable',
+                             connection=S.wifi_ssid, mac='D8:3A:DD:00:00:02', ipv4=['10.0.0.7/24'] if S.wifi_ssid else [],
+                             gateway='10.0.0.1' if S.wifi_ssid else None, dns=[], radio=wifi_on, country=S.wifi_country,
+                             ssid=S.wifi_ssid, signal=71 if S.wifi_ssid else None, saved=list(S.wifi_saved)),
+                'via': 'lan'})
+        if path == '/api/wifi/scan' and method == 'GET':
+            if S.wifi_country is None:
+                return self.err(502, 'Wi-Fi scan failed: Wi-Fi is disabled')
+            time.sleep(1.0)
+            nets = [dict(ssid='Home', signal=80, secure=True), dict(ssid='Cafe Guest', signal=55, secure=False),
+                    dict(ssid='Lab-5G', signal=30, secure=True)]
+            for n in nets:
+                n['in_use'] = n['ssid'] == S.wifi_ssid
+            return self.send_json(200, {'networks': nets})
+        if path == '/api/wifi/connect' and method == 'POST':
+            ssid, pw = body.get('ssid'), body.get('password') or ''
+            if not isinstance(ssid, str) or not ssid:
+                return self.err(400, "missing string field 'ssid'")
+            if pw and not 8 <= len(pw) <= 63:
+                return self.err(400, 'Wi-Fi password must be 8-63 characters (or 64 hex digits)')
+            time.sleep(2.0)
+            if pw == 'wrongpass1':
+                return self.err(502, 'connecting to %s failed: Connection activation failed: Secrets were required, but not provided.' % ssid)
+            S.wifi_ssid = ssid
+            if ssid not in S.wifi_saved:
+                S.wifi_saved.append(ssid)
+            return self.send_json(200, {'ok': True})
+        if path == '/api/wifi/forget' and method == 'POST':
+            name = body.get('name')
+            if name not in S.wifi_saved:
+                return self.err(404, "no saved Wi-Fi network '%s'" % name)
+            S.wifi_saved.remove(name)
+            if S.wifi_ssid == name:
+                S.wifi_ssid = None
+            return self.send_json(200, {'ok': True})
+        if path == '/api/wifi/country' and method == 'POST':
+            code = str(body.get('code', '')).upper()
+            if len(code) != 2 or not code.isalpha():
+                return self.err(400, 'country must be a two-letter code such as DE')
+            S.wifi_country = code
+            return self.send_json(200, {'ok': True})
+        if path == '/api/settings' and method == 'GET':
+            return self.send_json(200, dict(S.settings, name=S.hostname))
+        if path == '/api/settings' and method == 'POST':
+            ok = dict(mode=('auto', 'detailed', 'quick'), finish=('normal', 'dark', 'shiny'), export_format=('ply', 'xyz', 'stl', 'obj', '3mf'))
+            for k, v in body.items():
+                if k not in ok:
+                    return self.err(400, "unknown setting '%s'" % k)
+                if v not in ok[k]:
+                    return self.err(400, "bad value for '%s'" % k)
+            S.settings.update(body)
+            return self.send_json(200, S.settings)
+        if path == '/api/scanner/name' and method == 'POST':
+            name = str(body.get('name', '')).lower()
+            if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', name):
+                return self.err(400, 'name must be 1-63 letters, digits or -, not starting or ending with -')
+            S.hostname = name
+            return self.send_json(200, {'name': name})
+        if path == '/api/storage' and method == 'GET':
+            projs = [dict(name=n, kind=p['kind'], bytes=(p['stops'] + 1) * 37_000_000, modified=p['modified']) for n, p in S.projects.items()]
+            projs.sort(key=lambda p: -p['bytes'])
+            return self.send_json(200, dict(total_bytes=31_000_000_000, free_bytes=24_500_000_000, projects=projs))
+        if path == '/api/update' and method == 'GET':
+            installing = time.time() < S.update_until
+            if not installing and S.update_until and S.update_last and S.update_last.get('pending'):
+                S.update_last.pop('pending')
+                S.update_last['finished_at'] = now_iso()
+                if S.update_last['ok']:
+                    S.version = S.update_last['version']
+                    S.update_log += 'installing scanner %s\ndone\n' % S.version
+            last = None if (S.update_last or {}).get('pending') else S.update_last
+            return self.send_json(200, dict(version=S.version, installing=installing, last=last, log=S.update_log))
+        if path == '/api/update' and method == 'POST':
+            raw = body.get('_raw') or b''
+            if not raw:
+                return self.err(400, 'no update file')
+            if b'BAD' in raw:
+                return self.err(400, 'signature check failed: not an official scanner update')
+            if not need_idle():
+                return
+            ver = '0.2.1'
+            S.update_until = time.time() + 4
+            S.update_last = dict(ok=True, version=ver, started_at=now_iso(), pending=True, message='installed scanner ' + ver)
+            return self.send_json(200, {'ok': True, 'version': ver, 'installed': S.version})
         if path == '/api/system' and method == 'GET':
             return self.send_json(200, SYSTEM)
         if path == '/api/config' and method == 'GET':

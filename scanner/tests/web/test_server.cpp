@@ -57,6 +57,27 @@ struct Fixture {
     o.hwcheck = cli.string();
     o.lock_timeout = lock_timeout;
     o.kill_after = 2s;
+    o.net.prefix = {};
+    o.net.nmcli = cli.string();          // network routes: the fake CLI logs the call, prints nothing and succeeds
+    o.net.raspi_config = cli.string();
+    o.net.hostnamectl = cli.string();
+    o.net.sed = cli.string();
+    o.net.systemctl = cli.string();
+    o.settings_path = dir / "settings.json";
+    // Fake updater: verify accepts files containing GOOD; install is only logged by the fake launcher.
+    const fs::path upd = dir / "fake_updater.sh";
+    std::ofstream(upd) << "#!/bin/sh\n"
+                          "if grep -q GOOD \"$2\"; then echo '{\"version\":\"9.9.9\",\"installed\":\"0.2.0\"}'; exit 0; fi\n"
+                          "echo 'signature check failed: not an official scanner update' >&2; exit 1\n";
+    fs::permissions(upd, fs::perms::owner_all);
+    const fs::path launch = dir / "fake_launch.sh";
+    std::ofstream(launch) << "#!/bin/sh\necho \"launch $*\" >> '" << (dir / "calls.txt").string() << "'\n";
+    fs::permissions(launch, fs::perms::owner_all);
+    o.updater = upd.string();
+    o.update_dir = dir / "updates";
+    o.update_state = dir / "update-state";
+    o.update_launch = {launch.string()};
+    o.update_active = {"test", "-f", (dir / "installing").string()};
     server = std::make_unique<Server>(o);
     port = server->bind_to_any_port("127.0.0.1");
     thread = std::thread([this] { server->listen_after_bind(); });
@@ -429,4 +450,138 @@ TEST(WebServer, RejectsForeignHostHeader) {
   EXPECT_EQ(r->status, 403);
   EXPECT_FALSE(f.server->jobs().running());
   EXPECT_TRUE(J(f.client("B").Get("/api/status"))["owner"]);   // the rejected client never became owner
+}
+
+TEST(WebServer, NetworkRoutes) {
+  Fixture f;
+  auto a = f.client();
+  auto r = a.Get("/api/network");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(J(r), (json{{"lan", nullptr}, {"wifi", nullptr}, {"via", nullptr}}));   // fake: no devices
+  r = a.Post("/api/wifi/connect", R"({"password": "password1"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_EQ(J(r)["error"], "missing string field 'ssid'");
+  r = a.Post("/api/wifi/connect", R"({"ssid": "Home", "password": "password1"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 409);   // no Wi-Fi device
+  r = a.Post("/api/wifi/country", R"({"code": "de"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_NE(f.calls().find("nonint do_wifi_country DE"), std::string::npos);
+  r = a.Post("/api/wifi/forget", R"({"name": "Home"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 404);
+  auto b = f.client("B");   // another browser holds no lock
+  r = b.Get("/api/network");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 403);
+}
+
+TEST(WebServer, SettingsRoutes) {
+  Fixture f;
+  auto a = f.client();
+  json j = J(a.Get("/api/settings"));
+  EXPECT_EQ(j["mode"], "auto");
+  EXPECT_TRUE(j["name"].is_string());
+  auto r = a.Post("/api/settings", R"({"mode": "detailed", "export_format": "xyz"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(J(a.Get("/api/settings"))["export_format"], "xyz");
+  r = a.Post("/api/settings", R"({"mode": "turbo"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_TRUE(fs::exists(f.dir / "settings.json"));
+}
+
+TEST(WebServer, RenameAcceptsNewHostName) {
+  Fixture f;
+  httplib::Client c("127.0.0.1", f.port);
+  c.set_default_headers({{"X-Client-Id", "A"}, {"Host", "lab2.local"}});
+  auto r = c.Get("/api/status");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 403);
+  r = f.client().Post("/api/scanner/name", R"({"name": "Lab2"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(J(r)["name"], "lab2");
+  EXPECT_NE(f.calls().find("set-hostname lab2"), std::string::npos);
+  r = c.Get("/api/status");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  r = f.client().Post("/api/scanner/name", R"({"name": "bad name"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+}
+
+TEST(WebServer, StorageListsProjectsBySize) {
+  Fixture f;
+  auto a = f.client();
+  ASSERT_EQ(a.Post("/api/projects", R"({"name": "small"})", "application/json")->status, 200);
+  ASSERT_EQ(a.Post("/api/projects", R"({"name": "big"})", "application/json")->status, 200);
+  std::ofstream(f.dir / "sessions/big/blob.bin") << std::string(100000, 'x');
+  const json j = J(a.Get("/api/storage"));
+  EXPECT_GT(j["total_bytes"].get<double>(), 0);
+  EXPECT_GE(j["total_bytes"].get<double>(), j["free_bytes"].get<double>());
+  ASSERT_EQ(j["projects"].size(), 2u);
+  EXPECT_EQ(j["projects"][0]["name"], "big");
+  EXPECT_GE(j["projects"][0]["bytes"].get<double>(), 100000);
+  EXPECT_EQ(j["projects"][1]["kind"], "scan");
+}
+
+TEST(WebServer, UpdateUploadVerifyAndLaunch) {
+  Fixture f;
+  auto a = f.client();
+  json u = J(a.Get("/api/update"));
+  EXPECT_FALSE(u["version"].get<std::string>().empty());
+  EXPECT_EQ(u["installing"], false);
+  EXPECT_TRUE(u["last"].is_null());
+  auto r = a.Post("/api/update", "", "application/octet-stream");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  r = a.Post("/api/update", std::string(200000, 'B'), "application/octet-stream");   // bigger than 64 KiB is fine here
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 400);
+  EXPECT_EQ(J(r)["error"], "signature check failed: not an official scanner update");
+  EXPECT_FALSE(fs::exists(f.dir / "updates/upload.update"));
+  EXPECT_EQ(f.calls().find("launch"), std::string::npos);
+  r = a.Post("/api/update", "xxGOODxx", "application/octet-stream");   // older versions always allowed
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(J(r)["version"], "9.9.9");
+  EXPECT_NE(f.calls().find("launch " + f.dir.string() + "/fake_updater.sh install " + f.dir.string() +
+                           "/updates/upload.update --allow-older"), std::string::npos);
+  std::ofstream(f.dir / "installing") << "";
+  r = a.Post("/api/update", "GOOD", "application/octet-stream");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 409);
+  fs::create_directories(f.dir / "update-state");
+  std::ofstream(f.dir / "update-state/result.json") << R"({"ok": true, "version": "9.9.9"})";
+  std::ofstream(f.dir / "update-state/update.log") << "installing scanner 9.9.9\ndone\n";
+  r = a.Post("/api/off", "{}", "application/json");   // all outputs off stays allowed during an install
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  f.wait_idle();
+  r = a.Post("/api/projects", R"({"name": "during"})", "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 409);
+  u = J(a.Get("/api/update"));
+  EXPECT_EQ(u["installing"], true);
+  EXPECT_EQ(u["last"]["version"], "9.9.9");
+  EXPECT_NE(u["log"].get<std::string>().find("done"), std::string::npos);
+}
+
+TEST(WebServer, BodyLimitExceptUpdate) {
+  Fixture f;
+  auto a = f.client();
+  auto b = f.client("B");   // not the owner: its update body is refused before it is read
+  ASSERT_TRUE(a.Get("/api/status"));
+  auto rb = b.Post("/api/update", std::string(200000, 'G'), "application/octet-stream");
+  ASSERT_TRUE(rb);
+  EXPECT_EQ(rb->status, 403);
+  auto r = a.Post("/api/settings", std::string(70 * 1024, ' '), "application/json");
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 413);
+  EXPECT_EQ(J(r)["error"], "request body too large");
 }

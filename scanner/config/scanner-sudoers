@@ -1,0 +1,4 @@
+# Installed as /etc/sudoers.d/scanner by the scanner package.
+# The web UI passes Wi-Fi passwords to nmcli as arguments: keep those commands out of the sudo log
+# (the journal, which Advanced -> Download logs serves).
+Defaults!/usr/bin/nmcli !log_allowed

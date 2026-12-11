@@ -1,0 +1,119 @@
+#!/bin/sh
+# Scanner app update: verify and install a signed scanner-<version>.update file (the scanner .deb only, never the OS).
+#
+#   scanner-update verify  FILE [--allow-older]   any user; prints {"version":..,"installed":..} or an error (exit 1)
+#   scanner-update install FILE [--allow-older]   root (the web server starts it with systemd-run); verifies a private
+#                                                 copy again, runs dpkg -i, writes result.json and update.log
+#
+# The file is a tar of exactly manifest.txt, manifest.sig and scanner.deb. manifest.sig is an Ed25519 signature of
+# manifest.txt (key=value lines: format=1, package=scanner, version, arch=arm64, sha256 of scanner.deb).
+# Environment (tests): SCANNER_UPDATE_KEY public key, SCANNER_UPDATE_STATE directory for result.json and update.log.
+# The state directory belongs to root (the web server's user only reads it); install refuses one it does not own.
+# install works only on a private copy (root's mktemp directory), so the uploaded file can change afterwards safely.
+set -eu
+KEY="${SCANNER_UPDATE_KEY:-/usr/share/scanner/update-key.pem}"
+STATE="${SCANNER_UPDATE_STATE:-/var/lib/scanner-update}"
+
+die() { echo "$*" >&2; exit 1; }
+field() { sed -n "s/^$1=//p" "$2" | head -n1; }
+
+# verify_dir DIR ALLOW_OLDER: DIR holds the unpacked file. Sets NEW and OLD.
+verify_dir() {
+  d="$1"
+  [ -f "$KEY" ] || die "no update key on this scanner ($KEY)"
+  openssl pkeyutl -verify -pubin -inkey "$KEY" -rawin -in "$d/manifest.txt" -sigfile "$d/manifest.sig" >/dev/null 2>&1 \
+    || die "signature check failed: not an official scanner update"
+  [ "$(field format "$d/manifest.txt")" = 1 ] || die "unknown update format"
+  [ "$(field package "$d/manifest.txt")" = scanner ] || die "not a scanner update"
+  [ "$(field arch "$d/manifest.txt")" = arm64 ] || die "update is not for arm64"
+  NEW="$(field version "$d/manifest.txt")"
+  [ -n "$NEW" ] || die "update has no version"
+  [ "$(sha256sum "$d/scanner.deb" | cut -d' ' -f1)" = "$(field sha256 "$d/manifest.txt")" ] \
+    || die "package checksum does not match the manifest"
+  [ "$(dpkg-deb -f "$d/scanner.deb" Package)" = scanner ] || die "package is not scanner"
+  [ "$(dpkg-deb -f "$d/scanner.deb" Version)" = "$NEW" ] || die "package version does not match the manifest"
+  [ "$(dpkg-deb -f "$d/scanner.deb" Architecture)" = arm64 ] || die "package is not arm64"
+  OLD="$(dpkg-query -W -f '${Version}' scanner 2>/dev/null || true)"
+  if [ -n "$OLD" ] && [ "$2" != 1 ] && ! dpkg --compare-versions "$NEW" gt "$OLD"; then
+    die "version $NEW is not newer than the installed $OLD"
+  fi
+  # Offline dependency check: refuse if the package needs anything this image does not have (that is an OS update).
+  sim="$(apt-get -s -o Debug::NoLocking=1 --no-download install "$d/scanner.deb" 2>&1)" \
+    || die "dependency check failed: $(printf '%s\n' "$sim" | grep -E '^(E:| )' | head -n5 | tr '\n' ' ')"
+  extra="$(printf '%s\n' "$sim" | sed -n 's/^Inst \([^ ]*\).*/\1/p' | grep -vx scanner | tr '\n' ' ' || true)"
+  [ -z "$extra" ] || die "update needs packages this scanner does not have: $extra"
+}
+
+# unpack FILE DIR: only the three expected members, all regular files (no links, devices or paths).
+unpack() {
+  names="$(tar -tf "$1" 2>/dev/null)" || die "not an update file"
+  [ "$(printf '%s\n' "$names" | sort | tr '\n' ' ')" = "manifest.sig manifest.txt scanner.deb " ] \
+    || die "not an update file (unexpected contents)"
+  types="$(tar -tvf "$1" 2>/dev/null | cut -c1 | sort -u | tr -d '\n')"
+  [ "$types" = "-" ] || die "not an update file (members must be plain files)"
+  tar -xf "$1" -C "$2" --no-same-owner --no-same-permissions manifest.txt manifest.sig scanner.deb \
+    || die "cannot unpack the update file"
+  for m in manifest.txt manifest.sig scanner.deb; do
+    [ -f "$2/$m" ] && [ ! -L "$2/$m" ] || die "not an update file (members must be plain files)"
+  done
+}
+
+json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\t' '  '; }
+
+cmd="${1:-}"; file="${2:-}"
+allow=0; [ "${3:-}" = --allow-older ] && allow=1
+[ -n "$file" ] && [ -f "$file" ] || die "usage: scanner-update verify|install FILE [--allow-older]"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+case "$cmd" in
+  verify)
+    unpack "$file" "$tmp"
+    verify_dir "$tmp" "$allow"
+    printf '{"version":"%s","installed":"%s"}\n' "$(json_str "$NEW")" "$(json_str "$OLD")"
+    ;;
+  install)
+    [ "$(id -u)" = 0 ] || die "install must run as root"
+    [ ! -L "$STATE" ] || die "$STATE is a symlink"
+    mkdir -p -m 755 "$STATE"
+    [ "$(stat -c %u "$STATE")" = 0 ] || die "$STATE is not owned by root"
+    log="$STATE/update.log"
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # put CONTENT_FILE NAME: replace $STATE/NAME atomically with a fresh root-owned 0644 file.
+    put() { t="$(mktemp "$STATE/.tmp.XXXXXX")"; cat "$1" > "$t"; chmod 644 "$t"; mv -f "$t" "$STATE/$2"; }
+    result() {   # ok version message
+      printf '{"ok":%s,"version":"%s","from":"%s","started_at":"%s","finished_at":"%s","message":"%s"}\n' \
+        "$1" "$(json_str "$2")" "$(json_str "${OLD:-}")" "$started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(json_str "$3")" > "$tmp/result.json"
+      put "$tmp/result.json" result.json
+    }
+    st=0
+    (
+      echo "== $started install $file"
+      cp "$file" "$tmp/file.update"
+      mkdir "$tmp/x"
+      if ! err="$( (unpack "$tmp/file.update" "$tmp/x" && verify_dir "$tmp/x" "$allow") 2>&1 )"; then
+        echo "$err"; result false "" "$err"; exit 1
+      fi
+      # verify_dir ran in a subshell: read the versions again
+      NEW="$(field version "$tmp/x/manifest.txt")"
+      OLD="$(dpkg-query -W -f '${Version}' scanner 2>/dev/null || true)"
+      echo "installing scanner $NEW (installed: ${OLD:-none})"
+      if dpkg -i "$tmp/x/scanner.deb" 2>&1; then
+        echo "done"; result true "$NEW" "installed scanner $NEW"
+      else
+        echo "dpkg failed"; result false "$NEW" "dpkg failed, see the update log"; exit 1
+      fi
+    ) > "$tmp/log.new" 2>&1 || st=$?
+    # A failure before result() ran (e.g. cannot copy) still gets a result.json.
+    if [ "$st" != 0 ] && ! grep -q "\"started_at\":\"$started\"" "$STATE/result.json" 2>/dev/null; then
+      result false "" "install failed: $(tail -n 1 "$tmp/log.new" 2>/dev/null)"
+    fi
+    { tail -n 2000 "$log" 2>/dev/null || true; cat "$tmp/log.new"; } > "$tmp/log.all"
+    put "$tmp/log.all" update.log
+    rm -f "$file"
+    [ "$st" = 0 ] || sed -n 's/.*"message":"\(.*\)"}$/\1/p' "$STATE/result.json" >&2   # to the journal
+    exit "$st"
+    ;;
+  *) die "usage: scanner-update verify|install FILE [--allow-older]" ;;
+esac

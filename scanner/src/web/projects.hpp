@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +33,7 @@ public:
   void save(const std::string& name, const std::string& mode);  // project.json {"name","mode","saved_at"}
   // scan: profiles/stepKKK.ply files; plane: distinct stop numbers among the pair folders; calib: calib pairs.
   int stops(const std::string& name) const;
+  std::uintmax_t bytes(const std::string& name) const;   // size of all files in the project
   int next_step(const std::string& name) const;    // highest stop number + 1 (0 if none)
   int calib_pairs(const std::string& name) const;  // NNNN_calib_* folders
   std::vector<std::string> stop_files(const std::string& name) const;   // profiles/stepKKK.ply, sorted

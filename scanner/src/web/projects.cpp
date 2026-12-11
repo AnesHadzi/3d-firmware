@@ -157,6 +157,19 @@ void Projects::copy(const std::string& from, const std::string& to) {
   open(to);
 }
 
+std::uintmax_t Projects::bytes(const std::string& name) const {
+  const fs::path d = existing(name);
+  std::uintmax_t n = 0;
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code e2;
+    if (!it->is_regular_file(e2) || it->is_symlink(e2)) continue;
+    const std::uintmax_t sz = it->file_size(e2);
+    if (!e2) n += sz;
+  }
+  return n;
+}
+
 void Projects::remove(const std::string& name) {
   const fs::path d = existing(name);
   if (current() == name) fs::remove(Session::current_file(root_));

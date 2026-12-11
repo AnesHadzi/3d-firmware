@@ -16,6 +16,7 @@ C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardwa
 | `geometry/` | Rays, triangulation, plane, PLY writer and reader |
 | `profile/` | Per-stop profile from laser-on minus laser-off pairs |
 | `cli/` | Subcommands, signal handling, hardware setup |
+| `web/` | HTTP server for the web UI, owner lock, job runner, projects, network setup (nmcli) |
 
 ## Build and test
 Everything runs in a container.
@@ -72,6 +73,23 @@ udev changes the group of `pwmN/` a moment after the export, so the first `start
 
 ## Web UI
 Open `http://scanner3d.local/` from a phone or laptop on the same network. The server is the systemd service `scanner-web` (`systemctl status scanner-web`, `journalctl -u scanner-web`). The postinst runs `systemd-tmpfiles --create` (so `/run/scanner` exists before the next boot) and enables the service; the power buttons run `sudo -n systemctl reboot|poweroff` (the image's user has passwordless sudo).
+
+The **Network** tab has a LAN panel and a Wi-Fi panel. It shows their state and sets up Wi-Fi: country, scan, connect, forget a saved network. It runs `sudo -n nmcli` and `sudo -n raspi-config nonint get_wifi_country|do_wifi_country` (`src/web/network.cpp`), never through a shell; SSID and password are checked first (SSID 1-32 bytes, password 8-63 characters or 64 hex digits) and passed as separate arguments. Profiles are saved by NetworkManager and survive a reboot (not a reflash). The password is an `nmcli` argument, so it shows in the process list for the second the command runs. Endpoints (owner only): `GET /api/network`, `GET /api/wifi/scan`, `POST /api/wifi/connect {ssid, password}`, `POST /api/wifi/forget {name}`, `POST /api/wifi/country {code}`.
+
+The **Settings** tab holds scanner items only (no SSH or OS controls: the product disables SSH):
+- **Scanner name**: `POST /api/scanner/name {name}` runs `sudo -n hostnamectl set-hostname`, rewrites the `127.0.1.1` line of `/etc/hosts` and restarts `avahi-daemon`, so the scanner answers at `<name>.local`. The server accepts the new name in the Host header at once and the old one until it restarts.
+- **Storage**: `GET /api/storage` gives disk total and free and every project's size, largest first; delete uses `DELETE /api/projects/<name>`.
+- **Updates**: see below.
+- The last scan mode, object finish and export format are remembered by the scanner (`/var/lib/scanner/settings.json`, `GET`/`POST /api/settings`), so every browser starts with the last choice.
+
+## App updates (Settings -> Updates)
+Only the `scanner` package is updated from the browser, never the OS (full A/B system updates come later).
+
+- **Update file** `scanner-<version>.update`: a tar of exactly `manifest.txt` (`format=1`, `package=scanner`, `version`, `arch=arm64`, `sha256` of the package), `manifest.sig` (Ed25519 signature of `manifest.txt`) and `scanner.deb`.
+- **Keys**: `docker/build.sh keygen` once creates the private key in `.keys/update-signing.pem` (gitignored; back it up, every scanner in the field only accepts files signed with it) and `config/update-key.pem` (public, committed, installed as `/usr/share/scanner/update-key.pem`).
+- **Make an update**: bump `project(... VERSION ...)` in `CMakeLists.txt`, then `docker/build.sh update` builds the package and writes `dist/scanner-<version>.update`.
+- **On the scanner**: `POST /api/update` (raw file body, up to 64 MiB; every other body is limited to 64 KiB) stores the file in `/var/lib/scanner/updates/`, runs `/usr/lib/scanner/scanner-update verify` as user `scanner` (signature, checksum, package name, and an offline `apt-get -s` dependency check: an update that needs packages the image lacks is refused), then starts `scanner-update install` as root. The same or an older version is accepted too (the web server always passes `--allow-older`; the tool alone refuses a version that is not newer). It starts the install with `sudo -n systemd-run --unit=scanner-update`, so it outlives the restart of `scanner-web`. The install verifies a private copy again, runs `dpkg -i`, and writes `result.json` and `update.log`; `GET /api/update` shows the version, whether it is installing, the last result and the log. Projects, calibration, settings and Wi-Fi are kept.
+- A scanner running a version before 0.2.0 has no updater: flash a new image once.
 
 To run the UI on a Mac without hardware, use the mock API (stdlib Python, canned data, fake running job):
 

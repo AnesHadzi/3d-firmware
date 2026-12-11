@@ -45,6 +45,19 @@ export const post = async (path, body) => {
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 };
+// Raw file upload (update files); returns the parsed JSON answer.
+export async function postFile(path, file) {
+  let res;
+  try {
+    res = await fetch(path, { method: 'POST', headers: { 'X-Client-Id': clientId, 'Content-Type': 'application/octet-stream' }, body: file });
+  } catch (e) {
+    throw new ApiError('Cannot reach the scanner', 0);
+  }
+  let j = null;
+  try { j = await res.json(); } catch (e) { /* not JSON */ }
+  if (!res.ok) throw new ApiError((j && j.error) || res.status + ' ' + res.statusText, res.status);
+  return j;
+}
 export const del = async (path) => { await send('DELETE', path); };
 export const getText = async (path) => (await send('GET', path)).text();
 export const getBuffer = async (path) => (await send('GET', path)).arrayBuffer();

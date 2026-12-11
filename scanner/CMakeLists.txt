@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(scanner VERSION 0.1.0 LANGUAGES CXX)
+project(scanner VERSION 0.2.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,7 +31,9 @@ add_subdirectory(tests)
 
 install(TARGETS scanner RUNTIME DESTINATION /usr/bin)
 install(FILES config/scanner.json DESTINATION /etc/scanner)
-install(PROGRAMS tools/hw_check.sh DESTINATION /usr/lib/scanner)
+install(PROGRAMS tools/hw_check.sh tools/scanner-update DESTINATION /usr/lib/scanner)
+install(FILES config/update-key.pem DESTINATION /usr/share/scanner)
+install(FILES config/scanner-sudoers DESTINATION /etc/sudoers.d RENAME scanner PERMISSIONS OWNER_READ GROUP_READ)
 install(FILES config/99-scanner-pwm.rules DESTINATION /etc/udev/rules.d)
 install(FILES config/scanner-tmpfiles.conf DESTINATION /usr/lib/tmpfiles.d RENAME scanner.conf)
 
@@ -47,12 +49,12 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Raspberry Pi 5 stereo laser 3D scanner co
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE arm64)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 # Shlibdeps adds the library deps (incl. libcpp-httplib0.18); libjs-three is
-# not linked but is served by the web UI at /three.
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libjs-three")
+# not linked but is served by the web UI at /three; openssl verifies update files.
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libjs-three, openssl")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "")
 # /etc files are conffiles automatically; listed explicitly for clarity.
-file(WRITE ${CMAKE_BINARY_DIR}/conffiles "/etc/scanner/scanner.json\n/etc/udev/rules.d/99-scanner-pwm.rules\n")
+file(WRITE ${CMAKE_BINARY_DIR}/conffiles "/etc/scanner/scanner.json\n/etc/udev/rules.d/99-scanner-pwm.rules\n/etc/sudoers.d/scanner\n")
 configure_file(config/postinst ${CMAKE_BINARY_DIR}/postinst COPYONLY)
 configure_file(config/prerm ${CMAKE_BINARY_DIR}/prerm COPYONLY)
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA ${CMAKE_BINARY_DIR}/conffiles ${CMAKE_BINARY_DIR}/postinst ${CMAKE_BINARY_DIR}/prerm)

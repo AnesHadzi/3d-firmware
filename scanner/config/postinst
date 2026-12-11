@@ -4,6 +4,10 @@ set -e
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/scanner.conf || true
 fi
+# A broken sudoers drop-in would break sudo for everyone: drop ours if visudo rejects it.
+if [ -f /etc/sudoers.d/scanner ] && command -v visudo >/dev/null 2>&1; then
+    visudo -cqf /etc/sudoers.d/scanner || { echo "scanner: invalid /etc/sudoers.d/scanner removed" >&2; rm -f /etc/sudoers.d/scanner; }
+fi
 # Enable the web service. In a chroot / image build this only creates the symlink.
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true

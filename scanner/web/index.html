@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>scanner3d</title>
 <link rel="stylesheet" href="app.css">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2313171c'/%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='%235b8cff' stroke-width='2.2'/%3E%3Cpath d='M4 12h16' stroke='%235b8cff' stroke-width='2.2'/%3E%3C/svg%3E">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#5b8cff" stroke-width="2"/><path d="M3 12h18" stroke="#5b8cff" stroke-width="2"/></svg>
-    <span>scanner3d</span>
+    <svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#5b8cff" stroke-width="2"/><path d="M3 12h18" stroke="#5b8cff" stroke-width="2"/></svg>
+    <span id="brandName">scanner3d</span>
   </div>
   <div class="project">
     <span id="projName" class="mono">No project</span>
@@ -32,6 +32,8 @@
   <nav class="side" aria-label="Sections">
     <button class="navbtn" data-view="scan"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 12h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Scan</button>
     <button class="navbtn" data-view="library"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6l2 2h8v12H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Library</button>
+    <button class="navbtn" data-view="network"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Network</button>
+    <button class="navbtn" data-view="settings"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Settings</button>
     <button class="navbtn" data-view="advanced"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4M16 16v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Advanced</button>
     <div class="side-bottom">
       <button class="navbtn" data-view="about"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>About</button>
@@ -72,7 +74,7 @@
             <span class="row gap6"><label for="finish">Object finish</label>
               <span class="tip" tabindex="0" aria-label="About object finish"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="tipbox">How the object reflects the laser. Normal: matte, light colors. Dark: black or dark parts, uses longer exposure. Shiny: metal or glossy, uses shorter exposure to avoid glare. Auto mode can pick this itself.</span></span>
             </span>
-            <select id="finish"><option>Normal</option><option>Dark</option><option>Shiny</option></select>
+            <select id="finish"><option value="normal">Normal</option><option value="dark">Dark</option><option value="shiny">Shiny</option></select>
           </div>
           <button id="scanBtn" class="btn big-btn primary">Scan</button>
           <div class="bar"><div id="scanBar" class="bar-fill"></div></div>
@@ -101,41 +103,115 @@
       </div>
     </main>
 
-    <!-- Advanced -->
-    <main id="view-advanced" class="view cards" hidden>
-      <div id="configCards" class="contents"></div>
-      <section class="panel pad">
-        <h2>Hardware controls</h2>
-        <div class="row gap8 wrap mt12">
-          <button class="btn big-btn" disabled title="Later">Laser (later)</button>
-          <button class="btn big-btn" disabled title="Later">LED (later)</button>
-        </div>
-        <div class="dashed mt12">Live camera preview: later. Settings are read-only for now.</div>
+    <!-- Network -->
+    <main id="view-network" class="view page" hidden>
+      <div class="page-head"><h2 class="h-lg">Network</h2></div>
+      <section class="sec" aria-labelledby="lanTitle">
+        <div class="sec-head"><h2 id="lanTitle">LAN</h2><p>Wired Ethernet. Plug in a cable and the scanner gets an address by itself.</p><button id="netRefresh" class="btn">Refresh</button></div>
+        <div class="panel pad"><div id="lanInfo"></div></div>
       </section>
-      <section class="panel pad col gap10">
-        <h2>Maintenance</h2>
-        <button id="mCalib" class="btn big-btn">Calibration…</button>
-        <button id="mHw" class="btn big-btn">Run hardware check</button>
-        <button id="mLogs" class="btn big-btn">Download logs</button>
-        <button id="mOff" class="btn big-btn danger">All outputs off</button>
-        <div class="row gap8"><button id="mReboot" class="btn big-btn grow">Reboot</button><button id="mShutdown" class="btn big-btn grow">Shut down</button></div>
-        <div id="mJob" class="col gap6" hidden>
-          <div class="muted small" id="mJobHead"></div>
-          <pre id="mJobLog" class="log"></pre>
+      <section class="sec" aria-labelledby="wifiTitleH">
+        <div class="sec-head"><h2 id="wifiTitleH">Wi-Fi</h2><p>Built-in Wi-Fi. Scan, then pick a network to connect.</p></div>
+        <div class="panel pad col gap12">
+          <div id="wifiInfo"></div>
+          <div class="row gap8 wrap"><button id="wifiScan" class="btn">Scan for networks</button><span id="wifiScanNote" class="muted small" role="status"></span></div>
+          <div id="wifiList" class="col gap6"></div>
+          <div id="wifiSavedBox" class="col gap6" hidden>
+            <h3>Saved networks</h3>
+            <div id="wifiSaved" class="col gap6"></div>
+          </div>
+        </div>
+      </section>
+      <section class="sec" aria-labelledby="wifiCountryTitle">
+        <div class="sec-head"><h2 id="wifiCountryTitle">Wi-Fi country</h2><p id="wifiCountryNote">Two letters, e.g. DE. Sets the allowed Wi-Fi channels and power.</p></div>
+        <div class="panel pad">
+          <form id="wifiCountryForm" class="row gap8 wrap">
+            <label class="field" for="wifiCountry">Country code</label>
+            <input id="wifiCountry" maxlength="2" size="3" pattern="[A-Za-z]{2}" required autocomplete="off" spellcheck="false" aria-describedby="wifiCountryNote">
+            <button id="wifiCountrySet" class="btn">Set</button>
+          </form>
         </div>
       </section>
     </main>
 
-    <!-- About -->
-    <main id="view-about" class="view cards narrow" hidden>
-      <section class="panel pad">
-        <h2>Hardware</h2>
-        <div id="aboutHw"></div>
+    <!-- Settings -->
+    <main id="view-settings" class="view page" hidden>
+      <div class="page-head"><h2 class="h-lg">Settings</h2></div>
+      <section class="sec" aria-labelledby="setNameTitle">
+        <div class="sec-head"><h2 id="setNameTitle">Scanner name</h2><p>Shown at the top left and used as the network address.</p></div>
+        <div class="panel pad">
+          <form id="nameForm" class="col gap8">
+            <label class="sr-only" for="scannerName">Scanner name</label>
+            <div class="row gap8"><input id="scannerName" class="grow" required maxlength="63" pattern="[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?" autocomplete="off" spellcheck="false" aria-describedby="scannerNameNote"><button id="scannerNameSave" class="btn">Save</button></div>
+            <div id="scannerNameNote" class="muted small">Letters, digits and -. The scanner is then at http://<span id="scannerNameUrl" class="mono">name</span>.local/</div>
+          </form>
+        </div>
       </section>
-      <section class="panel pad">
-        <h2>Software</h2>
-        <div id="aboutSw"></div>
-        <div class="row gap8 wrap mt12"><button id="copyInfo" class="btn">Copy system info</button><span id="copyNote" class="muted small" role="status"></span></div>
+      <section class="sec" aria-labelledby="setStorageTitle">
+        <div class="sec-head"><h2 id="setStorageTitle">Storage</h2><p>Space on the SD card. Delete old projects to free it.</p><button id="storageRefresh" class="btn">Refresh</button></div>
+        <div class="panel pad col gap12">
+          <div class="bar" role="img" id="storageBarBox" aria-label="Disk use"><div id="storageBar" class="bar-fill"></div></div>
+          <div id="storageText" class="muted small"></div>
+          <div id="storageList" class="col"></div>
+        </div>
+      </section>
+      <section class="sec" aria-labelledby="setUpdTitle">
+        <div class="sec-head"><h2 id="setUpdTitle">Updates</h2><p>Installs the scanner app from a <span class="mono">.update</span> file, also an older version. The operating system is not changed.</p></div>
+        <div class="panel pad col gap12">
+          <div id="updInfo"></div>
+          <div class="row gap8 wrap">
+            <input id="updFile" type="file" accept=".update" class="sr-only">
+            <button id="updPick" class="btn primary">Install update…</button>
+          </div>
+          <div id="updStatus" class="small" role="status"></div>
+          <details class="log-box" id="updLogBox" hidden><summary>Update log</summary><pre id="updLog" class="log"></pre></details>
+        </div>
+      </section>
+    </main>
+
+    <!-- Advanced -->
+    <main id="view-advanced" class="view page" hidden>
+      <div class="page-head"><h2 class="h-lg">Advanced</h2></div>
+      <section class="sec" aria-labelledby="maintTitle">
+        <div class="sec-head"><h2 id="maintTitle">Maintenance</h2><p>Calibration, checks and power.</p></div>
+        <div class="panel pad col gap12">
+          <div class="btn-grid">
+            <button id="mCalib" class="btn big-btn">Calibration…</button>
+            <button id="mHw" class="btn big-btn">Run hardware check</button>
+            <button id="mLogs" class="btn big-btn">Download logs</button>
+            <button id="mOff" class="btn big-btn danger">All outputs off</button>
+            <button id="mReboot" class="btn big-btn">Reboot</button>
+            <button id="mShutdown" class="btn big-btn">Shut down</button>
+          </div>
+          <div id="mJob" class="col gap6" hidden>
+            <div class="muted small" id="mJobHead"></div>
+            <pre id="mJobLog" class="log"></pre>
+          </div>
+        </div>
+      </section>
+      <section class="sec" aria-labelledby="hwcTitle">
+        <div class="sec-head"><h2 id="hwcTitle">Hardware controls</h2><p>Direct control of laser, LED and camera preview.</p></div>
+        <div class="panel pad col gap12">
+          <div class="row gap8 wrap">
+            <button class="btn big-btn" disabled title="Later">Laser (later)</button>
+            <button class="btn big-btn" disabled title="Later">LED (later)</button>
+          </div>
+          <div class="dashed">Live camera preview: later.</div>
+        </div>
+      </section>
+      <div id="configCards" class="contents"></div>
+    </main>
+
+    <!-- About -->
+    <main id="view-about" class="view page" hidden>
+      <div class="page-head"><h2 class="h-lg">About</h2></div>
+      <section class="sec" aria-labelledby="aboutHwTitle">
+        <div class="sec-head"><h2 id="aboutHwTitle">Hardware</h2><p>What this scanner is built from.</p></div>
+        <div class="panel pad"><div id="aboutHw"></div></div>
+      </section>
+      <section class="sec" aria-labelledby="aboutSwTitle">
+        <div class="sec-head"><h2 id="aboutSwTitle">Software</h2><p>Versions. Copy them when you report a problem.</p><button id="copyInfo" class="btn">Copy system info</button><span id="copyNote" class="muted small" role="status"></span></div>
+        <div class="panel pad"><div id="aboutSw"></div></div>
       </section>
     </main>
 
@@ -231,6 +307,16 @@
     </fieldset>
     <div class="row between"><span id="exportText" class="muted small" role="status"></span>
       <span class="row gap8"><button value="close" class="btn">Close</button><button id="exportGo" type="button" class="btn primary">Download</button></span></div>
+  </form>
+</dialog>
+
+<dialog id="wifiDialog" aria-labelledby="wifiTitle">
+  <form method="dialog" class="col gap14">
+    <h2 id="wifiTitle">Connect</h2>
+    <label class="col gap6 field">Password<input id="wifiPass" type="password" minlength="8" maxlength="64" autocomplete="off" spellcheck="false"></label>
+    <label class="row gap8 small muted"><input id="wifiShow" type="checkbox"> Show password</label>
+    <div id="wifiNote" class="warn-note" hidden></div>
+    <div class="row end gap8"><button id="wifiCancel" type="button" class="btn">Cancel</button><button id="wifiOk" value="ok" class="btn primary">Connect</button></div>
   </form>
 </dialog>
 
