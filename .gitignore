@@ -22,3 +22,9 @@ scanner/.keys/
 .vscode/
 .idea/
 __pycache__/
+
+# Recordings and scan data (stay local / on the SD card, never in git)
+recordings/
+captures/
+scans/
+*.raw
