@@ -105,8 +105,10 @@ function confirmBox({ title, text, ok = 'OK', danger = false }) {
 
 // ---------- navigation ----------
 function showView(v) {
+  if (v !== 'preview' && PV.on) pvStop();
   S.view = v;
-  for (const id of ['scan', 'library', 'network', 'settings', 'advanced', 'about', 'calib']) $('view-' + id).hidden = id !== v;
+  if (v === 'preview' && S.status && !S.status.bench) v = 'advanced';
+  for (const id of ['scan', 'library', 'network', 'settings', 'advanced', 'preview', 'about', 'calib']) $('view-' + id).hidden = id !== v;
   document.querySelectorAll('.navbtn').forEach((b) => {
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -141,6 +143,9 @@ function onStatus(st) {
   renderHeader();
   renderScan();
   renderMaintenanceJob();
+  $('navPreview').hidden = !st.bench;
+  if (!st.bench && S.view === 'preview') showView('advanced');
+  renderPreviewState();
   const js = st.job.state;
   if (S.lastJobState === 'running' && js !== 'running') {
     if (S.view === 'library') loadLibrary();
@@ -392,6 +397,112 @@ function renderMaintenanceJob() {
   $('mJobHead').textContent = job.name + ' · ' + job.state + (job.exit_code != null ? ' (exit ' + job.exit_code + ')' : '');
   $('mJobLog').textContent = (job.log || []).join('\n');
 }
+// ---------- live camera preview (Preview page, bench tools) ----------
+// `scanner preview` runs as a job on the scanner; this page fetches the two views up to 15 times a second, which also
+// keeps the job alive (it stops by itself about 15 s after the page goes away).
+const PV = { on: false, loop: 0, best: [0, 0], urls: [null, null], saved: '' };
+const expFromSlider = (v) => {   // 50 us .. 50 ms, logarithmic, 2 significant digits
+  const e = 50 * Math.pow(1000, v / 300), m = Math.pow(10, Math.floor(Math.log10(e)) - 1);
+  return Math.round(e / m) * m;
+};
+const sliderFromExp = (e) => Math.round(300 * Math.log(e / 50) / Math.log(1000));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function pvLabels() {
+  const e = expFromSlider(+$('pvExp').value);
+  $('pvExpV').textContent = e >= 1000 ? +(e / 1000).toFixed(1) + ' ms' : e + ' µs';
+  $('pvGainV').textContent = (+$('pvGain').value).toFixed(1) + '×';
+}
+$('pvExp').value = sliderFromExp(2000);   // 2.0 ms
+pvLabels();
+$('pvExp').addEventListener('input', pvLabels);
+$('pvGain').addEventListener('input', pvLabels);
+for (const id of ['pvExp', 'pvGain']) {
+  $(id).addEventListener('change', () => {
+    if (!PV.on) return;
+    PV.best = [0, 0];
+    act(() => api.post('/api/preview/settings', { exp_us: expFromSlider(+$('pvExp').value), gain: +$('pvGain').value }));
+  });
+}
+$('pvCross').addEventListener('change', () => $('pv').classList.toggle('nocross', !$('pvCross').checked));
+$('pvClip').addEventListener('change', () => { if (PV.on) act(() => api.post('/api/preview/settings', { mark_clipped: $('pvClip').checked })); });
+$('pvSave').addEventListener('click', () => act(() => api.post('/api/preview/settings', { save: true })).then((r) => r && toast('Saving the pair…', true)));
+$('pvToggle').addEventListener('click', () => (PV.on ? pvStop() : pvStart()));
+async function pvStart() {
+  const r = await act(() => api.post('/api/preview/start', { exp_us: expFromSlider(+$('pvExp').value), gain: +$('pvGain').value, mark_clipped: $('pvClip').checked }));
+  if (!r) return;
+  PV.best = [0, 0];
+  pvRun();
+}
+async function pvStop() {
+  PV.on = false;
+  ++PV.loop;
+  renderPreviewState();
+  await act(() => api.post('/api/preview/stop'));
+}
+function pvRun() {
+  PV.on = true;
+  renderPreviewState();
+  pvLoop(++PV.loop);
+}
+async function pvLoop(id) {
+  while (PV.on && id === PV.loop) {
+    const t0 = performance.now();
+    const bufs = await Promise.all([0, 1].map((cam) => api.getBuffer('/api/preview/view?cam=' + cam).catch(() => null)));
+    if (id !== PV.loop) return;
+    bufs.forEach((buf, cam) => {
+      if (!buf) return;   // no view yet (404)
+      const url = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' }));
+      $('pvImg' + cam).src = url;
+      if (PV.urls[cam]) URL.revokeObjectURL(PV.urls[cam]);
+      PV.urls[cam] = url;
+    });
+    try {
+      const s = await api.get('/api/preview/stats');
+      if (id !== PV.loop) return;
+      if (!s.running) {
+        PV.on = false;
+        renderPreviewState();
+        const log = (s.job && s.job.log) || [];
+        const last = log.filter((l) => /error|no frames/i.test(l)).pop() || log[log.length - 1];
+        if (s.job && s.job.name === 'preview' && s.job.state === 'failed' && !s.job.cancelled) toast('Preview stopped: ' + (last || 'failed'));
+        return;
+      }
+      if (s.stats) renderPreviewStats(s.stats);
+    } catch (e) { /* the status poll shows a lost connection */ }
+    await sleep(Math.max(0, 66 - (performance.now() - t0)));   // up to 15 views per second
+  }
+}
+function renderPreviewStats(st) {
+  (st.cams || []).forEach((c, i) => {
+    if (!c) { $('pvCap' + i).textContent = '· no frames yet'; return; }
+    PV.best[i] = Math.max(PV.best[i], c.sharpness);
+    $('pvCap' + i).textContent = '· sharpness ' + Math.round(c.sharpness) + ' (best ' + Math.round(PV.best[i]) + ') · mean ' +
+      c.mean.toFixed(0) + ' · p99 ' + c.p99 + ' · full-scale px ' + c.clipped;
+  });
+  $('pvInfo').textContent = st.fps.toFixed(1) + ' fps · exposure ' + Math.round(st.exp_us) + ' µs · gain ' + st.gain.toFixed(1) +
+    '× · pair Δt ' + (st.dt_us == null ? '–' : st.dt_us.toFixed(1) + ' µs') + (st.save_pending ? ' · saving…' : '');
+  const files = (st.saved && st.saved.files) || [];
+  const key = files.join(',');
+  if (key && key !== PV.saved) {
+    PV.saved = key;
+    $('pvSaved').replaceChildren(el('span', { className: 'muted', textContent: 'Saved on the scanner:' }),
+      ...files.map((n) => el('button', { className: 'btn', textContent: 'Download ' + n.replace(/^.*_(cam\d)\.png$/, '$1'),
+        onclick: () => api.download('/api/preview/file?name=' + encodeURIComponent(n), n).catch((e) => toast(e.message)) })));
+    $('pvSaved').hidden = false;
+  }
+}
+function renderPreviewState() {
+  const job = jobOf();
+  const mine = job.name === 'preview' && job.state === 'running';
+  if (mine && !PV.on && S.view === 'preview') pvRun();   // page reloaded while the preview job runs
+  const busy = running() && !mine;
+  $('pvToggle').textContent = PV.on ? 'Stop preview' : 'Start preview';
+  $('pvToggle').className = 'btn ' + (PV.on ? 'danger' : 'primary');
+  $('pvToggle').disabled = busy && !PV.on;
+  $('pvSave').disabled = !PV.on;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && PV.on) pvStop(); });
+
 $('mHw').addEventListener('click', () => act(() => api.post('/api/hwcheck')));
 $('mOff').addEventListener('click', () => act(() => api.post('/api/off')).then((r) => r && toast('Laser and PWM off', true)));
 $('mLogs').addEventListener('click', async () => {
@@ -735,6 +846,6 @@ for (const [id, kind, label] of [['btnNewCalib', 'calib', 'camera calibration po
 // ---------- start ----------
 renderModes();
 const first = location.hash.slice(1);
-showView(['scan', 'library', 'network', 'settings', 'advanced', 'about', 'calib'].includes(first) ? first : 'scan');
+showView(['scan', 'library', 'network', 'settings', 'advanced', 'preview', 'about', 'calib'].includes(first) ? first : 'scan');
 S.poller = api.startPolling(onStatus, onStatusError);
 initViewer();

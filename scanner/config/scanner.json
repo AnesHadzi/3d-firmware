@@ -1,4 +1,7 @@
 {
+  "web": {
+    "bench": true
+  },
   "capture": {
     "exposure_us": 2000,
     "gain": 1.0,

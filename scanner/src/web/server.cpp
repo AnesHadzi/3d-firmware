@@ -1,5 +1,7 @@
 #include "web/server.hpp"
 #include <cctype>
+#include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -79,6 +81,55 @@ json job_json(const JobStatus& s) {
           {"log", s.log},
           {"started_at", s.started_at.empty() ? json() : json(s.started_at)},
           {"cancelled", s.cancelled}};
+}
+// Preview control file (see capture/preview.hpp): written atomically, read back for partial updates.
+struct PreviewCtl { double exp_us, gain; int save; bool mark_clipped; };
+PreviewCtl preview_ctl_from(const json& j, PreviewCtl c) {
+  if (j.is_object()) {
+    if (j.contains("exp_us") && j["exp_us"].is_number()) c.exp_us = j["exp_us"].get<double>();
+    if (j.contains("gain") && j["gain"].is_number()) c.gain = j["gain"].get<double>();
+    if (j.contains("save") && j["save"].is_number_integer()) c.save = j["save"].get<int>();
+    if (j.contains("mark_clipped") && j["mark_clipped"].is_boolean()) c.mark_clipped = j["mark_clipped"].get<bool>();
+  }
+  if (!std::isfinite(c.exp_us) || c.exp_us < 50 || c.exp_us > 50000)
+    throw ProjectError(400, "exposure must be 50..50000 us");
+  if (!std::isfinite(c.gain) || c.gain < 1 || c.gain > 16) throw ProjectError(400, "gain must be 1..16");
+  return c;
+}
+json read_preview_ctl(const fs::path& dir) {
+  try { return json::parse(read_file(dir / "control.json")); } catch (const json::exception&) { return json::object(); }
+}
+void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
+  const fs::path f = dir / "control.json", tmp = dir / "control.json.tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    out << json{{"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save}, {"mark_clipped", c.mark_clipped}}.dump();
+    if (!out) throw ProjectError(500, "cannot write " + tmp.string());
+  }
+  std::error_code ec;
+  fs::rename(tmp, f, ec);
+  if (ec) throw ProjectError(500, "cannot write " + f.string() + ": " + ec.message());
+}
+void touch_file(const fs::path& f) {
+  { std::ofstream(f, std::ios::app); }
+  std::error_code ec;
+  fs::last_write_time(f, fs::file_time_type::clock::now(), ec);
+}
+std::string num(double v) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.6g", v);
+  return buf;
+}
+// YYYYMMDD-HHMMSS-mmm_camN.png, as run_preview names its saves (nothing else is served from the save directory).
+bool saved_frame_name_ok(const std::string& n) {
+  static const char* pat = "dddddddd-dddddd-ddd_camX.png";
+  if (n.size() != std::strlen(pat)) return false;
+  for (size_t i = 0; i < n.size(); ++i) {
+    const char p = pat[i];
+    if (p == 'd' ? !std::isdigit(static_cast<unsigned char>(n[i])) : p == 'X' ? (n[i] != '0' && n[i] != '1') : n[i] != p)
+      return false;
+  }
+  return true;
 }
 std::optional<CalibFile> try_load_calib(const Config& cfg) {
   const fs::path f = fs::path(cfg.capture.calib_dir) / "calib.json";
@@ -229,9 +280,23 @@ bool Server::update_running() const {
   return !o_.update_active.empty() && run_capture(o_.update_active, std::chrono::seconds(5)).code == 0;
 }
 
+void Server::require_bench() const {
+  if (!o_.cfg.web.bench) throw ProjectError(404, "bench tools are off (web.bench in scanner.json)");
+}
+
 void Server::require_no_job() const {
   if (jobs_.running()) throw ProjectError(409, "a job is running");
   if (update_running()) throw ProjectError(409, "an update is installing");
+}
+
+bool Server::preview_running() const {
+  const JobStatus st = jobs_.status();
+  return st.name == "preview" && st.state == JobState::Running;
+}
+
+fs::path Server::preview_save_dir() const {
+  return o_.preview_save_dir.empty() ? fs::path(o_.cfg.capture.sessions_dir).parent_path() / "frames"
+                                     : o_.preview_save_dir;
 }
 
 std::string Server::newest(const std::string& kind) const { return projects_.latest_of_kind(kind).value_or(""); }
@@ -264,7 +329,7 @@ void Server::routes() {
     if (id.empty()) return send_error(res, 400, "missing X-Client-Id header");
     const bool owner = lock_.acquire_or_refresh(id, req.remote_addr, describe_agent(req.get_header_value("User-Agent")));
     json j{{"owner", owner}, {"in_use", nullptr}, {"job", job_json(jobs_.status())}, {"calib", nullptr},
-           {"project", nullptr}};
+           {"project", nullptr}, {"bench", o_.cfg.web.bench}};
     if (!owner) {
       if (const auto o = lock_.owner_info()) j["in_use"] = {{"ip", o->ip}, {"agent", o->agent}, {"since", o->since}};
       return send_json(res, j);
@@ -483,6 +548,64 @@ void Server::routes() {
   }));
   s.Post("/api/hwcheck", owner_only([this](const Request&, Response& res) {
     start_job(res, "hwcheck", {{o_.hwcheck}});
+  }));
+  // Live preview: a `preview` job keeps the latest views in preview_dir; the routes below only read those files and
+  // write control.json (exposure, gain, save counter). Fetching a view keeps the job alive (file `alive`).
+  s.Post("/api/preview/start", owner_only([this](const Request& req, Response& res) {
+    require_bench();
+    const json b = req.body.empty() ? json::object() : body_json(req);
+    PreviewCtl c = preview_ctl_from(b, {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false});
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    std::error_code ec;
+    fs::create_directories(o_.preview_dir, ec);
+    if (ec) throw ProjectError(500, "cannot create " + o_.preview_dir.string() + ": " + ec.message());
+    for (const char* f : {"cam0.jpg", "cam1.jpg", "stats.json"}) fs::remove(o_.preview_dir / f, ec);
+    write_preview_ctl(o_.preview_dir, c);
+    touch_file(o_.preview_dir / "alive");
+    start_job(res, "preview", {cli({"preview", "--dir", o_.preview_dir.string(), "--exp-us", num(c.exp_us),
+                                    "--gain", num(c.gain), "--save-dir", preview_save_dir().string()})}, true);
+  }));
+  s.Post("/api/preview/stop", owner_only([this](const Request&, Response& res) {
+    require_bench();
+    if (preview_running()) jobs_.cancel();
+    send_json(res, {{"ok", true}});
+  }));
+  s.Post("/api/preview/settings", owner_only([this](const Request& req, Response& res) {
+    require_bench();
+    if (!preview_running()) throw ProjectError(409, "the preview is not running");
+    const json b = body_json(req);
+    PreviewCtl c = preview_ctl_from(read_preview_ctl(o_.preview_dir), {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false});
+    c = preview_ctl_from(b, c);
+    if (b.contains("save") && b["save"].is_boolean() && b["save"].get<bool>()) ++c.save;
+    write_preview_ctl(o_.preview_dir, c);
+    send_json(res, {{"ok", true}, {"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save},
+                    {"mark_clipped", c.mark_clipped}});
+  }));
+  s.Get("/api/preview/view", owner_only([this](const Request& req, Response& res) {
+    require_bench();
+    const std::string cam = req.get_param_value("cam");
+    if (cam != "0" && cam != "1") throw ProjectError(400, "cam must be 0 or 1");
+    touch_file(o_.preview_dir / "alive");
+    std::string img = read_file(o_.preview_dir / ("cam" + cam + ".jpg"));
+    if (img.empty()) throw ProjectError(404, "no view yet");
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(std::move(img), "image/jpeg");
+  }));
+  s.Get("/api/preview/stats", owner_only([this](const Request&, Response& res) {
+    require_bench();
+    json stats = nullptr;
+    try { stats = json::parse(read_file(o_.preview_dir / "stats.json")); } catch (const json::exception&) {}
+    send_json(res, {{"running", preview_running()}, {"job", job_json(jobs_.status())}, {"stats", stats}});
+  }));
+  s.Get("/api/preview/file", owner_only([this](const Request& req, Response& res) {
+    require_bench();
+    const std::string name = req.get_param_value("name");
+    if (!saved_frame_name_ok(name)) throw ProjectError(400, "invalid file name");
+    std::string data = read_file(preview_save_dir() / name);
+    if (data.empty()) throw ProjectError(404, "no such file");
+    res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+    res.set_content(std::move(data), "image/png");
   }));
   s.Get("/api/logs", owner_only([](const Request&, Response& res) {
     res.set_content(run_text("journalctl -u scanner-web -n 500 --no-pager 2>&1"), "text/plain");

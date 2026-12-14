@@ -34,6 +34,10 @@ struct ServerOptions {
   std::vector<std::string> update_launch{"sudo", "-n", "systemd-run", "--unit=scanner-update", "--collect", "--quiet", "--"};
   std::vector<std::string> update_active{"systemctl", "is-active", "--quiet", "scanner-update"};
   size_t update_max_bytes = 64 * 1024 * 1024;   // every other request body is limited to 64 KiB
+  // Live preview (`<cli> preview` job): views and control.json on tmpfs; full-resolution saves (empty:
+  // <sessions_dir>/../frames, the CLI's default).
+  std::filesystem::path preview_dir = "/dev/shm/scanner-preview";
+  std::filesystem::path preview_save_dir;
 };
 // "Chrome on macOS" etc. from a User-Agent header.
 std::string describe_agent(const std::string& user_agent);
@@ -61,6 +65,7 @@ private:
   bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                  bool off_on_failure = false);
   void require_no_job() const;
+  void require_bench() const;   // 404 unless web.bench (Preview page and its API)
   // Calibration ("calib") and laser plane ("plane") captures go into the newest project of that kind, never the
   // open project. newest(): "" if none. newest_or_create(): creates <kind>-YYYYMMDD-HHMMSS (not opened) if none.
   std::string newest(const std::string& kind) const;
@@ -68,6 +73,8 @@ private:
   std::string create_calib_project(const std::string& kind);
   bool check_host(const httplib::Request& req, httplib::Response& res) const;   // false: 403 sent
   bool update_running() const;
+  bool preview_running() const;
+  std::filesystem::path preview_save_dir() const;
   ServerOptions o_;
   mutable std::mutex names_mu_;
   std::vector<std::string> names_;   // host names accepted in the Host header: the boot hostname and renames since

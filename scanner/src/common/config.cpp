@@ -131,6 +131,11 @@ Config load_config(const std::filesystem::path& file) {
     r.get("ransac_inlier_mm", x.ransac_inlier_mm); r.get("ransac_iters", x.ransac_iters);
     r.finish();
   }
+  {
+    auto r = top.section("web"); auto& x = c.web;
+    r.get("bench", x.bench);
+    r.finish();
+  }
   top.finish();
   return c;
 }

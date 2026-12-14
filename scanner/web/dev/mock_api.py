@@ -17,6 +17,7 @@ import re
 import struct
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -60,6 +61,30 @@ def ply_points(data):
 
 
 # ---------------------------------------------------------------- state
+
+# ---- live preview mock: a grayscale PNG per camera (the page shows any image type), stats that change over time
+def _png_gray(w, h, pix):
+    raw = b''.join(b'\x00' + bytes(pix(x, y) for x in range(w)) for y in range(h))
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+
+
+PREVIEW_IMG = [None, None]
+
+
+def preview_img(cam):
+    if PREVIEW_IMG[cam] is None:
+        cx, cy = 136 + cam * 8, 182
+        def pix(x, y):
+            r = math.hypot(x - cx, y - cy)
+            if r < 70:
+                return 210 if (x // 12 + y // 12) % 2 else 70   # target in the middle
+            return 40 + (y * 60) // 364
+        PREVIEW_IMG[cam] = _png_gray(272, 364, pix)
+    return PREVIEW_IMG[cam]
+
 class State:
     def __init__(self):
         self.owner = None  # dict(id, ip, agent, since, last)
@@ -313,6 +338,48 @@ class Handler(BaseHTTPRequestHandler):
                 return
             S.start_job('hwcheck', ['cameras: 2 found', 'laser: ok', 'pwm: ok', 'gpio: ok', 'all checks passed'], 0.6)
             return self.send_json(200, {'ok': True})
+        if path == '/api/preview/start' and method == 'POST':
+            if not need_idle():
+                return
+            S.job_token += 1
+            S.job = dict(name='preview', state='running', exit_code=None, started_at=now_iso(), cancelled=False,
+                         log=['preview: exposure %d us, gain %.2f' % (body.get('exp_us', 2000), body.get('gain', 1))])
+            S.preview = {'exp_us': body.get('exp_us', 2000), 'gain': body.get('gain', 1), 't0': time.time(), 'saved': None}
+            return self.send_json(200, {'ok': True})
+        if path == '/api/preview/stop' and method == 'POST':
+            if S.job['name'] == 'preview':
+                S.cancel_job()
+            return self.send_json(200, {'ok': True})
+        if path == '/api/preview/settings' and method == 'POST':
+            if not (S.job['name'] == 'preview' and busy):
+                return self.err(409, 'the preview is not running')
+            for k in ('exp_us', 'gain'):
+                if k in body:
+                    S.preview[k] = body[k]
+            if body.get('save'):
+                st = time.strftime('%Y%m%d-%H%M%S') + '-123'
+                S.preview['saved'] = {'files': [st + '_cam0.png', st + '_cam1.png']}
+            return self.send_json(200, {'ok': True})
+        if path == '/api/preview/view' and method == 'GET':
+            cam = (q.get('cam') or [''])[0]
+            if cam not in ('0', '1'):
+                return self.err(400, 'cam must be 0 or 1')
+            return self.send_body(200, preview_img(int(cam)), 'image/jpeg')
+        if path == '/api/preview/stats' and method == 'GET':
+            run = S.job['name'] == 'preview' and busy
+            pv = getattr(S, 'preview', None)
+            stats = None
+            if run and pv:
+                t = time.time() - pv['t0']
+                sh = [900 + 600 * math.sin(t / 3) + 40 * c for c in (0, 1)]
+                stats = {'cams': [{'seq': int(t * 8), 'mean': 96.0, 'p99': 820, 'clipped': 0, 'sharpness': x,
+                                   'width': 1456, 'height': 1088} for x in sh],
+                         'exp_us': pv['exp_us'], 'gain': pv['gain'], 'fps': min(15, 1e6 / (pv['exp_us'] + 2000)),
+                         'dt_us': 11.8, 'saved': pv['saved'], 'save_pending': False}
+            return self.send_json(200, {'running': run, 'job': S.job, 'stats': stats})
+        if path == '/api/preview/file' and method == 'GET':
+            name = (q.get('name') or [''])[0]
+            return self.send_body(200, preview_img(1 if 'cam1' in name else 0), 'image/png')
         if path == '/api/logs' and method == 'GET':
             text = ''.join('%s scanner-web[1]: mock log line %d\n' % (now_iso(), i) for i in range(50))
             return self.send_body(200, text.encode(), 'text/plain; charset=utf-8')
@@ -561,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
         job = dict(S.job)
         if owner:
             return self.send_json(200, dict(owner=True, in_use=None, job=job,
-                                            calib=dict(cameras=S.cameras_ok, plane=S.plane_ok), project=S.project_json()))
+                                            calib=dict(cameras=S.cameras_ok, plane=S.plane_ok), project=S.project_json(), bench=True))
         o = S.owner
         self.send_json(200, dict(owner=False, in_use=dict(ip=o['ip'], agent=o['agent'], since=o['since']),
                                  job=job, calib=None, project=None))
@@ -574,7 +641,11 @@ def main():
     ap.add_argument('--bind', default='127.0.0.1')
     ap.add_argument('--web-root', default=os.path.dirname(here))
     ap.add_argument('--three-root', default=None, help='directory with build/three.module.js and examples/jsm (Debian libjs-three)')
+    ap.add_argument('--preview-running', action='store_true', help='start with the live preview job running (screenshots)')
     a = ap.parse_args()
+    if a.preview_running:
+        S.job = dict(name='preview', state='running', exit_code=None, started_at=now_iso(), cancelled=False, log=[])
+        S.preview = {'exp_us': 2000, 'gain': 1, 't0': time.time(), 'saved': {'files': ['20261214-101500-042_cam0.png', '20261214-101500-042_cam1.png']}}
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.web_root, srv.three_root = a.web_root, a.three_root
     print('mock scanner on http://%s:%d/' % (a.bind, a.port))

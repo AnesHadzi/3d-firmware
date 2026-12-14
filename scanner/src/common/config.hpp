@@ -30,8 +30,11 @@ struct ProfileConfig {
   LineAxis line_axis = LineAxis::Cols; double match_radius_px = 3.0; double plane_reject_sigma = 3.0;
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
+// Web UI. bench: the Preview page (live views, focusing) and its API; on for prototypes, off in shipped scanners.
+struct WebConfig { bool bench = true; };
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;
+  WebConfig web;
 };
 // Throws ConfigError naming the file and the key. Missing keys keep defaults; unknown keys are errors.
 Config load_config(const std::filesystem::path& file);

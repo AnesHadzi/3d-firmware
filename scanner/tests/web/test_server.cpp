@@ -38,6 +38,10 @@ struct Fixture {
     std::ofstream(cli) << "#!/bin/sh\n"
                           "echo \"$*\" >> '" << (dir / "calls.txt").string() << "'\n"
                           "echo \"fake $3\"\n"
+                          "if [ \"$3\" = preview ]; then\n"
+                          "  trap 'echo terminated; exit 143' TERM\n"
+                          "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
+                          "fi\n"
                           "if [ \"$3\" = stop-set ]; then\n"
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
@@ -64,6 +68,8 @@ struct Fixture {
     o.net.sed = cli.string();
     o.net.systemctl = cli.string();
     o.settings_path = dir / "settings.json";
+    o.preview_dir = dir / "preview";
+    o.preview_save_dir = dir / "frames";
     // Fake updater: verify accepts files containing GOOD; install is only logged by the fake launcher.
     const fs::path upd = dir / "fake_updater.sh";
     std::ofstream(upd) << "#!/bin/sh\n"
@@ -584,4 +590,104 @@ TEST(WebServer, BodyLimitExceptUpdate) {
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 413);
   EXPECT_EQ(J(r)["error"], "request body too large");
+}
+
+TEST(WebServer, PreviewStartSettingsViewStop) {
+  Fixture f;
+  auto a = f.client();
+  std::ofstream(f.dir / "slow");
+  auto r = post(a, "/api/preview/settings", {{"gain", 2}});
+  EXPECT_EQ(r->status, 409);   // not running
+  r = post(a, "/api/preview/start", {{"exp_us", 3000}, {"gain", 2}});
+  ASSERT_EQ(r->status, 200) << r->body;
+  EXPECT_EQ(f.server->jobs().status().name, "preview");
+  for (int i = 0; i < 100 && f.calls().find("preview") == std::string::npos; ++i) std::this_thread::sleep_for(20ms);
+  EXPECT_NE(f.calls().find("preview --dir " + (f.dir / "preview").string() + " --exp-us 3000 --gain 2 --save-dir " +
+                           (f.dir / "frames").string()), std::string::npos) << f.calls();
+  EXPECT_EQ(J(r = post(a, "/api/scan", {{"mode", "quick"}}))["error"], "a job is running");
+  json c = json::parse(slurp(f.dir / "preview/control.json"));
+  EXPECT_EQ(c["exp_us"], 3000);
+  EXPECT_EQ(c["save"], 0);
+
+  r = post(a, "/api/preview/settings", {{"exp_us", 800}});
+  ASSERT_EQ(r->status, 200) << r->body;
+  r = post(a, "/api/preview/settings", {{"save", true}});
+  ASSERT_EQ(r->status, 200);
+  c = json::parse(slurp(f.dir / "preview/control.json"));
+  EXPECT_EQ(c["exp_us"], 800);   // kept from the previous call
+  EXPECT_EQ(c["gain"], 2);
+  EXPECT_EQ(c["save"], 1);
+  EXPECT_EQ(post(a, "/api/preview/settings", {{"gain", 99}})->status, 400);
+
+  EXPECT_EQ(a.Get("/api/preview/view?cam=0")->status, 404);   // nothing yet
+  EXPECT_EQ(a.Get("/api/preview/view?cam=2")->status, 400);
+  std::ofstream(f.dir / "preview/cam1.jpg") << "\xFF\xD8jpeg";
+  fs::last_write_time(f.dir / "preview/alive", fs::file_time_type::clock::now() - 1h);
+  r = a.Get("/api/preview/view?cam=1");
+  ASSERT_EQ(r->status, 200);
+  EXPECT_EQ(r->get_header_value("Content-Type"), "image/jpeg");
+  EXPECT_EQ(r->body, "\xFF\xD8jpeg");
+  EXPECT_LT(fs::file_time_type::clock::now() - fs::last_write_time(f.dir / "preview/alive"), 1min);   // kept alive
+
+  std::ofstream(f.dir / "preview/stats.json") << R"({"cams": [null, null], "dt_us": 12.5})";
+  const json st = J(a.Get("/api/preview/stats"));
+  EXPECT_TRUE(st["running"].get<bool>());
+  EXPECT_EQ(st["stats"]["dt_us"], 12.5);
+
+  auto b = f.client("B");
+  EXPECT_EQ(post(b, "/api/preview/stop")->status, 403);   // not the owner
+  ASSERT_EQ(post(a, "/api/preview/stop")->status, 200);
+  EXPECT_FALSE(f.server->jobs().running());
+  EXPECT_TRUE(f.server->jobs().status().cancelled);
+  EXPECT_FALSE(J(a.Get("/api/preview/stats"))["running"].get<bool>());
+}
+
+TEST(WebServer, PreviewSavedFileDownload) {
+  Fixture f;
+  auto a = f.client();
+  fs::create_directories(f.dir / "frames");
+  std::ofstream(f.dir / "frames/20261214-101500-042_cam0.png") << "PNGDATA";
+  auto r = a.Get("/api/preview/file?name=20261214-101500-042_cam0.png");
+  ASSERT_EQ(r->status, 200);
+  EXPECT_EQ(r->body, "PNGDATA");
+  EXPECT_NE(r->get_header_value("Content-Disposition").find("attachment"), std::string::npos);
+  EXPECT_EQ(a.Get("/api/preview/file?name=20261214-101500-042_cam1.png")->status, 404);
+  EXPECT_EQ(a.Get("/api/preview/file?name=../scanner.json")->status, 400);
+  EXPECT_EQ(a.Get("/api/preview/file?name=20261214-101500-042_cam2.png")->status, 400);
+}
+
+TEST(WebServer, PreviewNeedsBench) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_TRUE(J(a.Get("/api/status"))["bench"].get<bool>());   // default on (prototypes)
+}
+
+TEST(WebServer, PreviewRoutesOffWithoutBench) {
+  char t[] = "/tmp/scanner_web_nobench_XXXXXX";
+  const fs::path dir = mkdtemp(t);
+  ServerOptions o;
+  o.cfg.web.bench = false;
+  o.cfg.capture.sessions_dir = (dir / "sessions").string();
+  o.config_path = dir / "scanner.json";
+  o.cli = "/bin/false";
+  o.web_root = dir / "www";
+  o.three_root = dir / "three";
+  o.settings_path = dir / "settings.json";
+  o.preview_dir = dir / "preview";
+  o.update_active = {};
+  Server server(o);
+  const int port = server.bind_to_any_port("127.0.0.1");
+  std::thread th([&] { server.listen_after_bind(); });
+  httplib::Client c("127.0.0.1", port);
+  c.set_default_headers({{"X-Client-Id", "A"}});
+  for (int i = 0; i < 200 && !c.Get("/api/status"); ++i) std::this_thread::sleep_for(10ms);
+  EXPECT_FALSE(J(c.Get("/api/status"))["bench"].get<bool>());
+  EXPECT_EQ(post(c, "/api/preview/start")->status, 404);
+  EXPECT_EQ(c.Get("/api/preview/view?cam=0")->status, 404);
+  EXPECT_EQ(c.Get("/api/preview/stats")->status, 404);
+  EXPECT_FALSE(fs::exists(dir / "preview"));
+  server.stop();
+  th.join();
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }

@@ -17,6 +17,11 @@ struct SnapshotOptions {
   std::optional<double> exp_us, gain; bool laser = false, led = false;
   std::filesystem::path out = "/tmp/scanner";
 };
+struct PreviewCmdOptions {
+  std::optional<double> exp_us, gain;
+  std::filesystem::path dir = "/dev/shm/scanner-preview";
+  std::filesystem::path save_dir;   // empty: <sessions_dir>/../frames
+};
 struct ServeOptions {
   std::filesystem::path config_path = "/etc/scanner/scanner.json";
   std::string bind = "0.0.0.0"; int port = 80;
@@ -28,6 +33,8 @@ int run_serve(const Config& cfg, const ServeOptions& o);
 // Hardware commands (need the cameras, PWM and GPIO).
 int run_status(const Config& cfg, const std::filesystem::path& config_file);   // never throws
 int run_snapshot(const Config& cfg, const SnapshotOptions& o);
+// Live preview for the web UI until the page goes away (see capture/preview.hpp). Laser and LED stay off.
+int run_preview_cmd(const Config& cfg, const PreviewCmdOptions& o);
 // session: capture into this session directory instead of the current one.
 int run_calib_pair(const Config& cfg, const std::optional<std::filesystem::path>& session = std::nullopt);
 int run_stop_set(const Config& cfg, int step, int n, const std::optional<std::filesystem::path>& session = std::nullopt);

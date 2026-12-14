@@ -35,6 +35,7 @@
     <button class="navbtn" data-view="network"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Network</button>
     <button class="navbtn" data-view="settings"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Settings</button>
     <button class="navbtn" data-view="advanced"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4M16 16v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Advanced</button>
+    <button class="navbtn" data-view="preview" id="navPreview" hidden><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v11H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>Preview</button>
     <div class="side-bottom">
       <button class="navbtn" data-view="about"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>About</button>
     </div>
@@ -189,17 +190,39 @@
           </div>
         </div>
       </section>
+      <div id="configCards" class="contents"></div>
+    </main>
+
+    <!-- Preview (bench tools: shown when web.bench is on in scanner.json) -->
+    <main id="view-preview" class="view page" hidden>
+      <div class="page-head"><h2 class="h-lg">Preview</h2></div>
       <section class="sec" aria-labelledby="hwcTitle">
-        <div class="sec-head"><h2 id="hwcTitle">Hardware controls</h2><p>Direct control of laser, LED and camera preview.</p></div>
+        <div class="sec-head"><h2 id="hwcTitle">Cameras</h2><p>Live views for focusing and aiming.</p></div>
         <div class="panel pad col gap12">
           <div class="row gap8 wrap">
             <button class="btn big-btn" disabled title="Later">Laser (later)</button>
             <button class="btn big-btn" disabled title="Later">LED (later)</button>
           </div>
-          <div class="dashed">Live camera preview: later.</div>
+          <div class="col gap10" id="pv">
+            <div class="row gap14 wrap">
+              <button id="pvToggle" class="btn primary">Start preview</button>
+              <label class="pv-ctl">Exposure <input id="pvExp" type="range" min="0" max="300" step="1"><span id="pvExpV" class="mono small"></span></label>
+              <label class="pv-ctl">Gain <input id="pvGain" type="range" min="1" max="16" step="0.5" value="1"><span id="pvGainV" class="mono small"></span></label>
+              <label class="row gap6 small"><input id="pvCross" type="checkbox" checked> Crosshair</label>
+              <label class="row gap6 small" title="Pixels at full scale (overexposed) in red"><input id="pvClip" type="checkbox"> Mark overexposed</label>
+              <button id="pvSave" class="btn" disabled title="Saves the current pair at full resolution (16-bit PNG) on the SD card">Save frame</button>
+            </div>
+            <div class="pv-grid">
+              <figure class="pv-cam"><div class="pv-img"><img id="pvImg0" alt="Left camera (cam0)"><div class="pv-cross"></div></div>
+                <figcaption><b>Left</b> · cam0 <span id="pvCap0" class="muted small"></span></figcaption></figure>
+              <figure class="pv-cam"><div class="pv-img"><img id="pvImg1" alt="Right camera (cam1)"><div class="pv-cross"></div></div>
+                <figcaption><b>Right</b> · cam1 <span id="pvCap1" class="muted small"></span></figcaption></figure>
+            </div>
+            <div id="pvInfo" class="muted small">Needs the trigger wired (GPIO18 to both cameras). Turn a lens until its sharpness peaks.</div>
+            <div id="pvSaved" class="row gap8 wrap small" hidden></div>
+          </div>
         </div>
       </section>
-      <div id="configCards" class="contents"></div>
     </main>
 
     <!-- About -->

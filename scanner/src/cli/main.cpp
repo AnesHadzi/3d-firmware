@@ -33,6 +33,15 @@ int main(int argc, char** argv) {
   snapshot->add_flag("--led", snap.led, "LED on");
   snapshot->add_option("--out", snap_out, "Output directory")->capture_default_str();
 
+  PreviewCmdOptions prev;
+  double prev_exp = 0, prev_gain = 0;
+  std::string prev_dir = prev.dir.string(), prev_save;
+  auto* preview = app.add_subcommand("preview", "Live views for the web UI (runs until the page is closed)");
+  auto* o_pexp = preview->add_option("--exp-us", prev_exp, "Exposure in us (default from config)");
+  auto* o_pgain = preview->add_option("--gain", prev_gain, "Analogue gain (default from config)");
+  preview->add_option("--dir", prev_dir, "Directory for the views and control.json (tmpfs)")->capture_default_str();
+  preview->add_option("--save-dir", prev_save, "Directory for full-resolution saves (default: <sessions_dir>/../frames)");
+
   auto* session = app.add_subcommand("session", "Manage sessions");
   session->require_subcommand(1);
   std::string session_name;
@@ -94,6 +103,13 @@ int main(int argc, char** argv) {
       if (o_gain->count()) snap.gain = gain;
       snap.out = snap_out;
       return run_snapshot(cfg, snap);
+    }
+    if (preview->parsed()) {
+      if (o_pexp->count()) prev.exp_us = prev_exp;
+      if (o_pgain->count()) prev.gain = prev_gain;
+      prev.dir = prev_dir;
+      prev.save_dir = prev_save;
+      return run_preview_cmd(cfg, prev);
     }
     if (session_new->parsed()) return run_session_new(cfg, session_name);
     if (session_list->parsed()) return run_session_list(cfg);

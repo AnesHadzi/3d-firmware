@@ -45,3 +45,7 @@ TEST(Config, EnumsParse) {
   EXPECT_EQ(c.profile.line_axis, LineAxis::Rows);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"method":"bogus"}})")), ConfigError);
 }
+TEST(Config, WebBench) {
+  EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
+  EXPECT_FALSE(load_config(write_tmp(R"({"web":{"bench":false}})")).web.bench);
+}
