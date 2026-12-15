@@ -52,6 +52,7 @@ void CaptureController::stop_pulses() noexcept {
 void CaptureController::start_cameras() {
   CameraSettings s;
   s.gain = cfg_.gain;
+  s.rotate_deg = cfg_.rotate_deg;
   c0_.start(s);
   try { c1_.start(s); }
   catch (...) { c0_.stop(); throw; }
@@ -119,6 +120,47 @@ GrabResult CaptureController::grab(int n) {
   }
   res.stats = pairer.stats();
   return res;
+}
+
+PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& on_pair) {
+  if (!(cfg_.fps > 0)) throw CaptureError("stream: fps must be > 0");
+  Camera* cams[2] = {&c0_, &c1_};
+  c0_.flush();
+  c1_.flush();
+  Pairer pairer(int64_t(cfg_.pair_tolerance_us) * 1000);
+  pairer.reset();
+  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / cfg_.fps));
+  const auto frame_timeout = std::chrono::milliseconds(cfg_.frame_timeout_ms);
+  auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(period / 4);
+  slice = std::clamp(slice, std::chrono::milliseconds(1), std::chrono::milliseconds(20));
+
+  start_pulses();
+  ExitCall guard{this, &CaptureController::stop_pulses};
+  const auto t0 = clock::now();
+  auto last_pair = t0;       // a stalled camera ends the scan with an error instead of hanging
+  int got[2] = {0, 0};
+  int next = 0;
+  auto handle = [&](int i, Frame&& f) { f.cam = i; ++got[i]; pairer.push(std::move(f)); };
+
+  for (;;) {
+    check_running();
+    bool any = false;
+    for (int i = 0; i < 2; ++i)
+      while (auto f = cams[i]->wait_frame(std::chrono::milliseconds(0))) { handle(i, std::move(*f)); any = true; }
+    if (!any) {
+      if (auto f = cams[next]->wait_frame(slice)) handle(next, std::move(*f));
+      next ^= 1;
+    }
+    while (auto p = pairer.pop()) {
+      last_pair = clock::now();
+      if (!on_pair(std::move(*p))) return pairer.stats();
+    }
+    if (clock::now() - last_pair >= frame_timeout) {
+      std::string which = got[0] == 0 && got[1] == 0 ? "cam0 and cam1" : got[0] == 0 ? "cam0" : got[1] == 0 ? "cam1" : "a camera";
+      throw CaptureError("no new pair from " + which + " within " + std::to_string(cfg_.frame_timeout_ms) +
+                         " ms: check trigger wiring / trigger mode (" + stats_text(pairer.stats(), got[0], got[1]) + ")");
+    }
+  }
 }
 
 StereoPair CaptureController::snapshot(bool laser, bool led) {

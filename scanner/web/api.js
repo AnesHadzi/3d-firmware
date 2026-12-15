@@ -60,6 +60,8 @@ export async function postFile(path, file) {
 }
 export const del = async (path) => { await send('DELETE', path); };
 export const getText = async (path) => (await send('GET', path)).text();
+// A response whose body is read as it arrives (the live scan records).
+export const stream = (path) => send('GET', path);
 export const getBuffer = async (path) => (await send('GET', path)).arrayBuffer();
 
 // Downloads need the X-Client-Id header, so fetch the file and save the blob.

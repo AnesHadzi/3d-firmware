@@ -7,6 +7,7 @@ struct CaptureConfig {
   double exposure_us = 2000; double gain = 1.0; double fps = 10; int frames_per_set = 3;
   int pair_tolerance_us = 1000; int frame_timeout_ms = 2000; bool led_for_calib = false;
   double min_free_gb = 1.0;
+  int rotate_deg = 0;   // camera output turned clockwise: 0, 90, 180 or 270 (both cameras)
   std::string sessions_dir = "/var/lib/scanner/sessions";
   std::string calib_dir = "/var/lib/scanner/calib";
   std::string libcamera_config = "/etc/scanner/libcamera-timeout.yaml";

@@ -42,12 +42,12 @@ struct Fixture {
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
-                          "if [ \"$3\" = stop-set ]; then\n"
+                          "if [ \"$3\" = stop-set ] || [ \"$3\" = scan ]; then\n"
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
                           "if [ \"$3\" = calibrate ]; then echo 'calib failed' >&2; exit 4; fi\n"
-                          "if [ \"$3\" = stop-set ] && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
+                          "if { [ \"$3\" = stop-set ] || [ \"$3\" = scan ]; } && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
                           "exit 0\n";
     fs::permissions(cli, fs::perms::owner_all);
     ServerOptions o;
@@ -69,6 +69,7 @@ struct Fixture {
     o.net.systemctl = cli.string();
     o.settings_path = dir / "settings.json";
     o.preview_dir = dir / "preview";
+    o.scan_dir = dir / "scan";
     o.preview_save_dir = dir / "frames";
     // Fake updater: verify accepts files containing GOOD; install is only logged by the fake launcher.
     const fs::path upd = dir / "fake_updater.sh";
@@ -147,7 +148,7 @@ TEST(WebServer, StatusOwnerAndInUse) {
 
   EXPECT_EQ(none.Get("/api/status")->status, 400);
   EXPECT_EQ(b.Get("/api/projects")->status, 403);
-  EXPECT_EQ(post(b, "/api/scan", {{"mode", "quick"}})->status, 403);
+  EXPECT_EQ(post(b, "/api/scan")->status, 403);
 }
 
 TEST(WebServer, LockExpiresAndOtherClientTakesOver) {
@@ -165,7 +166,7 @@ TEST(WebServer, LockExpiryCancelsRunningJob) {
   auto a = f.client("A");
   ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
   std::ofstream(f.dir / "slow") << "";
-  ASSERT_EQ(post(a, "/api/scan", {{"mode", "quick"}})->status, 200);
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
   EXPECT_TRUE(f.server->jobs().running());
   // No more requests from A: the timer thread drops the lease and cancels the job.
   for (int i = 0; i < 300 && f.server->jobs().running(); ++i) std::this_thread::sleep_for(10ms);
@@ -213,32 +214,37 @@ TEST(WebServer, ProjectsLifecycle) {
   EXPECT_EQ(post(a, "/api/project/save", {{"mode", "auto"}})->status, 400);
 }
 
-TEST(WebServer, ScanRunsStopSetThenProfile) {
+TEST(WebServer, ScanRunsContinuousScanInRam) {
   Fixture f;
   auto a = f.client();
-  EXPECT_EQ(post(a, "/api/scan", {{"mode", "quick"}})->status, 400);   // no open project
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
-  EXPECT_EQ(post(a, "/api/scan", {{"mode", "fast"}})->status, 400);
-  ASSERT_EQ(post(a, "/api/scan", {{"mode", "auto"}})->status, 200);
+  EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
+  EXPECT_EQ(a.Get("/api/scan/stream")->status, 404);
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string cfg = (f.dir / "scanner.json").string();
-  const std::string proj = (f.dir / "sessions/vase").string();
-  EXPECT_EQ(f.calls(), "--config " + cfg + " stop-set --step 0 --n 4 --session " + proj + "\n--config " + cfg +
-                          " profile " + proj + " --step 0\n");
+  EXPECT_EQ(f.calls(), "--config " + cfg + " scan --out " + (f.dir / "scan").string() + "\n");
   const json st = J(a.Get("/api/status"));
   EXPECT_EQ(st["job"]["name"], "scan");
   EXPECT_EQ(st["job"]["state"], "done");
-  EXPECT_EQ(st["job"]["exit_code"], 0);
-  EXPECT_EQ(st["job"]["log"], (json{"fake stop-set", "fake profile"}));
+  EXPECT_EQ(st["job"]["log"], (json{"fake scan"}));
+  EXPECT_TRUE(st["scan"].is_null());   // the fake CLI wrote nothing
 
-  fs::create_directories(f.dir / "sessions/vase/0001_laser_on_step000_0");   // what stop-set would have saved
-  fs::create_directories(f.dir / "sessions/vase/profiles");
-  std::ofstream(f.dir / "sessions/vase/profiles/step000.ply") << "x";        // and profile
-  fs::remove(f.dir / "calls.txt");
-  ASSERT_EQ(post(a, "/api/scan", {{"mode", "detailed"}})->status, 200);
+  // What the real scan leaves: a PLY with 2 points. The next scan removes it.
+  {
+    PlyAppender p(f.dir / "scan/scan.ply");
+    p.append({{{1, 2, 3}, 0.5f, 2, 0, 1.f, 2.f}, {{4, 5, 6}, 0.5f, 2, 1, 3.f, 4.f}});
+  }
+  EXPECT_EQ(J(a.Get("/api/status"))["scan"]["points"], 2);
+  EXPECT_EQ(a.Get("/files/scan.ply")->status, 200);
+  const auto all = a.Get("/api/scan/stream");   // the job is done: sends what exists and ends
+  ASSERT_EQ(all->status, 200);
+  EXPECT_EQ(all->body.size(), 2 * kPlyVertexBytes);
+  EXPECT_EQ(a.Get("/api/scan/stream?from=1")->body.size(), kPlyVertexBytes);
+  auto b = f.client("B");   // another client does not get the stream (it would hold a server thread)
+  EXPECT_EQ(b.Get("/api/scan/stream")->status, 403);
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
-  EXPECT_NE(f.calls().find("stop-set --step 1 --n 8 --session"), std::string::npos);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["stops"], 1);
+  EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
 }
 
 TEST(WebServer, JobConflictAndCancel) {
@@ -246,9 +252,9 @@ TEST(WebServer, JobConflictAndCancel) {
   auto a = f.client();
   ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
   std::ofstream(f.dir / "slow") << "";
-  ASSERT_EQ(post(a, "/api/scan", {{"mode", "quick"}})->status, 200);
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
   EXPECT_EQ(J(a.Get("/api/status"))["job"]["state"], "running");
-  EXPECT_EQ(post(a, "/api/scan", {{"mode", "quick"}})->status, 409);
+  EXPECT_EQ(post(a, "/api/scan")->status, 409);
   EXPECT_EQ(post(a, "/api/projects", {{"name", "other"}})->status, 409);
   EXPECT_EQ(a.Delete("/api/projects/vase")->status, 409);
   EXPECT_EQ(post(a, "/api/calib/pose")->status, 409);
@@ -359,7 +365,7 @@ TEST(WebServer, FailedCaptureRunsOff) {
   auto a = f.client();
   ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
   std::ofstream(f.dir / "fail_stop_set") << "";
-  ASSERT_EQ(post(a, "/api/scan", {{"mode", "quick"}})->status, 200);
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string calls = f.calls();
   EXPECT_NE(calls.find(" off\n"), std::string::npos);
@@ -604,7 +610,7 @@ TEST(WebServer, PreviewStartSettingsViewStop) {
   for (int i = 0; i < 100 && f.calls().find("preview") == std::string::npos; ++i) std::this_thread::sleep_for(20ms);
   EXPECT_NE(f.calls().find("preview --dir " + (f.dir / "preview").string() + " --exp-us 3000 --gain 2 --save-dir " +
                            (f.dir / "frames").string()), std::string::npos) << f.calls();
-  EXPECT_EQ(J(r = post(a, "/api/scan", {{"mode", "quick"}}))["error"], "a job is running");
+  EXPECT_EQ(J(r = post(a, "/api/scan"))["error"], "a job is running");
   json c = json::parse(slurp(f.dir / "preview/control.json"));
   EXPECT_EQ(c["exp_us"], 3000);
   EXPECT_EQ(c["save"], 0);

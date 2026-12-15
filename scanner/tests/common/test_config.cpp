@@ -49,3 +49,9 @@ TEST(Config, WebBench) {
   EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
   EXPECT_FALSE(load_config(write_tmp(R"({"web":{"bench":false}})")).web.bench);
 }
+TEST(Config, RotateDeg) {
+  EXPECT_EQ(load_config(write_tmp("{}")).capture.rotate_deg, 0);
+  EXPECT_EQ(load_config(write_tmp(R"({"capture":{"rotate_deg":90}})")).capture.rotate_deg, 90);
+  EXPECT_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":45}})")), ConfigError);
+}
+

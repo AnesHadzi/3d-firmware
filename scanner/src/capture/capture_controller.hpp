@@ -20,6 +20,10 @@ public:
   // Starts pulses, collects n pairs, stops pulses. Throws CaptureError after 2n+5 pulse periods without n pairs,
   // or naming the camera that delivered nothing within frame_timeout_ms. Laser/LED states are not changed here.
   GrabResult grab(int n);
+  // Continuous capture for scan: starts pulses and hands every pair to on_pair until it returns false or all_off()
+  // is called (then throws CaptureError("shutting down")). Laser/LED are not touched (they are not controlled yet).
+  // Throws CaptureError if a camera delivers nothing within frame_timeout_ms (at start or later).
+  PairerStats stream(const std::function<bool(StereoPair&&)>& on_pair);
   StereoPair snapshot(bool laser, bool led);
   std::filesystem::path calib_pair(Session& s);
   // N laser-on, N laser-off, N LED pairs (N = cfg.frames_per_set unless n > 0). Returns saved folders.

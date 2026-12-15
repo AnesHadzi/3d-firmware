@@ -164,6 +164,10 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
   clk::time_point last_frame[2];
   json saved = nullptr;
   bool save_pending = false;
+  // Measured rates over the last second: frames the cameras delivered (capture) and views written (view).
+  int n_cap[2] = {0, 0}, n_view = 0;
+  double cap_fps[2] = {0, 0}, view_fps = 0;
+  clk::time_point rate_t0 = clk::now();
   auto restart_clock = [&] { last_frame[0] = last_frame[1] = clk::now(); };
 
   start_pulses();
@@ -179,6 +183,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
         cam1.stop();
         CameraSettings s;
         s.gain = next.gain;
+        s.rotate_deg = o.rotate_deg;
         cam0.start(s);
         cam1.start(s);
         cur = next;
@@ -202,9 +207,9 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
     // 3. frames: keep the newest of each camera
     bool fresh[2] = {false, false};
     for (int i = 0; i < 2; ++i)
-      while (auto f = cams[i]->wait_frame(std::chrono::milliseconds(0))) { latest[i] = std::move(*f); fresh[i] = true; }
+      while (auto f = cams[i]->wait_frame(std::chrono::milliseconds(0))) { latest[i] = std::move(*f); fresh[i] = true; ++n_cap[i]; }
     if (!fresh[0] && !fresh[1]) {
-      if (auto f = cam0.wait_frame(std::chrono::milliseconds(25))) { latest[0] = std::move(*f); fresh[0] = true; }
+      if (auto f = cam0.wait_frame(std::chrono::milliseconds(25))) { latest[0] = std::move(*f); fresh[0] = true; ++n_cap[0]; }
     }
     const auto now = clk::now();
     for (int i = 0; i < 2; ++i) {
@@ -221,6 +226,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       std::vector<uint8_t> jpg;
       cv::imencode(".jpg", view, jpg, {cv::IMWRITE_JPEG_QUALITY, 75});
       write_atomic(o.dir / ("cam" + std::to_string(i) + ".jpg"), jpg.data(), jpg.size());
+      if (i == 0) ++n_view;
       st[i] = image_stats(latest[i]->img);
       sharp[i] = sharpness(latest[i]->img);
     }
@@ -237,6 +243,13 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       saved = {{"files", files}, {"exp_us", cur.exp_us}, {"gain", cur.gain}};
       fresh[0] = true;   // publish the new stats
     }
+    if (const double dt_s = std::chrono::duration<double>(now - rate_t0).count(); dt_s >= 1.0) {
+      for (int i = 0; i < 2; ++i) { cap_fps[i] = n_cap[i] / dt_s; n_cap[i] = 0; }
+      view_fps = n_view / dt_s;
+      n_view = 0;
+      rate_t0 = now;
+      fresh[0] = true;   // publish the new rates even when no frame arrived
+    }
     if (fresh[0] || fresh[1]) {
       json cj = json::array();
       for (int i = 0; i < 2; ++i) {
@@ -252,7 +265,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
         if (std::abs(d_us) < 0.5e6 / preview_fps(cur.exp_us, o.max_fps)) dt = d_us;
       }
       json j{{"cams", cj}, {"exp_us", cur.exp_us}, {"gain", cur.gain}, {"fps", preview_fps(cur.exp_us, o.max_fps)},
-             {"dt_us", dt},
+             {"dt_us", dt}, {"capture_fps", cap_fps[0]}, {"capture_fps_cam1", cap_fps[1]}, {"view_fps", view_fps},
              {"saved", saved}, {"save_pending", save_pending}};
       write_atomic(o.dir / "stats.json", j.dump());
     }

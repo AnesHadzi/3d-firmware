@@ -38,6 +38,11 @@ int run_preview_cmd(const Config& cfg, const PreviewCmdOptions& o);
 // session: capture into this session directory instead of the current one.
 int run_calib_pair(const Config& cfg, const std::optional<std::filesystem::path>& session = std::nullopt);
 int run_stop_set(const Config& cfg, int step, int n, const std::optional<std::filesystem::path>& session = std::nullopt);
+// Continuous scan: streams stereo pairs, triangulates each (rig frame, no filtering) and appends the points to
+// <out_dir>/scan.ply (+ scan.json stats) until SIGTERM/SIGINT (Stop). out_dir is RAM (/dev/shm), never the SD card.
+// Laser/LED are not controlled.
+inline constexpr size_t kDefaultMaxScanPoints = 4'000'000;   // 128 MB of RAM in scan.ply; the scan then ends by itself
+int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints);   // bench: grab and pair only, print fps
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.
 int run_off(const Config& cfg);
 // Offline commands (callable without hardware; used by the tests).

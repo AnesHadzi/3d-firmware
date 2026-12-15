@@ -4,8 +4,13 @@ namespace scanner {
 Pairer::Pairer(int64_t tolerance_ns) : tol_(tolerance_ns) {}
 
 void Pairer::push(Frame f) {
-  if (f.cam == 0) q0_.push_back(std::move(f));
-  else q1_.push_back(std::move(f));
+  const bool first = f.cam == 0;
+  auto& q = first ? q0_ : q1_;
+  q.push_back(std::move(f));
+  if (q.size() > kMaxQueued) {
+    q.pop_front();
+    ++(first ? stats_.dropped0 : stats_.dropped1);
+  }
 }
 
 std::optional<StereoPair> Pairer::pop() {

@@ -5,11 +5,12 @@
   "capture": {
     "exposure_us": 2000,
     "gain": 1.0,
-    "fps": 10,
+    "fps": 60,
     "frames_per_set": 3,
     "pair_tolerance_us": 1000,
     "frame_timeout_ms": 2000,
     "led_for_calib": false,
+    "rotate_deg": 90,
     "min_free_gb": 1.0,
     "sessions_dir": "/var/lib/scanner/sessions",
     "calib_dir": "/var/lib/scanner/calib",
@@ -27,10 +28,10 @@
     "cam1_id_match": "i2c@80000"
   },
   "board": {
-    "cols": 11,
-    "rows": 8,
-    "square_x_mm": 22.0,
-    "square_y_mm": 22.0,
+    "cols": 8,
+    "rows": 11,
+    "square_x_mm": 6.83,
+    "square_y_mm": 6.83,
     "marker_ratio": 0.75,
     "dictionary": "DICT_4X4_1000",
     "legacy_pattern": false

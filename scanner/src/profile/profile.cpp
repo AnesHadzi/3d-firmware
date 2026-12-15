@@ -35,8 +35,8 @@ double two_cam_weight(double f0, double f1) {
 }
 double one_cam_weight(double f) { return 1.0 / (fw(f) * fw(f)) / kOneCamFactor; }
 
-ProfilePoint make_point(const cv::Vec3d& X, double w, uint8_t src) {
-  return ProfilePoint{cv::Vec3f(float(X[0]), float(X[1]), float(X[2])), float(w), src};
+ProfilePoint make_point(const cv::Vec3d& X, double w, uint8_t src, const cv::Point2d& px) {
+  return ProfilePoint{cv::Vec3f(float(X[0]), float(X[1]), float(X[2])), float(w), src, 0, float(px.x), float(px.y)};
 }
 
 // Line coordinate (index direction) and position along the search direction of pixel q for a peak axis.
@@ -49,8 +49,8 @@ struct Acc {
   double drift_sum = 0, gap_sum = 0;
 };
 
-void add_two_cam(Acc& a, const Triangulated& tr, double f0, double f1, const std::optional<Plane>& plane) {
-  a.r.points.push_back(make_point(tr.X, two_cam_weight(f0, f1), 2));
+void add_two_cam(Acc& a, const Triangulated& tr, const Obs& o0, double f1, const std::optional<Plane>& plane) {
+  a.r.points.push_back(make_point(tr.X, two_cam_weight(o0.fwhm, f1), 2, o0.px));
   ++a.r.stats.two_cam;
   a.gap_sum += tr.gap_mm;
   if (plane) a.drift_sum += signed_distance(*plane, tr.X);
@@ -84,19 +84,19 @@ void match_with_plane(Acc& a, const StereoModel& m, const Plane& plane, const Pe
     if (best >= 0) tr = triangulate_midpoint(r0, cam1_ray(m, o1[size_t(best)].dir));
     if (!tr) {   // no partner (or degenerate pair): one-camera point from the plane
       ++a.r.stats.unmatched;
-      a.r.points.push_back(make_point(*hit, one_cam_weight(ob.fwhm), 0));
+      a.r.points.push_back(make_point(*hit, one_cam_weight(ob.fwhm), 0, ob.px));
       ++a.r.stats.one_cam0;
       continue;
     }
     used[size_t(best)] = 1;
     if (std::abs(signed_distance(plane, tr->X)) > reject_mm) { ++a.r.stats.rejected_plane; continue; }
-    add_two_cam(a, *tr, ob.fwhm, o1[size_t(best)].fwhm, plane);
+    add_two_cam(a, *tr, ob, o1[size_t(best)].fwhm, plane);
   }
   for (size_t k = 0; k < o1.size(); ++k) {
     if (used[k]) continue;
     const auto hit = intersect(cam1_ray(m, o1[k].dir), plane);
     if (!hit) continue;
-    a.r.points.push_back(make_point(*hit, one_cam_weight(o1[k].fwhm), 1));
+    a.r.points.push_back(make_point(*hit, one_cam_weight(o1[k].fwhm), 1, o1[k].px));
     ++a.r.stats.one_cam1;
   }
 }
@@ -124,7 +124,11 @@ void match_epipolar(Acc& a, const StereoModel& m, const std::vector<Obs>& o0, co
     int segments = 0;
     for (size_t c = 0; c < cand.size(); ++c)
       if (c == 0 || o1[cand[c].first].line != o1[cand[c - 1].first].line + 1) ++segments;
-    if (segments != 1) { ++a.r.stats.unmatched; continue; }
+    if (segments != 1) {
+      ++a.r.stats.unmatched;
+      ++(segments == 0 ? a.r.stats.unmatched_none : a.r.stats.unmatched_multi);
+      continue;
+    }
     size_t near = 0;
     for (size_t c = 1; c < cand.size(); ++c)
       if (std::abs(cand[c].second) < std::abs(cand[near].second)) near = c;
@@ -139,7 +143,7 @@ void match_epipolar(Acc& a, const StereoModel& m, const std::vector<Obs>& o0, co
     }
     const auto tr = triangulate_midpoint(cam0_ray(ob.dir), cam1_ray(m, xm));
     if (!tr) { ++a.r.stats.unmatched; continue; }
-    add_two_cam(a, *tr, ob.fwhm, o1[cand[near].first].fwhm, std::nullopt);
+    add_two_cam(a, *tr, ob, o1[cand[near].first].fwhm, std::nullopt);
   }
 }
 
@@ -183,28 +187,54 @@ ProfileResult build_profile(const StereoModel& m, const std::optional<Plane>& pl
   return a.r;
 }
 
+void merge_stats(ProfileStats& a, const ProfileStats& b) {
+  const int n = a.two_cam + b.two_cam;
+  if (n > 0) {   // drift and gap are means over two-camera points: weight them by two_cam
+    a.plane_drift_mm = (a.plane_drift_mm * a.two_cam + b.plane_drift_mm * b.two_cam) / n;
+    a.gap_mean_mm = (a.gap_mean_mm * a.two_cam + b.gap_mean_mm * b.two_cam) / n;
+  }
+  for (size_t i = 0; i < a.reasons_cam0.size(); ++i) {
+    a.reasons_cam0[i] += b.reasons_cam0[i];
+    a.reasons_cam1[i] += b.reasons_cam1[i];
+  }
+  a.two_cam = n;
+  a.one_cam0 += b.one_cam0;
+  a.one_cam1 += b.one_cam1;
+  a.rejected_plane += b.rejected_plane;
+  a.unmatched += b.unmatched;
+  a.unmatched_none += b.unmatched_none;
+  a.unmatched_multi += b.unmatched_multi;
+}
+
 void write_profile(const std::filesystem::path& dir, int step, const ProfileResult& r, double elapsed_ms) {
   std::filesystem::create_directories(dir);
   char stem[32];
   std::snprintf(stem, sizeof(stem), "step%03d", step);
   write_ply(dir / (std::string(stem) + ".ply"), r.points);
-  const auto& s = r.stats;
-  std::ofstream f(dir / (std::string(stem) + ".json"), std::ios::trunc);
-  if (!f) throw std::runtime_error("cannot write " + (dir / (std::string(stem) + ".json")).string());
+  char json_name[40];
+  std::snprintf(json_name, sizeof(json_name), "%s.json", stem);
+  write_profile_stats(dir / json_name, step, r.points.size(), r.stats, elapsed_ms);
+}
+
+void write_profile_stats(const std::filesystem::path& file, int step, size_t points, const ProfileStats& s, double elapsed_ms) {
+  std::ofstream f(file, std::ios::trunc);
+  if (!f) throw std::runtime_error("cannot write " + file.string());
   f << "{\n"
     << "  \"step\": " << step << ",\n"
-    << "  \"points\": " << r.points.size() << ",\n"
+    << "  \"points\": " << points << ",\n"
     << "  \"two_cam\": " << s.two_cam << ",\n"
     << "  \"one_cam0\": " << s.one_cam0 << ",\n"
     << "  \"one_cam1\": " << s.one_cam1 << ",\n"
     << "  \"rejected_plane\": " << s.rejected_plane << ",\n"
     << "  \"unmatched\": " << s.unmatched << ",\n"
+    << "  \"unmatched_none\": " << s.unmatched_none << ",\n"
+    << "  \"unmatched_multi\": " << s.unmatched_multi << ",\n"
     << "  \"plane_drift_mm\": " << num(s.plane_drift_mm) << ",\n"
     << "  \"gap_mean_mm\": " << num(s.gap_mean_mm) << ",\n"
     << "  \"reasons_cam0\": " << reasons_json(s.reasons_cam0) << ",\n"
     << "  \"reasons_cam1\": " << reasons_json(s.reasons_cam1) << ",\n"
     << "  \"elapsed_ms\": " << num(elapsed_ms) << "\n"
     << "}\n";
-  if (!f) throw std::runtime_error("write failed: " + (dir / (std::string(stem) + ".json")).string());
+  if (!f) throw std::runtime_error("write failed: " + file.string());
 }
 }  // namespace scanner

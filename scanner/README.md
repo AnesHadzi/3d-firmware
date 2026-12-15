@@ -1,6 +1,6 @@
 # scanner: device program for the Pi 5
 
-C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardware-triggered stereo pairs from two IMX296 cameras, calibrates the rig, fits the laser plane and writes laser-line profiles as point clouds. Units: mm for 3D, pixels for images, us for exposure, ns for timestamps. Frames are 10-bit values (0-1023) in uint16, full sensor 1456x1088, never rotated in storage. The rig frame is the cam0 camera frame; stereo extrinsics follow OpenCV: `X_cam1 = R * X_cam0 + T`.
+C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardware-triggered stereo pairs from two IMX296 cameras, calibrates the rig, fits the laser plane and writes laser-line profiles as point clouds. Units: mm for 3D, pixels for images, us for exposure, ns for timestamps. Frames are 10-bit values (0-1023) in uint16, full sensor 1456x1088. `capture.rotate_deg` (0, 90, 180, 270, clockwise, both cameras) turns every frame in the camera class before anything else sees it, so stored frames, calibration and peaks all use the turned image (1088x1456 for 90/270; the IMX296 registers can only mirror, not turn by 90 deg). With 0 frames are never rotated. If you change it, check `profile.line_axis`. The rig frame is the cam0 camera frame; stereo extrinsics follow OpenCV: `X_cam1 = R * X_cam0 + T`.
 
 ## Module map (`src/`)
 | Folder | Role |
@@ -42,6 +42,8 @@ Everything runs in a container.
 | `stop-set --step K [--n N]` | N laser-on, N laser-off and N LED pairs for stop K |
 | `calibrate <session>` | Stereo calibration into `calib.json` (laser plane cleared) |
 | `fit-plane <session>` | Laser plane from the session's stop-sets, added to `calib.json` |
+| `scan --bench` | Trigger test, no processing: starts the pulses, prints the kernel PWM values (period, duty_cycle, polarity, enable), then reads both cameras for 6 s and reports frames, fps and the gaps between sensor timestamps per camera (gaps of 1, 2, 3 periods = pulses not turned into frames), and how many cam0 frames have a cam1 frame of the same pulse |
+| `scan [--out DIR]` | Continuous scan until stopped (SIGTERM/Ctrl-C, the web Stop button): every stereo pair is triangulated in the rig frame and appended to `DIR/scan.ply` (default `/dev/shm/scanner-scan`: RAM, nothing on the SD card; no filtering; laser and LED are not controlled, move the laser by hand). Before the sweep it takes one snapshot pair; each point gets the gray value of its pixel in that image as `red green blue` (mono: all three equal; an RGB camera will fill them), and `DIR/snapshot.png` is the cam0 image used (stretched from the 1st to the 99.9th percentile). Keep the laser line off the scene while the snapshot is taken (about 1 s after start). `DIR/scan.json` holds the stats (every 2 s and at the end). Needs `calib.json`; without a laser plane only two-camera points. The web server serves it as `GET /files/scan.ply` (snapshot) and `GET /api/scan/stream[?from=N]` (raw 32-byte vertex records as they are produced, ends with the scan job) |
 | `profile <session> [--step K]` | Profiles per stop. Works without a laser plane (before `fit-plane`): then only two-camera points, with a warning |
 
 Exit codes:
@@ -103,7 +105,7 @@ and open the printed URL. See `web/README.md`.
 |---|---|---|
 | `capture.exposure_us` | 2000 | Exposure |
 | `capture.gain` | 1.0 | Analogue gain |
-| `capture.fps` | 10 | Trigger rate |
+| `capture.fps` | 10 | Trigger rate. The IMX296 accepts a pulse about every 16.6 ms at full frame (60 fps); above that it takes every second pulse. Each camera converts its frames on its own thread, so 60 fps is reached with both cameras |
 | `capture.frames_per_set` | 3 | Pairs per block in a stop-set |
 | `capture.pair_tolerance_us` | 1000 | Max timestamp difference of a pair |
 | `capture.frame_timeout_ms` | 2000 | Per-camera frame timeout |
@@ -167,6 +169,6 @@ and open the printed URL. See `web/README.md`.
 - `laser_plane`: `null` until `fit-plane`, then `n` (unit normal), `d`, `rms_mm`, `n_points`, `date`; the plane is `n . X = d` in the rig frame
 
 ### Profile
-`stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source` (0 = cam0 only, 1 = cam1 only, 2 = both cameras). The header carries `comment source 0=cam0 1=cam1 2=both`; files without it predate these codes (re-run `scanner profile`). A stop with no laser gives a valid empty PLY.
+`stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source` (0 = cam0 only, 1 = cam1 only, 2 = both cameras), `uint frame` (pair index within a scan, 0 for `profile`), `float u, v` (cam0 pixel of the point; for a one-camera point from cam1, that camera's pixel), `uchar red, green, blue` (gray from the scan-start snapshot; 0 in `profile` files). `scanner scan` writes the same format to RAM (`scan.ply`) and keeps it valid after every append, so a stopped or killed scan still opens. The header carries `comment source 0=cam0 1=cam1 2=both`; files without it predate these codes (re-run `scanner profile`). A stop with no laser gives a valid empty PLY.
 
 `stepKKK.json`: `step, points, two_cam, one_cam0, one_cam1, rejected_plane, unmatched, plane_drift_mm, gap_mean_mm` (null if not finite), `reasons_cam0` and `reasons_cam1` (counts of `Ok, NoLaser, Split, Lopsided, TooWide, Saturated`), `elapsed_ms`.

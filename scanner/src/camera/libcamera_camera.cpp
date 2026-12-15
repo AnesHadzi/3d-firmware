@@ -38,6 +38,7 @@ std::string LibcameraCamera::id() const { return cam_->id(); }
 std::string LibcameraCamera::tag() const { return "cam" + std::to_string(index_) + " (" + cam_->id() + ")"; }
 
 void LibcameraCamera::start(const CameraSettings& s) {
+  rotate_deg_ = s.rotate_deg;
   if (started_) stop();
   try {
     config_ = cam_->generateConfiguration({lc::StreamRole::Raw});
@@ -103,10 +104,13 @@ void LibcameraCamera::start(const CameraSettings& s) {
     {
       std::lock_guard<std::mutex> l(m_);
       q_.clear();
+      ready_.clear();
       running_ = true;
       error_ = false;
+      worker_msg_.clear();
       last_seq_ = -1;
     }
+    worker_ = std::thread(&LibcameraCamera::convert_loop, this);
     if (cam_->start(&ctrls) < 0) throw HardwareError(tag() + ": start failed");
     streaming_ = true;
     started_ = true;
@@ -123,6 +127,8 @@ void LibcameraCamera::stop() {
     std::lock_guard<std::mutex> l(m_);
     running_ = false;
   }
+  cv_.notify_all();
+  if (worker_.joinable()) worker_.join();
   if (streaming_) {
     cam_->stop();   // completes pending requests as cancelled (ignored: running_ is false)
     streaming_ = false;
@@ -131,6 +137,7 @@ void LibcameraCamera::stop() {
   {
     std::lock_guard<std::mutex> l(m_);
     q_.clear();
+    ready_.clear();
     error_ = false;
   }
   requests_.clear();
@@ -171,25 +178,9 @@ void LibcameraCamera::requeue(lc::Request* req) {
   if (streaming_ && cam_->queueRequest(req) < 0) std::cerr << "warning: " << tag() << ": cannot requeue request\n";
 }
 
-std::optional<Frame> LibcameraCamera::wait_frame(std::chrono::milliseconds timeout) {
-  if (!started_) throw HardwareError(tag() + ": not started");
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-  for (;;) {
-    Done d{};
-    long new_gaps = 0;
-    {
-      std::unique_lock<std::mutex> l(m_);
-      cv_.wait_until(l, deadline, [&] { return error_ || !q_.empty(); });
-      if (error_)
-        throw HardwareError(tag() + ": camera error (request cancelled while streaming: libcamera timeout?); rerun the command");
-      new_gaps = gaps_ - gaps_reported_;
-      gaps_reported_ = gaps_;
-      if (q_.empty()) return std::nullopt;
-      d = q_.front();
-      q_.pop_front();
-    }
-    if (new_gaps > 0)
-      std::cerr << "warning: " << tag() << ": " << new_gaps << " frame(s) missing in the sequence (no buffer queued?)\n";
+// Converts one completed request into a frame on the worker thread (copying 3 MB out of the dma-buf takes ~11 ms on
+// the Pi, so each camera converts on its own thread). Requeues the request. nullopt: unusable frame, dropped.
+std::optional<Frame> LibcameraCamera::convert(const Done& d) {
     lc::FrameBuffer* buf = d.req->findBuffer(stream_);
     auto it = buf ? planes_.find(buf) : planes_.end();
     if (it == planes_.end()) { requeue(d.req); throw HardwareError(tag() + ": completed request without a mapped buffer"); }
@@ -202,14 +193,14 @@ std::optional<Frame> LibcameraCamera::wait_frame(std::chrono::milliseconds timeo
       std::cerr << "warning: " << tag() << ": dropped frame " << d.seq << " (status " << int(md.status) << ", bytesused "
                 << (md.planes().empty() ? 0u : md.planes()[0].bytesused) << ", need " << need << ")\n";
       requeue(d.req);
-      continue;
+      return std::nullopt;
     }
     const Mapping& m = it->second;
     Image16 img;
     try {
       if (!m.addr || stride_ < size_t(width_) * 2 || m.length < need) throw HardwareError(tag() + ": invalid buffer mapping");
       dmabuf_sync(m.fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-      img = from_r16(m.addr, width_, height_, stride_);
+      img = rotate_cw(from_r16(m.addr, width_, height_, stride_), rotate_deg_);
       dmabuf_sync(m.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
     } catch (...) {
       requeue(d.req);
@@ -222,7 +213,56 @@ std::optional<Frame> LibcameraCamera::wait_frame(std::chrono::milliseconds timeo
     f.sequence = d.seq;
     f.img = std::move(img);
     return f;
+}
+
+void LibcameraCamera::convert_loop() {
+  for (;;) {
+    Done d{};
+    long new_gaps = 0;
+    uint64_t epoch = 0;
+    {
+      std::unique_lock<std::mutex> l(m_);
+      cv_.wait(l, [&] { return !running_ || error_ || !q_.empty(); });
+      if (!running_ || error_) return;
+      new_gaps = gaps_ - gaps_reported_;
+      gaps_reported_ = gaps_;
+      d = q_.front();
+      q_.pop_front();
+      epoch = flush_epoch_;
+    }
+    if (new_gaps > 0)
+      std::cerr << "warning: " << tag() << ": " << new_gaps << " frame(s) missing in the sequence (no buffer queued?)\n";
+    try {
+      if (std::optional<Frame> f = convert(d)) {
+        std::lock_guard<std::mutex> l(m_);
+        if (epoch != flush_epoch_) continue;   // flush() ran while this frame was converting: it predates the flush
+        if (ready_.size() >= kReadyMax) ready_.pop_front();   // the consumer lags: keep the newest frames
+        ready_.push_back(std::move(*f));
+        cv_.notify_all();
+      }
+    } catch (const std::exception& e) {
+      std::lock_guard<std::mutex> l(m_);
+      worker_msg_ = e.what();
+      error_ = true;
+      cv_.notify_all();
+      return;
+    }
   }
+}
+
+std::optional<Frame> LibcameraCamera::wait_frame(std::chrono::milliseconds timeout) {
+  if (!started_) throw HardwareError(tag() + ": not started");
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::unique_lock<std::mutex> l(m_);
+  cv_.wait_until(l, deadline, [&] { return error_ || !ready_.empty(); });
+  if (error_)
+    throw HardwareError(worker_msg_.empty()
+                            ? tag() + ": camera error (request cancelled while streaming: libcamera timeout?); rerun the command"
+                            : worker_msg_);
+  if (ready_.empty()) return std::nullopt;
+  Frame f = std::move(ready_.front());
+  ready_.pop_front();
+  return f;
 }
 
 void LibcameraCamera::flush() {
@@ -230,6 +270,8 @@ void LibcameraCamera::flush() {
   {
     std::lock_guard<std::mutex> l(m_);
     drop.swap(q_);
+    ready_.clear();
+    ++flush_epoch_;
   }
   for (const Done& d : drop) requeue(d.req);
 }

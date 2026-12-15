@@ -87,3 +87,14 @@ TEST(Pairer, ResetClearsQueuesAndStats) {
   p.push(fr(0, 0));
   EXPECT_TRUE(p.pop());   // the old cam0 frame at P is gone
 }
+
+TEST(Pairer, StalledCameraDoesNotGrowTheOtherQueueWithoutLimit) {
+  Pairer p(1'000'000);
+  for (int k = 0; k < 100; ++k) p.push(fr(0, k * P, k));   // cam1 never delivers
+  EXPECT_FALSE(p.pop());
+  EXPECT_EQ(p.stats().dropped0, 92);   // only the newest 8 are kept
+  p.push(fr(1, 99 * P + 10'000, 99));  // cam1 comes back: the newest cam0 frame still pairs
+  auto pr = p.pop();
+  ASSERT_TRUE(pr);
+  EXPECT_EQ(pr->f0.sequence, 99u);
+}

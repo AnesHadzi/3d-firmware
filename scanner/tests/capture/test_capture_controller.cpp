@@ -243,3 +243,39 @@ TEST(CaptureFakes, CameraDropDeadThrowAndSource) {
   c.stop();
   EXPECT_FALSE(c.started());
 }
+
+TEST(CaptureController, StreamDeliversPairsUntilCallbackStops) {
+  Rig r;
+  int n = 0;
+  int64_t last_ts = -1;
+  const PairerStats st = r.ctl.stream([&](StereoPair&& p) {
+    EXPECT_GT(p.f0.ts_ns, last_ts);
+    last_ts = p.f0.ts_ns;
+    return ++n < 5;
+  });
+  EXPECT_EQ(n, 5);
+  EXPECT_GE(st.pairs, 5);
+  r.expect_all_off();   // pulses stopped; laser and LED never touched
+}
+
+TEST(CaptureController, StreamEndsWithShutdownOnAllOff) {
+  Rig r;
+  std::thread t([&] { std::this_thread::sleep_for(std::chrono::milliseconds(100)); r.ctl.all_off(); });
+  int n = 0;
+  EXPECT_THROW(r.ctl.stream([&](StereoPair&&) { ++n; return true; }), CaptureError);
+  t.join();
+  EXPECT_GT(n, 0);
+  r.expect_all_off();
+}
+
+TEST(CaptureController, StreamReportsStalledCamera) {
+  Rig r;
+  r.c1.set_dead(true);
+  try {
+    r.ctl.stream([](StereoPair&&) { return true; });
+    FAIL() << "expected CaptureError";
+  } catch (const CaptureError& e) {
+    EXPECT_NE(std::string(e.what()).find("cam"), std::string::npos);
+  }
+  r.expect_all_off();
+}

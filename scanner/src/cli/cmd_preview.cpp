@@ -26,6 +26,8 @@ int run_preview_cmd(const Config& cfg, const PreviewCmdOptions& o) {
   cap.gain = init.gain;
   PreviewOptions po;
   po.dir = o.dir;
+  po.rotate_deg = cfg.capture.rotate_deg;
+  po.max_fps = cfg.capture.fps;   // full rate: the page shows the measured capture and view rates
   po.save_dir = o.save_dir.empty() ? default_preview_save_dir(cfg) : o.save_dir;
   std::printf("preview: exposure %.0f us, gain %.2f, views in %s, saves to %s\n", init.exp_us, init.gain,
               po.dir.string().c_str(), po.save_dir.string().c_str());

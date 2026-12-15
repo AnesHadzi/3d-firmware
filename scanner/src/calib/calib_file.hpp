@@ -13,4 +13,7 @@ struct CalibFile {
 };
 void save_calib(const std::filesystem::path& file, const CalibFile& c);   // keeps an existing file as calib_<timestamp>.json
 CalibFile load_calib(const std::filesystem::path& file);                  // throws CalibError naming the file
+// The calibration only fits frames of the size it was made with (rotate_deg turns 1456x1088 into 1088x1456):
+// throws CalibError telling to recalibrate when a camera's frame size differs.
+void require_frame_size(const CalibFile& c, cv::Size cam0, cv::Size cam1);
 }

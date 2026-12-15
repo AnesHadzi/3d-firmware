@@ -15,7 +15,8 @@ nlohmann::json config_to_json(const Config& c) {
                   {"frames_per_set", cap.frames_per_set}, {"pair_tolerance_us", cap.pair_tolerance_us},
                   {"frame_timeout_ms", cap.frame_timeout_ms}, {"led_for_calib", cap.led_for_calib},
                   {"min_free_gb", cap.min_free_gb}, {"sessions_dir", cap.sessions_dir},
-                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config}};
+                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config},
+                  {"rotate_deg", cap.rotate_deg}};
   j["io"] = {{"pwm_sysfs", io.pwm_sysfs}, {"pwm_device_suffix", io.pwm_device_suffix}, {"pwm_channel", io.pwm_channel},
              {"gpio_chip_label", io.gpio_chip_label}, {"laser_gpio", io.laser_gpio}, {"led_gpio", io.led_gpio},
              {"trigger_mode_param", io.trigger_mode_param}, {"cam0_id_match", io.cam0_id_match},

@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -37,6 +38,8 @@ struct ServerOptions {
   // Live preview (`<cli> preview` job): views and control.json on tmpfs; full-resolution saves (empty:
   // <sessions_dir>/../frames, the CLI's default).
   std::filesystem::path preview_dir = "/dev/shm/scanner-preview";
+  // Live scan (`<cli> scan` job): scan.ply and scan.json on tmpfs, never the SD card.
+  std::filesystem::path scan_dir = "/dev/shm/scanner-scan";
   std::filesystem::path preview_save_dir;
 };
 // "Chrome on macOS" etc. from a User-Agent header.
@@ -84,6 +87,8 @@ private:
   Network net_;
   Settings settings_;
   std::mutex ops_mu_;   // held across "no job running" check + project change / job start
+  std::atomic<int> scan_id_{0};        // counts started scans: a client that sees it change drops the cloud it holds
+  std::atomic<int> scan_streams_{0};   // open /api/scan/stream responses (each holds a server thread): at most one
   std::unique_ptr<httplib::Server> http_;
   std::mutex timer_mu_;
   std::condition_variable timer_cv_;

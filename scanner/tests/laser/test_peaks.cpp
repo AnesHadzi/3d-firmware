@@ -140,3 +140,22 @@ TEST(Peaks, FullFrameTiming) {
   EXPECT_GT(ok, 1400);
   EXPECT_LT(ms, 100.0);
 }
+
+// The first pass of find_peaks skips every line whose brightest pixel does not exceed the threshold.
+TEST(Peaks, LineAtTheThresholdIsNoLaserAndKeepsTheFirstBrightestPixel) {
+  PeakParams p;   // threshold 160
+  Image16 on(64, 3, 70);
+  on.at(5, 0) = 160; on.at(9, 0) = 160;   // row 0: equal to the threshold twice, never above it
+  for (int x = 28; x <= 36; ++x) on.at(x, 1) = uint16_t(70 + 400 - 90 * std::abs(x - 32));   // row 1: a real line
+  const Peaks r = find_peaks(on, nullptr, p, LineAxis::Rows);
+  EXPECT_EQ(r.reason[0], Reason::NoLaser);
+  EXPECT_EQ(r.col[0], 5);                  // the first of the equal maxima, as the full analysis reports it
+  EXPECT_TRUE(std::isnan(r.pos[0]));
+  EXPECT_EQ(r.reason[2], Reason::NoLaser);
+  EXPECT_EQ(r.reason[1], Reason::Ok);
+  EXPECT_NEAR(r.pos[1], 32.0, 0.2);
+  // With a background frame the comparison is on the difference.
+  const Image16 off = on;                  // the same picture as background: the difference is zero everywhere
+  const Peaks d = find_peaks(on, &off, p, LineAxis::Rows);
+  for (int i = 0; i < 3; ++i) EXPECT_EQ(d.reason[i], Reason::NoLaser);
+}

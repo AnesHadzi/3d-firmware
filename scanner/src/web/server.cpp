@@ -6,6 +6,7 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -15,6 +16,7 @@
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
 #include "common/version.hpp"
+#include "geometry/ply.hpp"
 #include "web/iso_time.hpp"
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -110,6 +112,19 @@ void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
   fs::rename(tmp, f, ec);
   if (ec) throw ProjectError(500, "cannot write " + f.string() + ": " + ec.message());
 }
+// Vertex count and the byte offset of the first vertex of a PLY written by PlyAppender; nullopt if there is none.
+struct ScanFile { size_t points = 0, body = 0; };
+std::optional<ScanFile> scan_file_info(const fs::path& f) {
+  std::ifstream in(f, std::ios::binary);
+  if (!in) return std::nullopt;
+  char buf[512];
+  in.read(buf, sizeof buf);
+  const std::string head(buf, size_t(in.gcount()));
+  const size_t e = head.find("end_header\n"), v = head.find("element vertex ");
+  if (e == std::string::npos || v == std::string::npos) return std::nullopt;
+  return ScanFile{size_t(std::strtoull(head.c_str() + v + 15, nullptr, 10)), e + 11};
+}
+
 void touch_file(const fs::path& f) {
   { std::ofstream(f, std::ios::app); }
   std::error_code ec;
@@ -334,8 +349,11 @@ void Server::routes() {
       if (const auto o = lock_.owner_info()) j["in_use"] = {{"ip", o->ip}, {"agent", o->agent}, {"since", o->since}};
       return send_json(res, j);
     }
+    if (const auto sf = scan_file_info(o_.scan_dir / "scan.ply")) j["scan"] = {{"points", sf->points}, {"id", scan_id_.load()}, {"record_bytes", kPlyVertexBytes}};   // record: x y z float first, rgb last 3 bytes
+    else j["scan"] = nullptr;
     const auto c = try_load_calib(o_.cfg);
-    j["calib"] = {{"cameras", c.has_value()}, {"plane", c && c->laser_plane.has_value()}};
+    j["calib"] = {{"cameras", c.has_value()}, {"plane", c && c->laser_plane.has_value()},
+                  {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
     if (const auto cur = projects_.current()) {
       try {
         const ProjectInfo p = projects_.info(*cur);
@@ -345,21 +363,58 @@ void Server::routes() {
     send_json(res, j);
   });
 
-  s.Post("/api/scan", owner_only([this](const Request& req, Response& res) {
-    const std::string mode = body_string(body_json(req), "mode");
-    int n;
-    if (mode == "quick") n = 1;
-    else if (mode == "auto") n = o_.cfg.capture.frames_per_set;
-    else if (mode == "detailed") n = 8;
-    else throw ProjectError(400, "unknown mode '" + mode + "'");
+  s.Post("/api/scan", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
-    const auto cur = projects_.current();
-    if (!cur || project_kind(*cur) != "scan") throw ProjectError(400, "no open scan project");
-    const std::string k = std::to_string(projects_.next_step(*cur));
-    const std::string dir = projects_.dir(*cur).string();
-    start_job(res, "scan", {cli({"stop-set", "--step", k, "--n", std::to_string(n), "--session", dir}),
-                            cli({"profile", dir, "--step", k})}, true);
+    // One scan replaces the previous one; it lives in RAM only.
+    std::error_code ec;
+    fs::remove_all(o_.scan_dir, ec);
+    fs::create_directories(o_.scan_dir, ec);
+    ++scan_id_;
+    start_job(res, "scan", {cli({"scan", "--out", o_.scan_dir.string()})}, true);   // runs until Stop
+  }));
+  // Read-only, like /files: the live cloud for the viewer (a snapshot, valid at any moment) ...
+  s.Get("/files/scan.ply", [this](const Request&, Response& res) {
+    const fs::path f = o_.scan_dir / "scan.ply";
+    if (!fs::is_regular_file(f)) return send_error(res, 404, "no scan");
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(read_file(f), "application/octet-stream");
+  });
+  // ... and for the viewer and the PC: raw vertex records (kPlyVertexBytes each, layout in the PLY header of
+  // /files/scan.ply), from vertex ?from=N, sent as they are produced; the response ends when the scan job ends.
+  // Owner only, and one stream at a time: an open stream holds one of the server's threads until the scan ends.
+  s.Get("/api/scan/stream", owner_only([this](const Request& req, Response& res) {
+    const fs::path f = o_.scan_dir / "scan.ply";
+    if (!scan_file_info(f)) return send_error(res, 404, "no scan");
+    if (scan_streams_.fetch_add(1) >= 1) {
+      --scan_streams_;
+      return send_error(res, 409, "a scan stream is already open");
+    }
+    struct Slot { std::atomic<int>& n; ~Slot() { --n; } };
+    auto slot = std::make_shared<Slot>(Slot{scan_streams_});   // released when the response is finished or dropped
+    auto next = std::make_shared<size_t>(req.has_param("from") ? std::strtoull(req.get_param_value("from").c_str(), nullptr, 10) : 0);
+    res.set_chunked_content_provider("application/octet-stream", [this, f, next, slot](size_t, httplib::DataSink& sink) {
+      const auto sf = scan_file_info(f);
+      const bool running = jobs_.running();
+      if (sf && *next < sf->points) {
+        const size_t n = std::min<size_t>(sf->points - *next, 2000);   // vertices per chunk
+        std::string buf(n * kPlyVertexBytes, '\0');
+        std::ifstream in(f, std::ios::binary);
+        in.seekg(std::streamoff(sf->body + *next * kPlyVertexBytes));
+        in.read(buf.data(), std::streamsize(buf.size()));
+        if (size_t(in.gcount()) != buf.size()) {   // short read: the writer is mid-append, try again shortly
+          if (!running) { sink.done(); return true; }
+          std::this_thread::sleep_for(std::chrono::milliseconds(40));
+          return sink.is_writable();
+        }
+        if (!sink.write(buf.data(), buf.size())) return false;
+        *next += n;
+        return true;
+      }
+      if (!running || !sf) { sink.done(); return true; }
+      std::this_thread::sleep_for(std::chrono::milliseconds(40));
+      return sink.is_writable();
+    });
   }));
   s.Post("/api/job/cancel", owner_only([this](const Request&, Response& res) {
     jobs_.cancel();

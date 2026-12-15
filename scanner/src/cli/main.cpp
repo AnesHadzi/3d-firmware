@@ -71,6 +71,14 @@ int main(int argc, char** argv) {
   profile->add_option("session", session_dir, "Session directory")->required();
   auto* o_pstep = profile->add_option("--step", profile_step, "Only this stop")->check(CLI::NonNegativeNumber);
 
+  std::string scan_out = "/dev/shm/scanner-scan";
+  auto* scan = app.add_subcommand("scan", "Continuous scan until stopped (SIGTERM/Ctrl-C) -> <out>/scan.ply, scan.json");
+  scan->add_option("--out", scan_out, "Output directory (use RAM)")->capture_default_str();
+  size_t scan_max_points = kDefaultMaxScanPoints;
+  scan->add_option("--max-points", scan_max_points, "The scan ends by itself at this many points (RAM limit)")->capture_default_str();
+  bool scan_bench = false;
+  scan->add_flag("--bench", scan_bench, "Only grab and pair frames, print the rate (capture limit)");
+
   ServeOptions serve_opt;
   std::string web_root = serve_opt.web_root.string(), three_root = serve_opt.three_root.string();
   auto* serve = app.add_subcommand("serve", "Web UI: HTTP server on the given port (hardware actions run this CLI)");
@@ -127,6 +135,7 @@ int main(int argc, char** argv) {
                           o_ss_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (fit_plane->parsed()) return run_fit_plane(cfg, session_dir);
+    if (scan->parsed()) return run_scan(cfg, scan_out, scan_bench, scan_max_points);
     if (profile->parsed())
       return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);
   } catch (const HwBusyError& e) {

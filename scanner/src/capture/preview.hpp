@@ -42,6 +42,7 @@ struct PreviewOptions {
   std::filesystem::path dir;        // tmpfs, e.g. /dev/shm/scanner-preview
   std::filesystem::path save_dir;   // full-resolution saves, on the SD card
   double max_fps = 15;
+  int rotate_deg = 0;               // camera rotation (capture.rotate_deg), kept when the cameras restart
   std::chrono::milliseconds frame_timeout{3000};   // a camera silent this long after (re)start: CaptureError
   std::chrono::milliseconds idle_exit{15000};      // `alive` older than this: return
 };

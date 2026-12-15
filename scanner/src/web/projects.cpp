@@ -50,6 +50,13 @@ PairCounts count_pairs(const fs::path& dir) {
     if (m[2].matched) c.steps.insert(std::stoi(m[2].str()));
     else if (m[1] == "calib") ++c.calib;
   }
+  // Continuous scans leave no pair folders, only profiles/stepKKK.ply.
+  static const std::regex ply_re(R"(^step(\d{3})\.ply$)");
+  for (fs::directory_iterator it(dir / "profiles", ec), end; !ec && it != end; it.increment(ec)) {
+    std::smatch m;
+    const std::string n = it->path().filename().string();
+    if (it->is_regular_file() && std::regex_match(n, m, ply_re)) c.steps.insert(std::stoi(m[1].str()));
+  }
   return c;
 }
 std::string modified_iso(const fs::path& p) {
@@ -242,18 +249,6 @@ std::string merge_export(const fs::path& project_dir, const std::string& format)
     }
     return out;
   }
-  out = "ply\nformat binary_little_endian 1.0\nelement vertex " + std::to_string(pts.size()) +
-        "\nproperty float x\nproperty float y\nproperty float z\nproperty float weight\nproperty uchar source\nend_header\n";
-  constexpr size_t kVertexBytes = 4 * sizeof(float) + 1;
-  const size_t header = out.size();
-  out.resize(header + pts.size() * kVertexBytes);
-  char* o = out.data() + header;
-  for (const ProfilePoint& p : pts) {   // little-endian host (static_assert in geometry/ply.cpp)
-    const float v[4] = {p.X[0], p.X[1], p.X[2], p.weight};
-    std::memcpy(o, v, sizeof v);
-    o[sizeof v] = char(p.source);
-    o += kVertexBytes;
-  }
-  return out;
+  return ply_bytes(pts);
 }
 }  // namespace scanner::web

@@ -130,4 +130,12 @@ CalibFile load_calib(const fs::path& file) {
     throw CalibError("invalid calibration file " + file.string() + ": " + e.what());
   }
 }
+void require_frame_size(const CalibFile& c, cv::Size cam0, cv::Size cam1) {
+  const std::pair<const CameraModel*, cv::Size> cams[2] = {{&c.model.cam0, cam0}, {&c.model.cam1, cam1}};
+  for (int i = 0; i < 2; ++i)
+    if (cams[i].first->size != cams[i].second)
+      throw CalibError("calibration is for cam" + std::to_string(i) + " frames of " + std::to_string(cams[i].first->size.width) + "x" +
+                       std::to_string(cams[i].first->size.height) + ", the camera now delivers " + std::to_string(cams[i].second.width) + "x" +
+                       std::to_string(cams[i].second.height) + " (rotate_deg changed?): run calibrate again");
+}
 }  // namespace scanner

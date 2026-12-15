@@ -138,3 +138,12 @@ TEST(CalibFile, NoLaserPlaneGivesNullopt) {
   std::ofstream(dir / "b.json") << j.dump();
   EXPECT_FALSE(load_calib(dir / "b.json").laser_plane.has_value());
 }
+
+TEST(CalibFile, FrameSizeMustMatchTheCalibration) {
+  CalibFile c = sample();
+  c.model.cam0.size = c.model.cam1.size = {1456, 1088};
+  EXPECT_NO_THROW(require_frame_size(c, {1456, 1088}, {1456, 1088}));
+  try { require_frame_size(c, {1088, 1456}, {1456, 1088}); FAIL(); }   // rotate_deg changed after calibrating
+  catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find("calibrate again"), std::string::npos) << e.what(); }
+  EXPECT_THROW(require_frame_size(c, {1456, 1088}, {1088, 1456}), CalibError);
+}

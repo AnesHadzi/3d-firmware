@@ -87,7 +87,10 @@ Config load_config(const std::filesystem::path& file) {
     r.get("frame_timeout_ms", x.frame_timeout_ms); r.get("led_for_calib", x.led_for_calib);
     r.get("min_free_gb", x.min_free_gb); r.get("sessions_dir", x.sessions_dir);
     r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config);
+    r.get("rotate_deg", x.rotate_deg);
     r.finish();
+    if (x.rotate_deg != 0 && x.rotate_deg != 90 && x.rotate_deg != 180 && x.rotate_deg != 270)
+      throw ConfigError(name + ": capture.rotate_deg must be 0, 90, 180 or 270");
   }
   {
     auto r = top.section("io"); auto& x = c.io;

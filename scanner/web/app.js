@@ -11,7 +11,8 @@ const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="
 
 const S = {
   view: 'scan', calMode: 'manual', mode: 'auto',
-  status: null, calib: null, viewer: null, viewerKey: '', poller: null,
+  status: null, calib: null, viewer: null, poller: null,
+  scanView: { id: null, n: 0, rest: new Uint8Array(0), busy: false },
   savedStops: {}, lastJobState: '', net: null, updating: false,
 };
 if (!MODES[S.mode]) S.mode = 'auto';
@@ -221,10 +222,10 @@ function renderScan() {
 
   let text;
   const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  if (scanRun) text = 'Scanning stop ' + ((p ? p.stops : 0) + 1) + ' · ' + (lastLine || 'starting…');
+  if (scanRun) text = 'Scanning · move the laser over the object · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
-  else if (job.name === 'scan' && job.state === 'done') text = 'Done · ' + (p ? p.stops : 0) + ' stops captured. Turn the object, then scan the next stop.';
-  else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped' : 'Failed (exit code ' + job.exit_code + ')') + (lastLine ? ' · ' + lastLine : '');
+  else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
+  else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (lastLine ? ' · ' + lastLine : '');
   else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
   $('scanText').textContent = text;
 
@@ -233,7 +234,7 @@ function renderScan() {
   logBox.hidden = !showLog;
   if (showLog) $('scanLog').textContent = job.log.join('\n');
 
-  $('viewerEmpty').hidden = !!(p && p.stops > 0) || run;
+  $('viewerEmpty').hidden = !!(st.scan && st.scan.points > 0) || run;
 }
 
 $('scanBtn').addEventListener('click', async () => {
@@ -243,13 +244,7 @@ $('scanBtn').addEventListener('click', async () => {
     if (job.name === 'scan') await act(() => api.post('/api/job/cancel'));
     return;
   }
-  let p = project();
-  if (!p || p.kind !== 'scan') {
-    const n = new Date(), z = (v) => String(v).padStart(2, '0');
-    const name = 'scan-' + n.getFullYear() + z(n.getMonth() + 1) + z(n.getDate()) + '-' + z(n.getHours()) + z(n.getMinutes()) + z(n.getSeconds());
-    if (!(await act(() => api.post('/api/projects', { name })))) return;
-  }
-  await act(() => api.post('/api/scan', { mode: S.mode }));
+  await act(() => api.post('/api/scan'));
 });
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
@@ -268,24 +263,41 @@ async function initViewer() {
   }
 }
 
-// Reload the stop clouds whenever the project or its stop count changes.
+// The scan cloud lives in RAM on the scanner and grows while a scan runs. The viewer receives it as raw records from
+// /api/scan/stream and appends them: only new points cross the network. A new scan (id) starts the cloud over.
 async function syncViewer() {
-  const p = project();
   if (!S.viewer) return;
-  const key = p ? p.name + ':' + p.stops : '';
-  if (key === S.viewerKey) return;
-  const prevName = S.viewerKey.split(':')[0];
-  S.viewerKey = key;
+  const sc = S.status && S.status.scan;
+  const sv = S.scanView;
+  if (!sc || sc.id !== sv.id) {
+    if (sv.n || sv.id !== null) S.viewer.scanReset();
+    sv.id = sc ? sc.id : null; sv.n = 0; sv.rest = new Uint8Array(0);
+    $('viewInfo').textContent = '';
+  }
+  if (!sc || sv.busy || sv.n >= sc.points) return;
+  sv.busy = true;
   try {
-    const urls = p && p.stops > 0 ? await api.get('/api/projects/' + encodeURIComponent(p.name) + '/stops') : [];
-    const r = await S.viewer.setStops(urls, { resetCamera: !p || p.name !== prevName });
-    if (r === null) return;
-    $('viewInfo').textContent = r.size
-      ? 'Size ' + r.size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + urls.length + ' stops · ' + r.points.toLocaleString() + ' points'
-      : '';
+    const rec = sc.record_bytes, fx = (S.status.calib && S.status.calib.fx) || 0;
+    const res = await api.stream('/api/scan/stream?from=' + sv.n);
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const all = new Uint8Array(sv.rest.length + value.length);
+      all.set(sv.rest); all.set(value, sv.rest.length);
+      const whole = all.length - (all.length % rec);
+      sv.rest = all.slice(whole);
+      if (whole) {
+        sv.n = S.viewer.scanAppend(all.buffer.slice(all.byteOffset, all.byteOffset + whole), rec, fx);
+        const s = S.viewer.scanSize();
+        $('viewInfo').textContent = 'Size ' + s.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + sv.n.toLocaleString() + ' points';
+      }
+    }
+    if (jobOf().state !== 'running') S.viewer.fitScan(); // finished: aim at the whole cloud
   } catch (e) {
-    S.viewerKey = ''; // retry on the next poll
-    if (e.status !== 403) console.error(e);
+    if (e.status !== 403 && e.status !== 409) console.error(e); // 409: another stream is still closing; retry next poll
+  } finally {
+    sv.busy = false;
   }
 }
 
@@ -479,7 +491,8 @@ function renderPreviewStats(st) {
     $('pvCap' + i).textContent = '· sharpness ' + Math.round(c.sharpness) + ' (best ' + Math.round(PV.best[i]) + ') · mean ' +
       c.mean.toFixed(0) + ' · p99 ' + c.p99 + ' · full-scale px ' + c.clipped;
   });
-  $('pvInfo').textContent = st.fps.toFixed(1) + ' fps · exposure ' + Math.round(st.exp_us) + ' µs · gain ' + st.gain.toFixed(1) +
+  $('pvFps').textContent = 'capture ' + (st.capture_fps || 0).toFixed(0) + ' / ' + (st.capture_fps_cam1 || 0).toFixed(0) + ' fps · view ' + (st.view_fps || 0).toFixed(0) + ' fps';
+  $('pvInfo').textContent = 'trigger ' + st.fps.toFixed(0) + ' fps · exposure ' + Math.round(st.exp_us) + ' µs · gain ' + st.gain.toFixed(1) +
     '× · pair Δt ' + (st.dt_us == null ? '–' : st.dt_us.toFixed(1) + ' µs') + (st.save_pending ? ' · saving…' : '');
   const files = (st.saved && st.saved.files) || [];
   const key = files.join(',');

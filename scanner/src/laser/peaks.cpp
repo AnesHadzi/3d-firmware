@@ -143,9 +143,36 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   out.pos.resize(nlines); out.value.resize(nlines); out.width.resize(nlines); out.col.resize(nlines);
   out.fwhm.resize(nlines); out.reason.resize(nlines); out.clipped.resize(nlines);
 
+  // Pass 1, in memory order: brightest pixel of every line. A line whose peak does not exceed the threshold can
+  // never be Ok (reason NoLaser, no position), so the full analysis below runs only for the few lines with laser.
+  std::vector<float> best(nlines, -1.0f);
+  std::vector<int> best_k(nlines, 0);
+  auto proc = [&](size_t idx) {
+    const float r = float(on.data[idx]);
+    return off ? std::max(r - float(off->data[idx]), 0.0f) : r;
+  };
+  if (rows) {
+    for (int i = 0; i < nlines; ++i)
+      for (int k = 0; k < len; ++k) {
+        const float v = proc(size_t(i) * w + k);
+        if (v > best[i]) { best[i] = v; best_k[i] = k; }
+      }
+  } else {
+    for (int k = 0; k < len; ++k)
+      for (int i = 0; i < nlines; ++i) {
+        const float v = proc(size_t(k) * w + i);
+        if (v > best[i]) { best[i] = v; best_k[i] = k; }
+      }
+  }
+
   std::vector<float> im(len), raw(len), tmp;
   tmp.reserve(len);
   for (int i = 0; i < nlines; ++i) {
+    if (!(best[i] > p.threshold)) {   // same result as analyze_line gives for such a line
+      out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.col[i] = best_k[i];
+      out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0;
+      continue;
+    }
     for (int k = 0; k < len; ++k) {
       const size_t idx = rows ? size_t(i) * w + k : size_t(k) * w + i;
       raw[k] = float(on.data[idx]);

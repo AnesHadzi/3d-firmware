@@ -8,6 +8,7 @@
 #include "cli/cmd_fit_plane.cpp"
 #include "cli/cmd_off.cpp"
 #include "cli/cmd_profile.cpp"
+#include "cli/cmd_scan.cpp"
 #include "cli/cmd_serve.cpp"
 #include "cli/cmd_session.cpp"
 #include "cli/cmd_snapshot.cpp"
