@@ -72,6 +72,8 @@
     "plane_reject_sigma": 3.0,
     "plane_reject_mm": 0.5,
     "doubtful_weight": 0.25,
+    "swept_laser": false,
+    "max_gap_mm": 0.15,
     "ransac_inlier_mm": 0.1,
     "ransac_iters": 500
   },

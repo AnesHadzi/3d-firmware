@@ -61,3 +61,35 @@ TEST(LaserRoi, AVolumeKeepsItsPointsAndLeavesOutTheRest) {
     EXPECT_GT(outside_seen, 0) << "the ROI should leave out part of the plane";
   }
 }
+
+TEST(LaserRoi, VolumeRoiCoversTheWholeVolumeWithoutAPlane) {
+  const auto rig = make_rig();
+  // a ball of points 40 mm in radius around a point in front of the cameras, as a ring outline of its rim
+  const cv::Vec3d mid(0, 0, 250);
+  std::vector<cv::Vec3d> outline;
+  for (int k = 0; k < 72; ++k) {
+    const double a = 2 * M_PI * k / 72;
+    for (double z : {-40.0, 40.0}) outline.push_back(mid + cv::Vec3d(40 * std::cos(a), 40 * std::sin(a), z));
+  }
+  for (int cam = 0; cam < 2; ++cam) {
+    const LaserRoi roi = make_volume_roi(rig.model, cam, LineAxis::Rows, outline, 5);
+    ASSERT_EQ(roi.lo.size(), size_t(rig.model.cam0.size.height));
+    const double share = roi_area_share(roi, rig.model.cam0.size.width);
+    EXPECT_GT(share, 0.01);
+    EXPECT_LT(share, 0.6);
+    int checked = 0;
+    for (double fr : {0.0, 0.3, 0.7, 1.0}) {   // points inside the volume, on rays from the axis
+      for (int k = 0; k < 24; ++k) {
+        const double a = 2 * M_PI * k / 24;
+        const cv::Vec3d X = mid + cv::Vec3d(fr * 35 * std::cos(a), fr * 35 * std::sin(a), (k % 3 - 1) * 35.0);
+        const cv::Point2d p = cam == 0 ? project_cam0(rig.model, X) : project_cam1(rig.model, X);
+        const int row = int(std::lround(p.y));
+        if (row < 0 || row >= int(roi.lo.size())) continue;
+        EXPECT_LE(roi.lo[size_t(row)], p.x) << "cam " << cam << " row " << row;
+        EXPECT_GT(roi.hi[size_t(row)], p.x) << "cam " << cam << " row " << row;
+        ++checked;
+      }
+    }
+    EXPECT_GT(checked, 50);
+  }
+}

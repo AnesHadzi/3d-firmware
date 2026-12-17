@@ -325,9 +325,24 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     scan_peaks.keep_doubtful = cfg.profile.doubtful_weight > 0;
     Rigid kept_pose; bool have_kept = false; uint32_t still_frames = 0;   // the disc at the last frame that added points
     std::optional<LaserRoi> roi0, roi1;
-    if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
+    const std::optional<Plane> plane = cfg.profile.swept_laser ? std::nullopt : calib.laser_plane;   // a swept laser has no known plane
+    auto line_len = [&](const CameraModel& c) { return cfg.profile.line_axis == LineAxis::Rows ? c.size.width : c.size.height; };
+    if (cfg.profile.swept_laser && tt && cfg.peaks.roi_margin_px > 0) {   // the laser can be anywhere in the turntable volume
+      const TurntableConfig& tc = cfg.turntable;
+      const double e = std::max(tc.roi_extra_mm, 0.0), r = tc.crop_radius_mm + e, z0 = tc.crop_z_min_mm - e, z1 = tc.crop_z_max_mm + e;
+      std::vector<cv::Vec3d> outline;
+      for (int k = 0; k < 72; ++k) {
+        const double a = 2 * CV_PI * k / 72;
+        for (double z : {z0, z1}) outline.push_back(calib.turntable->rig_from_axis * cv::Vec3d(r * std::cos(a), r * std::sin(a), z));
+      }
+      roi0 = make_volume_roi(calib.model, 0, cfg.profile.line_axis, outline, cfg.peaks.roi_margin_px);
+      roi1 = make_volume_roi(calib.model, 1, cfg.profile.line_axis, outline, cfg.peaks.roi_margin_px);
+      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; laser search in the whole turntable volume (r %.0f mm, z %.0f..%.0f mm) + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
+                  r, z0, z1, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
+    } else if (cfg.profile.swept_laser) {
+      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; the whole image is searched (no turntable calibration)\n");
+    } else if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
       const PeakParams& pp = cfg.peaks;
-      auto line_len = [&](const CameraModel& c) { return cfg.profile.line_axis == LineAxis::Rows ? c.size.width : c.size.height; };
       if (tt && cfg.turntable.roi_extra_mm >= 0) {   // the volume over the disc (calibrated axis frame), a little larger than the crop
         const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
         const TurntableConfig& tc = cfg.turntable;
@@ -386,7 +401,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
         obs0_ms += std::chrono::duration<double, std::milli>(c0 - b0).count();
       }
       const auto t_b = clock::now();
-      ProfileResult r = build_profile(calib.model, calib.laser_plane, pk0, pk1, cfg.profile);
+      ProfileResult r = build_profile(calib.model, plane, pk0, pk1, cfg.profile);
       for (ProfilePoint& pt : r.points) pt.frame = frame;
       colors.apply(r.points);
       if (tt) {   // into the turntable's frame; a frame without a pose has no place in the cloud
@@ -394,7 +409,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
         const TurntableConfig& tc = cfg.turntable;
         // A disc that has not moved since the last frame with points would only repeat them.
         bool still = false;
-        if (pose.valid && tc.min_step_deg > 0) {
+        if (pose.valid && tc.min_step_deg > 0 && !cfg.profile.swept_laser) {   // a swept laser is moved over a disc that stands still: every frame counts
           if (have_kept) {
             const Rigid d = kept_pose.inverse() * pose.pose;
             const cv::Vec3d w = rot_log(d.R);

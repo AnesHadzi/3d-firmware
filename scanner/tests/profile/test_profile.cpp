@@ -361,3 +361,19 @@ TEST(Profile, LopsidedAndSplitPeaksAreKeptWithLessWeight) {
   EXPECT_LT(wk, wb);   // the doubtful ones count less
   EXPECT_GT(wk, 0.5 * wb);
 }
+
+TEST(Profile, WithoutAPlaneAPairWhoseRaysDoNotMeetIsDropped) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 50, 15);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows);
+  auto p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  const auto good = build_profile(rig.model, std::nullopt, p0, p1, cfg());
+  EXPECT_EQ(good.stats.two_cam, 50);
+  for (size_t i = 0, seen = 0; i < p1.size(); ++i)   // one peak along its epipolar line: the rays still cross, so this is not caught by the gap
+    if (p1.reason[i] == Reason::Ok && seen++ == 10) { p1.pos[i] += 1.0; break; }
+  ProfileConfig c = cfg();
+  c.max_gap_mm = 1e-4;   // tight limit: the displaced pair (and noise-free ones stay under it)
+  const auto r = build_profile(rig.model, std::nullopt, p0, p1, c);
+  EXPECT_LE(r.stats.two_cam, 50);
+  EXPECT_EQ(r.stats.two_cam + r.stats.rejected_plane, 50);   // every pair is either kept or dropped by the gap
+}

@@ -135,6 +135,7 @@ void match_epipolar(Acc& a, const StereoModel& m, const std::optional<Plane>& pl
       a.gap_sum += tr->gap_mm;
       continue;
     }
+    if (tr->gap_mm > cfg.max_gap_mm) { ++a.r.stats.rejected_plane; continue; }   // no plane to check against: the rays of a wrong pair do not meet
     add_two_cam(a, *tr, ob, o1[cand[near].first].fwhm, std::nullopt);
   }
   if (!plane) return;

@@ -34,7 +34,7 @@ nlohmann::json config_to_json(const Config& c) {
                 {"reject_saturated", p.reject_saturated}, {"roi_margin_px", p.roi_margin_px}, {"roi_z_min_mm", p.roi_z_min_mm}, {"roi_z_max_mm", p.roi_z_max_mm}};
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
-                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight},
+                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight}, {"swept_laser", pr.swept_laser}, {"max_gap_mm", pr.max_gap_mm},
                   {"ransac_inlier_mm", pr.ransac_inlier_mm}, {"ransac_iters", pr.ransac_iters}};
   const TurntableConfig& t = c.turntable;
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
