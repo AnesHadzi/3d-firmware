@@ -95,7 +95,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("merge_radius_mm", x.merge_radius_mm); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
     r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds);
     r.finish();
     if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
@@ -140,7 +140,7 @@ Config load_config(const std::filesystem::path& file) {
   {
     auto r = top.section("profile"); auto& x = c.profile;
     r.get_enum("line_axis", x.line_axis, {{"rows", LineAxis::Rows}, {"cols", LineAxis::Cols}});
-    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma);
+    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma); r.get("plane_reject_mm", x.plane_reject_mm); r.get("doubtful_weight", x.doubtful_weight);
     r.get("ransac_inlier_mm", x.ransac_inlier_mm); r.get("ransac_iters", x.ransac_iters);
     r.finish();
   }

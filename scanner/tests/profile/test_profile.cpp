@@ -172,43 +172,38 @@ TEST(Profile, DisplacedCam1PeakIsUnmatchedNotWrong) {
   auto p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
   size_t moved = 0;
   for (size_t i = 0, seen = 0; i < p1.size(); ++i)
-    if (p1.reason[i] == Reason::Ok && seen++ == 100) { p1.pos[i] += 5.0; moved = i; break; }
+    if (p1.reason[i] == Reason::Ok && seen++ == 100) { p1.pos[i] += 15.0; moved = i; break; }
   ASSERT_GT(moved, 0u);
   const auto r = build_profile(rig.model, rig.plane, p0, p1, cfg());
-  EXPECT_EQ(r.stats.unmatched, 1);
+  // The displaced peak still lies on its epipolar line (the rows are the same in both cameras), so it is paired,
+  // but the pair is far from the laser plane: it is dropped, and the peaks that made it are not reused.
+  EXPECT_EQ(r.stats.rejected_plane, 1);
   EXPECT_EQ(r.stats.two_cam, 199);
-  EXPECT_EQ(r.stats.one_cam0, 1);   // the cam0 peak falls back to its ray ∩ plane (exact)
-  EXPECT_EQ(r.stats.one_cam1, 1);   // the displaced cam1 peak, by itself, is a one-camera point
-  for (const auto& p : r.points) {
-    if (p.source == 2) { EXPECT_LT(nearest(X, v3(p)), kFloatTol); }   // no wrong two-camera point
-  }
-  int wrong = 0;
-  for (const auto& p : r.points) wrong += nearest(X, v3(p)) > kFloatTol ? 1 : 0;
-  EXPECT_EQ(wrong, 1);   // only the cam1-only point built from the displaced peak itself
+  EXPECT_EQ(r.stats.one_cam0, 0);
+  EXPECT_EQ(r.stats.one_cam1, 0);
+  for (const auto& p : r.points) EXPECT_LT(nearest(X, v3(p)), kFloatTol);   // nothing wrong is kept
+  EXPECT_EQ(r.points.size(), 199u);
 }
 
 TEST(Profile, PointOffPlaneIsRejected) {
   const auto rig = make_rig();
-  // Near the image center: a 1 mm plane error shifts the predicted cam1 row by < 1 line there
-  // (the search window is the predicted line +- 1).
   const auto X = plane_points(rig, 50, 15);
   ASSERT_EQ(X.size(), 50u);
   const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows), p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
-  Plane shifted = rig.plane;   // the true points are 1 mm off this plane
-  shifted.d += 1.0;
+  Plane shifted = rig.plane;   // the true points are 2 mm off this plane
+  shifted.d += 2.0;    // beyond 3 x the tolerance: a reflection, not a pair that is a bit off
   shifted.rms_mm = 0.02;
-  ProfileConfig c = cfg();
-  c.match_radius_px = 20;      // the plane prediction is ~8 px off for a 1 mm plane error
+  const ProfileConfig c = cfg();   // pairs come from the epipolar geometry: the shifted plane does not move them
   const auto r = build_profile(rig.model, shifted, p0, p1, c);
   EXPECT_EQ(r.stats.rejected_plane, 50);
   EXPECT_EQ(r.stats.two_cam, 0);
   EXPECT_EQ(r.stats.one_cam1, 0);   // the matched cam1 peaks are consumed, not reused as one-camera points
   EXPECT_TRUE(r.points.empty());
-  // With a looser plane RMS they are accepted and show the drift.
+  // With a looser plane RMS they are accepted and show the drift (and are moved onto the plane).
   shifted.rms_mm = 0.5;
   const auto r2 = build_profile(rig.model, shifted, p0, p1, c);
   EXPECT_EQ(r2.stats.two_cam, 50);
-  EXPECT_NEAR(r2.stats.plane_drift_mm, -1.0, 1e-6);
+  EXPECT_NEAR(r2.stats.plane_drift_mm, -2.0, 1e-6);
 }
 
 TEST(Profile, AllNoLaserGivesEmptyResultAndValidFiles) {
@@ -260,7 +255,8 @@ TEST(Profile, NoiseMatchesExpectation) {
   pl.rms_mm = 0.05;
   const auto r = build_profile(rig.model, pl, p0, p1, cfg());
   ASSERT_EQ(r.stats.two_cam, 200);
-  // Truth of point i: same cam0 row; compare along the plane normal against the nearest truth point.
+  // Points are moved onto the plane (the noise left along the normal is removed); what is left is the error along the
+  // laser line, compared against the nearest truth point.
   double ss = 0;
   int n = 0;
   for (const auto& p : r.points) {
@@ -268,13 +264,100 @@ TEST(Profile, NoiseMatchesExpectation) {
     double best = 1e30;
     cv::Vec3d bt;
     for (const auto& t : X) if (cv::norm(t - v3(p)) < best) { best = cv::norm(t - v3(p)); bt = t; }
-    const double e = rig.plane.n.dot(v3(p) - bt);
+    const double e = cv::norm(v3(p) - bt);
     ss += e * e;
     ++n;
   }
   const double rms = std::sqrt(ss / n);
-  std::printf("[Profile.NoiseMatchesExpectation] 0.1 px noise: depth error RMS along plane normal = %.5f mm (%d pts)\n",
+  std::printf("[Profile.NoiseMatchesExpectation] 0.1 px noise: position error RMS in the plane = %.5f mm (%d pts)\n",
               rms, n);
-  EXPECT_GT(rms, 0.005);
+  EXPECT_GT(rms, 0.002);
   EXPECT_LT(rms, 0.1);
+}
+
+TEST(Profile, PlaneDistanceHistogramCountsEveryPairAndIsCenteredWhenExact) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 200);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows);
+  auto p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  for (size_t i = 0; i < p1.size(); ++i)   // 20 rows of cam 1 peak 0.4 px off: those pairs come out off the plane
+    if (p1.reason[i] == Reason::Ok && i % 10 == 0) p1.pos[i] += 0.4;
+  const auto r = build_profile(rig.model, rig.plane, p0, p1, cfg());
+  int total0 = 0, total1 = 0, centre = 0;
+  for (int g = 0; g < ProfileStats::kAngleBins; ++g)
+    for (int k = 0; k < ProfileStats::kDistBins; ++k) {
+      total0 += r.stats.dist_cam0[size_t(g)][size_t(k)];
+      total1 += r.stats.dist_cam1[size_t(g)][size_t(k)];
+      if (k == 20) centre += r.stats.dist_cam0[size_t(g)][size_t(k)];
+    }
+  EXPECT_EQ(total0, r.stats.two_cam + r.stats.rejected_plane);
+  EXPECT_EQ(total1, total0);
+  EXPECT_GE(centre, 150);   // the untouched rows are at 0 +- 0.0125 mm
+  EXPECT_LT(centre, total0);   // the disturbed ones are not
+}
+
+TEST(Profile, APlaneAFewTenthsOffDoesNotLoseThePairs) {
+  // Seen on a real flat target: a plane 0.6 mm off moved the predicted partner 6 px, and 94% of the rows had none.
+  // Pairs come from the epipolar geometry now, so a plane 0.3 mm off loses nothing (it moves the points by 0.3 mm).
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 200);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows), p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  Plane off = rig.plane;
+  off.d += 0.3;
+  const auto r = build_profile(rig.model, off, p0, p1, cfg());
+  EXPECT_EQ(r.stats.two_cam, 200);
+  EXPECT_EQ(r.stats.rejected_plane, 0);
+  EXPECT_EQ(r.stats.one_cam0 + r.stats.one_cam1, 0);
+  for (const auto& p : r.points) EXPECT_LT(nearest(X, v3(p)), 0.31);
+}
+
+TEST(Profile, MissingRowsInsideTheStripeDoNotMakeItAmbiguous) {
+  // On real frames 5 to 20% of the rows of a stripe are dropped (lopsided): that left gaps in the cam1 candidates
+  // around an epipolar line, which counted as several segments and unpaired 36% of the rows.
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 2000, 20);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows);
+  auto p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  int dropped = 0;
+  for (size_t i = 0; i < p1.size(); ++i)
+    if (p1.reason[i] == Reason::Ok && i % 3 == 0) { p1.reason[i] = Reason::Lopsided; p1.pos[i] = NAN; ++dropped; }
+  ASSERT_GT(dropped, 50);
+  const auto r = build_profile(rig.model, std::nullopt, p0, p1, cfg());
+  EXPECT_EQ(r.stats.unmatched_multi, 0);
+  EXPECT_GE(r.stats.two_cam, int(X.size()) * 9 / 10);
+}
+
+TEST(Profile, PairABitOffThePlaneIsKeptWithLessWeight) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 50, 15);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows), p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  const auto base = build_profile(rig.model, rig.plane, p0, p1, cfg());
+  Plane shifted = rig.plane;   // 1 mm off: past the tolerance (0.5 mm), within 3 x it
+  shifted.d += 1.0;
+  shifted.rms_mm = 0.02;
+  const auto r = build_profile(rig.model, shifted, p0, p1, cfg());
+  ASSERT_EQ(r.points.size(), base.points.size());
+  EXPECT_EQ(r.stats.rejected_plane, 0);
+  for (size_t i = 0; i < r.points.size(); ++i) EXPECT_NEAR(r.points[i].weight, 0.25 * base.points[i].weight, 1e-6 * base.points[i].weight);
+}
+
+TEST(Profile, LopsidedAndSplitPeaksAreKeptWithLessWeight) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 2000, 20);
+  const auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows);
+  const auto good = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  auto p1 = good;
+  int marked = 0;
+  for (size_t i = 0; i < p1.size(); ++i)   // a doubtful line keeps its position (PeakParams::keep_doubtful)
+    if (p1.reason[i] == Reason::Ok && i % 3 == 0) { p1.reason[i] = (marked % 2) ? Reason::Split : Reason::Lopsided; ++marked; }
+  ASSERT_GT(marked, 50);
+  ProfileConfig c = cfg();
+  const auto base = build_profile(rig.model, rig.plane, p0, good, c);
+  const auto kept = build_profile(rig.model, rig.plane, p0, p1, c);
+  EXPECT_EQ(kept.points.size(), base.points.size());   // nothing lost
+  double wb = 0, wk = 0;
+  for (const auto& p : base.points) wb += p.weight;
+  for (const auto& p : kept.points) wk += p.weight;
+  EXPECT_LT(wk, wb);   // the doubtful ones count less
+  EXPECT_GT(wk, 0.5 * wb);
 }

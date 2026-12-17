@@ -34,13 +34,13 @@ nlohmann::json config_to_json(const Config& c) {
                 {"reject_saturated", p.reject_saturated}, {"roi_margin_px", p.roi_margin_px}, {"roi_z_min_mm", p.roi_z_min_mm}, {"roi_z_max_mm", p.roi_z_max_mm}};
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
-                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma},
+                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight},
                   {"ransac_inlier_mm", pr.ransac_inlier_mm}, {"ransac_iters", pr.ransac_iters}};
   const TurntableConfig& t = c.turntable;
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
-                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"merge_radius_mm", t.merge_radius_mm}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
                     {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds}};
   return j;
 }

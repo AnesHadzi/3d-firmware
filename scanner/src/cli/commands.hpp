@@ -19,7 +19,7 @@ struct SnapshotOptions {
 };
 struct PreviewCmdOptions {
   std::optional<double> exp_us, gain;
-  std::filesystem::path dir = "/dev/shm/scanner-preview";
+  std::filesystem::path dir = "/run/scanner/preview";
   std::filesystem::path save_dir;   // empty: <sessions_dir>/../frames
 };
 struct ServeOptions {
@@ -39,10 +39,10 @@ int run_preview_cmd(const Config& cfg, const PreviewCmdOptions& o);
 int run_calib_pair(const Config& cfg, const std::optional<std::filesystem::path>& session = std::nullopt);
 int run_stop_set(const Config& cfg, int step, int n, const std::optional<std::filesystem::path>& session = std::nullopt);
 // Continuous scan: streams stereo pairs, triangulates each (rig frame, no filtering) and appends the points to
-// <out_dir>/scan.ply (+ scan.json stats) until SIGTERM/SIGINT (Stop). out_dir is RAM (/dev/shm), never the SD card.
+// <out_dir>/scan.ply (+ scan.json stats) until SIGTERM/SIGINT (Stop). out_dir is RAM (/run/scanner), never the SD card.
 // Laser/LED are not controlled.
 inline constexpr size_t kDefaultMaxScanPoints = 4'000'000;   // 128 MB of RAM in scan.ply; the scan then ends by itself
-int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints);   // bench: grab and pair only, print fps
+int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints, double line_test_s = 0);   // line_test_s > 0: line test of that many seconds (no turntable, laser peak noise written to line_test.json)   // bench: grab and pair only, print fps
 // One hand-turned revolution of the empty turntable -> dot table and axis in calib.json (laser off, calib exposure).
 int run_turntable_calib(const Config& cfg);
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.

@@ -198,3 +198,21 @@ TEST(Peaks, ClippedLineIsKeptAndCenteredByItsEdges) {
     EXPECT_NEAR(pk.pos[i], 101.0, 0.3);
   }
 }
+
+TEST(Peaks, DoubtfulLineKeepsItsPositionOnlyWhenAsked) {
+  // A laser line at x = 100 and a second, as bright spot 20 px away (a reflection): the line is Split.
+  Image16 im(300, 20, 40);
+  for (int y = 0; y < 20; ++y) {
+    for (int dx = -1; dx <= 1; ++dx) { im.at(100 + dx, y) = dx == 0 ? 800 : 500; im.at(120 + dx, y) = dx == 0 ? 800 : 500; }
+  }
+  PeakParams p;
+  Peaks strict = find_peaks(im, nullptr, p, LineAxis::Rows);
+  p.keep_doubtful = true;
+  Peaks kept = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (size_t i = 0; i < kept.size(); ++i) {
+    EXPECT_EQ(strict.reason[i], Reason::Split);
+    EXPECT_TRUE(std::isnan(strict.pos[i]));
+    EXPECT_EQ(kept.reason[i], Reason::Split);   // still counted as split
+    EXPECT_NEAR(kept.pos[i], 100.0, 0.5);       // but it has a position
+  }
+}

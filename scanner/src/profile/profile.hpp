@@ -14,6 +14,11 @@ struct ProfileStats {
   int unmatched_none = 0, unmatched_multi = 0;   // epipolar: no cam1 peak near the line / several segments
   double plane_drift_mm = 0;   // mean signed distance of two-camera points to the plane; 0 if none or no plane
   double gap_mean_mm = 0;      // mean midpoint gap of two-camera points; 0 if none
+  // Distance of every triangulated pair (accepted or not) from the laser plane, per camera, split by how steeply that
+  // camera's ray meets the plane (sin of the angle: below 0.15, 0.15-0.25, 0.25-0.35, above). Bins of 0.025 mm, bin 20 is
+  // 0 +- 0.0125 mm, the first and last bins also hold everything beyond. Tells noise (a narrow hill) from wrong pairs (a flat tail).
+  static constexpr int kDistBins = 41, kAngleBins = 4;
+  std::array<std::array<int, kDistBins>, kAngleBins> dist_cam0{}, dist_cam1{};
 };
 struct ProfileResult { std::vector<ProfilePoint> points; ProfileStats stats; };
 // Spec 5.8. With a plane: partner search by plane prediction, one-camera points via ray∩plane (weight /1.96).

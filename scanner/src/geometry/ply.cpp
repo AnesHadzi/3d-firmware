@@ -113,7 +113,6 @@ PlyAppender::PlyAppender(const std::filesystem::path& file) : file_(file) {
     const std::string h = header_for(zeros);
     o.write(h.data(), std::streamsize(h.size()));
     count_pos_ = std::streamoff(h.find("element vertex ") + 15);
-    body_pos_ = std::streamoff(h.size());
     if (!o) throw std::runtime_error("write failed: " + file.string());
   }
   f_.open(file, std::ios::binary | std::ios::in | std::ios::out);
@@ -131,18 +130,6 @@ void PlyAppender::append(const std::vector<ProfilePoint>& pts) {
   std::snprintf(num, sizeof num, "%0*zu", kCountDigits, n_);
   f_.seekp(count_pos_);
   f_.write(num, kCountDigits);
-  f_.flush();
-  if (!f_) throw std::runtime_error("write failed: " + file_.string());
-}
-
-void PlyAppender::update(const std::vector<std::pair<size_t, ProfilePoint>>& pts) {
-  if (pts.empty()) return;
-  for (const auto& [i, p] : pts) {
-    if (i >= n_) throw std::out_of_range("PlyAppender::update: no such vertex");
-    const std::string rec = body_of({p});
-    f_.seekp(body_pos_ + std::streamoff(i * kPlyVertexBytes));
-    f_.write(rec.data(), std::streamsize(rec.size()));
-  }
   f_.flush();
   if (!f_) throw std::runtime_error("write failed: " + file_.string());
 }

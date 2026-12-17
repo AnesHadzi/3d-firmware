@@ -1,0 +1,61 @@
+// Run: node tests/web/mesh_check.mjs
+import assert from 'node:assert/strict';
+import { axisCameras, frameCameras, buildMesh } from '../../web/mesh.js';
+
+// cameras in the disc's frame
+const rig = { stereo: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [-190, 0, 0] }, axis: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } };
+const ax = axisCameras(rig);
+assert.deepEqual(ax[0].map(Math.abs), [0, 0, 0]);
+assert.ok(Math.abs(ax[1][0] - 190) < 1e-9);
+const csv = 'frame,t_ms,valid,acquired,turn_deg,theta_deg,tilt_deg,tilt_x_deg,tilt_y_deg,shift_x_mm,shift_y_mm,shift_z_mm\n' +
+  '0,0,1,1,0,0,0,0,0,0,0,0\n1,16,1,0,90,90,0,0,0,0,0,0\n2,33,0,0,0,0,0,0,0,0,0,0\n3,50,1,0,0,0,0,0,0,0,0,5\n4,66,1,0,0,0';   // the last line is cut off
+const cams = frameCameras(csv, rig);
+assert.equal(cams.length, 4 * 6, 'the cut-off line makes no frame');
+assert.ok(Math.abs(cams[3] - 190) < 1e-4 && Math.abs(cams[4]) < 1e-4);                       // frame 0: cam1 at (190, 0, 0)
+assert.ok(Math.abs(cams[6 + 3]) < 1e-4 && Math.abs(cams[6 + 4] + 190) < 1e-4);              // frame 1 turned 90 deg: the camera is at (0, -190, 0) in the disc's frame
+assert.ok(Number.isNaN(cams[12]), 'a frame without a pose has no cameras');
+assert.ok(Math.abs(cams[18 + 5] + 5) < 1e-4, 'a shift of the disc moves the camera the other way');
+
+// a sphere of radius 20 at (0, 0, 30) scanned by cameras that circle it at 300 mm
+let seed = 7; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+const N = 60000, frames = 72, camsS = new Float32Array(frames * 6);
+for (let f = 0; f < frames; f++) {
+  const a = (f / frames) * 2 * Math.PI;
+  camsS.set([300 * Math.cos(a), 300 * Math.sin(a), 60, 300 * Math.cos(a + 0.4), 300 * Math.sin(a + 0.4), 60], f * 6);
+}
+const pos = new Float32Array(N * 3), w = new Float32Array(N), src = new Uint8Array(N), frame = new Uint32Array(N);
+let n = 0;
+while (n < N) {
+  const f = Math.floor(rnd() * frames);
+  const z = rnd() * 2 - 1, t = rnd() * 2 * Math.PI, r = Math.sqrt(1 - z * z);
+  const nx = r * Math.cos(t), ny = r * Math.sin(t), nz = z;
+  const c = [camsS[f * 6], camsS[f * 6 + 1], camsS[f * 6 + 2]];
+  const p = [20 * nx, 20 * ny, 30 + 20 * nz];
+  const toCam = [c[0] - p[0], c[1] - p[1], c[2] - p[2]], len = Math.hypot(...toCam);
+  if ((nx * toCam[0] + ny * toCam[1] + nz * toCam[2]) / len < 0.3) continue;   // facing away from the camera: not seen
+  const noise = (rnd() - 0.5) * 0.1;                                              // 0.03 mm sd along the ray
+  for (let k = 0; k < 3; k++) pos[n * 3 + k] = p[k] + toCam[k] / len * noise;
+  w[n] = 1; src[n] = n % 10 === 0 ? 0 : 2; frame[n] = f; n++;
+}
+const m = buildMesh({ pos, w, src, frame, n: N }, camsS, { voxel: 0.5 });
+assert.ok(m.tris.length > 3000, 'a mesh was made');
+assert.equal(m.points, N - Math.ceil(N / 10), 'points seen by one camera are left out');
+const err = [], out = [];
+for (let i = 0; i < m.verts.length; i += 3) {
+  const x = m.verts[i], y = m.verts[i + 1], z = m.verts[i + 2] - 30;
+  err.push(Math.abs(Math.hypot(x, y, z) - 20));
+}
+err.sort((a, b) => a - b);
+assert.ok(err[err.length >> 1] < 0.1, 'median radius error ' + err[err.length >> 1]);
+assert.ok(err[Math.floor(err.length * 0.99)] < 0.5, 'p99 radius error ' + err[Math.floor(err.length * 0.99)]);
+// triangles face outward (toward the cameras)
+let outward = 0, total = 0;
+for (let i = 0; i < m.tris.length; i += 3) {
+  const [a, b, c] = [0, 1, 2].map((k) => m.tris[i + k] * 3);
+  const e1 = [0, 1, 2].map((k) => m.verts[b + k] - m.verts[a + k]), e2 = [0, 1, 2].map((k) => m.verts[c + k] - m.verts[a + k]);
+  const nrm = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+  const mid = [0, 1, 2].map((k) => (m.verts[a + k] + m.verts[b + k] + m.verts[c + k]) / 3 - (k === 2 ? 30 : 0));
+  total++; if (nrm[0] * mid[0] + nrm[1] * mid[1] + nrm[2] * mid[2] > 0) outward++;
+}
+assert.ok(outward / total > 0.99, 'outward share ' + outward / total);
+console.log('mesh ok:', m.tris.length / 3, 'triangles, median radius error', err[err.length >> 1].toFixed(3), 'mm');

@@ -28,10 +28,8 @@ class PlyAppender {
 public:
   explicit PlyAppender(const std::filesystem::path& file);   // creates the file with 0 points
   void append(const std::vector<ProfilePoint>& pts);          // body first, then the count; flushed
-  // Rewrites vertices already in the file (index < count()), flushed once.
-  void update(const std::vector<std::pair<size_t, ProfilePoint>>& pts);
   size_t count() const { return n_; }
 private:
-  std::fstream f_; std::filesystem::path file_; std::streamoff count_pos_ = 0, body_pos_ = 0; size_t n_ = 0;
+  std::fstream f_; std::filesystem::path file_; std::streamoff count_pos_ = 0; size_t n_ = 0;
 };
 }

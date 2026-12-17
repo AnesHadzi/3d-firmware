@@ -11,8 +11,8 @@ const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="
 
 const S = {
   view: 'scan', calMode: 'manual', mode: 'auto',
-  status: null, calib: null, viewer: null, poller: null,
-  scanView: { id: null, n: 0, rest: new Uint8Array(0), busy: false },
+  status: null, calib: null, viewer: null, meshViewer: null, poller: null,
+  scanView: { id: null, n: 0, rest: new Uint8Array(0), busy: false, meshed: null },
   savedStops: {}, lastJobState: '', net: null, updating: false,
 };
 if (!MODES[S.mode]) S.mode = 'auto';
@@ -250,17 +250,48 @@ $('scanBtn').addEventListener('click', async () => {
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
 $('rotReset').addEventListener('click', () => S.viewer && S.viewer.resetView());
+$('meshReset').addEventListener('click', () => S.meshViewer && S.meshViewer.resetView());
 
 async function initViewer() {
   try {
     const { createViewer } = await import('./viewer.js');
     S.viewer = createViewer($('viewer'));
+    S.meshViewer = createViewer($('meshViewer'));
     syncViewer();
   } catch (e) {
     console.error(e);
     $('viewerErrorText').textContent = 'The 3D library could not be loaded (' + e.message + '). Scanning still works.';
     $('viewerError').hidden = false;
     $('viewerEmpty').hidden = true;
+  }
+}
+
+// When a scan has ended: the mesh is built in a worker from the cloud (two-camera points) and the poses of its frames.
+async function buildMeshView(id) {
+  const sv = S.scanView;
+  if (sv.meshed === id) return;
+  const cloud = S.viewer.scanCloud();
+  if (!cloud) return;
+  sv.meshed = id;
+  const info = $('meshInfo');
+  info.textContent = 'Building the mesh…';
+  try {
+    const [poses, rig] = await Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
+    const worker = new Worker('./mesh_worker.js', { type: 'module' });
+    const m = await new Promise((resolve, reject) => {
+      worker.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data));
+      worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
+      worker.postMessage({ cloud, poses, rig, opts: {} }, [cloud.pos.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+    });
+    worker.terminate();
+    if (sv.meshed !== id) return; // a new scan has started meanwhile
+    if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; return; }
+    const size = S.meshViewer.meshSet(m.verts, m.tris);
+    $('meshEmpty').hidden = true;
+    info.textContent = 'Size ' + size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + (m.tris.length / 3).toLocaleString() + ' triangles · ' + (m.ms / 1000).toFixed(1) + ' s';
+  } catch (e) {
+    console.error(e);
+    info.textContent = 'Mesh failed: ' + e.message;
   }
 }
 
@@ -272,10 +303,15 @@ async function syncViewer() {
   const sv = S.scanView;
   if (!sc || sc.id !== sv.id) {
     if (sv.n || sv.id !== null) S.viewer.scanReset();
+    S.meshViewer.meshClear(); sv.meshed = null; $('meshEmpty').hidden = false; $('meshInfo').textContent = '';
     sv.id = sc ? sc.id : null; sv.n = 0; sv.rest = new Uint8Array(0);
     $('viewInfo').textContent = '';
   }
-  if (!sc || sv.busy || sv.n >= sc.points) return;
+  if (!sc || sv.busy) return;
+  if (sv.n >= sc.points) {   // everything is here: once the job is over, make the mesh (the stream may end a poll before the job state does)
+    if (sv.n && jobOf().state !== 'running' && sv.meshed !== sc.id) { S.viewer.fitScan(); buildMeshView(sc.id); }
+    return;
+  }
   sv.busy = true;
   try {
     const rec = sc.record_bytes, fx = (S.status.calib && S.status.calib.fx) || 0;
@@ -291,10 +327,10 @@ async function syncViewer() {
       if (whole) {
         sv.n = S.viewer.scanAppend(all.buffer.slice(all.byteOffset, all.byteOffset + whole), rec, fx);
         const s = S.viewer.scanSize();
-        $('viewInfo').textContent = 'Size ' + s.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + sv.n.toLocaleString() + ' points';
+        $('viewInfo').textContent = 'Size ' + s.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + S.viewer.scanPoints().toLocaleString() + ' points';
       }
     }
-    if (jobOf().state !== 'running') S.viewer.fitScan(); // finished: aim at the whole cloud
+    if (jobOf().state !== 'running') { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
   } catch (e) {
     if (e.status !== 403 && e.status !== 409) console.error(e); // 409: another stream is still closing; retry next poll
   } finally {

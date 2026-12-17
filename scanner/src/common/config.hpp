@@ -28,6 +28,8 @@ struct CalibLimits {
 };
 struct ProfileConfig {
   LineAxis line_axis = LineAxis::Rows; double match_radius_px = 3.0; double plane_reject_sigma = 3.0;
+  double plane_reject_mm = 0.5;   // a pair further than max(sigma * plane rms, this) from the laser plane is dropped (reflections, second bounce in holes); the rest is moved onto the plane
+  double doubtful_weight = 0.25;  // scan: a Split or Lopsided peak is kept at this share of its weight instead of being dropped (0 = drop)
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
 // Web UI. bench: the Preview page (live views, focusing) and its API; on for prototypes, off in shipped scanners.
@@ -40,9 +42,10 @@ struct TurntableConfig {
   double ring_radius_mm = 87.5, ring_z_mm = -2.5, dot_radius_mm = 2.0, index_radius_mm = 2.75, bevel_deg = 45;
   double min_contrast = 4;            // counts a dot must rise above its surroundings (measured: about 5 at 2 ms, 30 at 10 ms, no lamp)
   double exposure_us = 10000, gain = 6.0;   // turntable-calib: the dots need light, the camera board does not (own settings)
+  double min_step_deg = 0.08;     // scan: a frame adds points only when the disc has turned this much (or moved 0.1 mm) since the last frame that did: a disc held still adds nothing (0 = every frame)
   double wobble_smooth_s = 0.4;   // scan: tilt and shift of the disc are smoothed over about this many seconds (in the disc's frame), only the turn is fitted each frame (0 = off)
-  double merge_radius_mm = 0.4;   // while a scan runs, a point within this distance (mm, turntable frame) of an earlier one is merged into it: their weighted mean (0 = off)
   double crop_radius_mm = 100, crop_z_min_mm = -1, crop_z_max_mm = 250;   // points outside this cylinder over the disc are dropped (desk, stand, far single-camera outliers)
+  double roi_extra_mm = 20;   // the laser search (image ROI) covers the crop cylinder plus this much all round, so the ROI stays a little bigger than the volume kept; widen the crop when the disc tilts. < 0: ROI from the depth range instead (peaks.roi_z_*)
   int min_dots = 8;                   // dots over both cameras for a pose
   double motion_margin_px = 16;       // search window beyond the dot's size: what the pose prediction may be off
   double sigma_px = 0.15;             // assumed noise of a dot center (weights, reported uncertainty)

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "geometry/camera_model.hpp"
 #include "geometry/plane.hpp"
 #include "laser/peaks.hpp"
@@ -8,4 +9,10 @@ namespace scanner {
 // range. Only for a fixed laser plane (a moving laser would need the range to follow it).
 LaserRoi make_laser_roi(const StereoModel& m, const Plane& plane, int cam, LineAxis axis, double z_min_mm, double z_max_mm,
                         double margin_px);
+// The same for any working volume: `inside` says whether a point of the rig frame (where the plane meets a pixel's ray)
+// is in it, e.g. the cylinder over the turntable.
+LaserRoi make_laser_roi(const StereoModel& m, const Plane& plane, int cam, LineAxis axis,
+                        const std::function<bool(const cv::Vec3d&)>& inside, double margin_px);
+// Share of the image (0..1) that the ROI leaves in: for the log.
+double roi_area_share(const LaserRoi& roi, int line_length);
 }  // namespace scanner

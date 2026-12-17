@@ -383,6 +383,27 @@ void Server::routes() {
     res.set_header("Cache-Control", "no-store");
     res.set_content(read_file(f), "application/octet-stream");
   });
+  // The turntable pose of every frame (one CSV line each, frame = the number in the cloud's records): the PC needs it
+  // to know where the cameras were for each point.
+  s.Get("/files/poses.csv", [this](const Request&, Response& res) {
+    const fs::path f = o_.scan_dir / "poses.csv";
+    if (!fs::is_regular_file(f)) return send_error(res, 404, "no scan");
+    res.set_header("Cache-Control", "no-store");
+    res.set_content(read_file(f), "text/csv");
+  });
+  // The cameras' place in the rig and the turntable axis in the rig (calib.json): with the poses, the PC gets each
+  // camera's position in the turntable's frame.
+  s.Get("/api/scan/rig", [this](const Request&, Response& res) {
+    const fs::path f = fs::path(o_.cfg.capture.calib_dir) / "calib.json";
+    if (!fs::is_regular_file(f)) return send_error(res, 404, "no calibration");
+    try {
+      const json c = json::parse(read_file(f));
+      send_json(res, {{"stereo", {{"R", c.at("stereo").at("R")}, {"T", c.at("stereo").at("T")}}},
+                      {"axis", {{"R", c.at("turntable").at("axis_R")}, {"t", c.at("turntable").at("axis_t")}}}});
+    } catch (const std::exception&) {
+      send_error(res, 404, "no turntable calibration");
+    }
+  });
   // ... and for the viewer and the PC: raw vertex records (kPlyVertexBytes each, layout in the PLY header of
   // /files/scan.ply), from vertex ?from=N, sent as they are produced; the response ends when the scan job ends.
   // Owner only, and one stream at a time: an open stream holds one of the server's threads until the scan ends.

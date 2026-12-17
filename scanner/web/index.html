@@ -46,10 +46,7 @@
     <main id="view-scan" class="view scan-grid">
       <section class="panel viewer-panel">
         <div class="viewer-bar">
-          <div class="seg" role="group" aria-label="Display">
-            <button class="on" aria-pressed="true">Points</button>
-            <button disabled aria-pressed="false" title="Mesh needs Process, which comes later">Mesh</button>
-          </div>
+          <strong>Point cloud</strong>
           <button id="rotL" class="btn icon" aria-label="Rotate left"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
           <button id="rotR" class="btn icon" aria-label="Rotate right"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
           <button id="rotReset" class="btn">Reset view</button>
@@ -64,6 +61,17 @@
           <div id="viewerError" class="viewer-empty" hidden>
             <div class="big">3D view unavailable</div>
             <div class="muted" id="viewerErrorText"></div>
+          </div>
+        </div>
+        <div class="viewer-bar mesh-bar">
+          <strong>Mesh</strong>
+          <button id="meshReset" class="btn">Reset view</button>
+          <span id="meshInfo" class="muted small push" role="status"></span>
+        </div>
+        <div id="meshViewer" class="viewer mesh-viewer" role="group" aria-label="3D view of the mesh made from the scan. Drag to rotate, wheel to zoom, right-drag to move.">
+          <div id="meshEmpty" class="viewer-empty">
+            <div class="big">No mesh yet</div>
+            <div class="muted">The mesh is built from the points when the scan ends.</div>
           </div>
         </div>
       </section>

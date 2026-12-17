@@ -41,7 +41,7 @@ PreviewControl parse_preview_control(const std::string& json_text, const Preview
 double preview_fps(double exp_us, double max_fps);
 
 struct PreviewOptions {
-  std::filesystem::path dir;        // tmpfs, e.g. /dev/shm/scanner-preview
+  std::filesystem::path dir;        // tmpfs, e.g. /run/scanner/preview
   std::filesystem::path save_dir;   // full-resolution saves, on the SD card
   double max_fps = 15;
   std::chrono::milliseconds frame_timeout{3000};   // a camera silent this long after (re)start: CaptureError

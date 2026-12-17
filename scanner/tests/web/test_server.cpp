@@ -247,6 +247,27 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
 }
 
+TEST(WebServer, ScanPosesAndRigForTheMesh) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(a.Get("/files/poses.csv")->status, 404);
+  EXPECT_EQ(a.Get("/api/scan/rig")->status, 404);   // no calibration yet
+  fs::create_directories(f.dir / "scan");
+  std::ofstream(f.dir / "scan/poses.csv") << "frame,turn_deg\n0,1.5\n";
+  const auto poses = a.Get("/files/poses.csv");
+  ASSERT_EQ(poses->status, 200);
+  EXPECT_EQ(poses->body, "frame,turn_deg\n0,1.5\n");
+  fs::create_directories(f.dir / "calib");
+  std::ofstream(f.dir / "calib/calib.json") << R"({"stereo": {"R": [1,0,0,0,1,0,0,0,1], "T": [-190,0,0], "rms": 0.1},
+      "turntable": {"axis_R": [1,0,0,0,1,0,0,0,1], "axis_t": [1,2,3], "dots": []}})";
+  const json rig = J(a.Get("/api/scan/rig"));
+  EXPECT_EQ(rig["stereo"]["T"], (json{-190, 0, 0}));
+  EXPECT_EQ(rig["axis"]["t"], (json{1, 2, 3}));
+  EXPECT_FALSE(rig.contains("turntable"));   // only what the mesh needs
+  std::ofstream(f.dir / "calib/calib.json") << R"({"stereo": {"R": [1,0,0,0,1,0,0,0,1], "T": [-190,0,0]}})";
+  EXPECT_EQ(a.Get("/api/scan/rig")->status, 404);   // a calibration without the turntable
+}
+
 TEST(WebServer, JobConflictAndCancel) {
   Fixture f;
   auto a = f.client();

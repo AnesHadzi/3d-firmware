@@ -17,7 +17,8 @@ struct PeakParams {
   double sat_max_fwhm = NAN;       // NaN = use auto_fwhm (Python's None)
   bool reject_saturated = false;   // true: a thin line that reaches sat_level is dropped (Saturated); false: kept, its center
                                    // is the middle of the two half-height edges (a clipped top does not move them)
-  double roi_margin_px = 40;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
+  bool keep_doubtful = false;      // scan: a Split or Lopsided line keeps its position (reason stays Split/Lopsided) for the caller to weigh down; false: no position
+  double roi_margin_px = 100;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
   double roi_z_min_mm = 250, roi_z_max_mm = 520;   // depth (camera 0 z) the laser plane is taken from
 };
 // Per line, the part of it that is searched: [lo, hi). Empty (hi <= lo): the line has no laser.

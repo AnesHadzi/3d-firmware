@@ -61,7 +61,7 @@
     "auto_fwhm": 4.0,
     "sat_level": 1023,
     "reject_saturated": false,
-    "roi_margin_px": 40,
+    "roi_margin_px": 100,
     "roi_z_min_mm": 250,
     "roi_z_max_mm": 520,
     "sat_max_fwhm": null
@@ -70,6 +70,8 @@
     "line_axis": "rows",
     "match_radius_px": 3.0,
     "plane_reject_sigma": 3.0,
+    "plane_reject_mm": 0.5,
+    "doubtful_weight": 0.25,
     "ransac_inlier_mm": 0.1,
     "ransac_iters": 500
   },
@@ -91,8 +93,9 @@
     "crop_radius_mm": 100.0,
     "crop_z_min_mm": -1.0,
     "crop_z_max_mm": 250.0,
+    "roi_extra_mm": 20.0,
+    "min_step_deg": 0.08,
     "wobble_smooth_s": 0.4,
-    "merge_radius_mm": 0.4,
     "calib_min_turn_deg": 340.0,
     "calib_max_seconds": 180.0
   }

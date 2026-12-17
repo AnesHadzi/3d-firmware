@@ -34,3 +34,30 @@ TEST(LaserRoi, ShrinksWithTheDepthRangeAndIsEmptyWhereThePlaneIsNotInIt) {
   EXPECT_LT(widest(230, 250), 300);
   EXPECT_EQ(widest(0, 1), 0);   // nothing of the plane is that close
 }
+
+TEST(LaserRoi, AVolumeKeepsItsPointsAndLeavesOutTheRest) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 300);
+  // a cylinder along the rig's z axis through the middle of the plane points
+  cv::Vec3d mid(0, 0, 0);
+  for (const auto& x : X) mid += cv::Vec3d(x[0], x[1], x[2]);
+  mid *= 1.0 / double(X.size());
+  const double r = 30;
+  auto inside = [&](const cv::Vec3d& p) { return std::hypot(p[0] - mid[0], p[1] - mid[1]) <= r; };
+  for (int cam = 0; cam < 2; ++cam) {
+    const LaserRoi roi = make_laser_roi(rig.model, rig.plane, cam, LineAxis::Rows, inside, 10);
+    const LaserRoi slab = make_laser_roi(rig.model, rig.plane, cam, LineAxis::Rows, 100, 400, 10);
+    EXPECT_LT(roi_area_share(roi, rig.model.cam0.size.width), roi_area_share(slab, rig.model.cam0.size.width)) << "cam " << cam;
+    int kept = 0, outside_seen = 0;
+    for (const auto& x : X) {
+      const cv::Point2d p = cam == 0 ? project_cam0(rig.model, x) : project_cam1(rig.model, x);
+      const int row = int(std::lround(p.y));
+      if (row < 0 || row >= int(roi.lo.size()) || p.x < 0 || p.x >= rig.model.cam0.size.width) continue;
+      const bool in = p.x >= roi.lo[size_t(row)] && p.x < roi.hi[size_t(row)];
+      if (inside(cv::Vec3d(x[0], x[1], x[2]))) { EXPECT_TRUE(in) << "a point of the volume is outside the ROI, cam " << cam; ++kept; }
+      else if (!in) ++outside_seen;
+    }
+    EXPECT_GT(kept, 0);
+    EXPECT_GT(outside_seen, 0) << "the ROI should leave out part of the plane";
+  }
+}

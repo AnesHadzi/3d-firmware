@@ -37,9 +37,9 @@ struct ServerOptions {
   size_t update_max_bytes = 64 * 1024 * 1024;   // every other request body is limited to 64 KiB
   // Live preview (`<cli> preview` job): views and control.json on tmpfs; full-resolution saves (empty:
   // <sessions_dir>/../frames, the CLI's default).
-  std::filesystem::path preview_dir = "/dev/shm/scanner-preview";
+  std::filesystem::path preview_dir = "/run/scanner/preview";
   // Live scan (`<cli> scan` job): scan.ply and scan.json on tmpfs, never the SD card.
-  std::filesystem::path scan_dir = "/dev/shm/scanner-scan";
+  std::filesystem::path scan_dir = "/run/scanner/scan";
   std::filesystem::path preview_save_dir;
 };
 // "Chrome on macOS" etc. from a User-Agent header.

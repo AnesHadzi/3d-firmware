@@ -151,7 +151,7 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
 
   o.reason = reason;
   o.clipped = (ok && clipped) ? 1 : 0;
-  if (reason == Reason::Ok) {
+  if (reason == Reason::Ok || (p.keep_doubtful && (reason == Reason::Lopsided || reason == Reason::Split))) {
     o.pos = x; o.value = peak; o.width = width; o.fwhm = fwhm;
   }
   return o;

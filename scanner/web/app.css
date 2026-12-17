@@ -51,6 +51,8 @@ input[type=radio]{min-height:auto}
 .viewer-panel{flex:999 1 560px;min-width:0;overflow:hidden;display:flex;flex-direction:column}
 .viewer-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .viewer{position:relative;height:560px;overflow:hidden;background:radial-gradient(circle at 50% 45%,#1a2030,#090b0e 70%)}
+.mesh-bar{border-top:1px solid var(--line)}
+.mesh-viewer{height:420px}
 .viewer canvas{display:block;width:100%;height:100%}
 .viewer-hint{position:absolute;right:12px;bottom:12px;padding:6px 10px;border-radius:6px;background:rgba(15,18,22,.8);font-size:12px;color:var(--muted);z-index:2;pointer-events:none}
 .viewer-empty{position:absolute;left:0;right:0;top:35%;text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center;padding:0 20px;pointer-events:none}
