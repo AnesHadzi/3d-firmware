@@ -9,6 +9,7 @@ struct CaptureConfig {
   double min_free_gb = 1.0;
   std::string sessions_dir = "/var/lib/scanner/sessions";
   std::string calib_dir = "/var/lib/scanner/calib";
+  bool rgb_camera = false;   // an RGB camera is fitted and gives the point colors (not supported yet: no RGB camera is available, every scan point is white)
   std::string libcamera_config = "/etc/scanner/libcamera-timeout.yaml";
 };
 struct IoConfig {

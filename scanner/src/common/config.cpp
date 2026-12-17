@@ -86,7 +86,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("frames_per_set", x.frames_per_set); r.get("pair_tolerance_us", x.pair_tolerance_us);
     r.get("frame_timeout_ms", x.frame_timeout_ms); r.get("led_for_calib", x.led_for_calib);
     r.get("min_free_gb", x.min_free_gb); r.get("sessions_dir", x.sessions_dir);
-    r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config);
+    r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config); r.get("rgb_camera", x.rgb_camera);
     int removed = 0; r.get("rotate_deg", removed);   // removed in 0.2.20; config files from before still carry it
     r.finish();
   }

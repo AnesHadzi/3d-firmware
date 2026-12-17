@@ -15,6 +15,7 @@
     "min_free_gb": 1.0,
     "sessions_dir": "/var/lib/scanner/sessions",
     "calib_dir": "/var/lib/scanner/calib",
+    "rgb_camera": false,
     "libcamera_config": "/etc/scanner/libcamera-timeout.yaml"
   },
   "io": {

@@ -11,7 +11,6 @@
 #include <fstream>
 #include <iostream>
 #include <vector>
-#include <opencv2/imgcodecs.hpp>
 #include "calib/calib_file.hpp"
 #include "capture/capture_controller.hpp"
 #include "cli/cli_util.hpp"
@@ -168,47 +167,11 @@ private:
   int posed_ = 0, no_pose_ = 0, acquired_ = 0, fast_ = 0; double max_step_ = 0; PoseEstimate last_;
 };
 
-// Colors for the cloud: one snapshot per camera taken before the sweep. A point takes the gray value of the pixel
-// it was seen at (cam1 only for points seen by cam1 alone). Mono for now (r = g = b); an RGB camera replaces this
-// class and fills the three channels.
-class SnapshotColors {
-public:
-  explicit SnapshotColors(const StereoPair& p) : img_{&p.f0.img, &p.f1.img} {
-    for (int c = 0; c < 2; ++c) {   // black = 1st percentile (sensor black level), white = 99.9th: stretch between them
-      std::array<long, 1024> hist{};
-      for (uint16_t v : img_[c]->data) ++hist[std::min<uint16_t>(v, 1023)];
-      const double n = double(img_[c]->data.size());
-      long acc = 0;
-      int lo = 0, hi = 1023;
-      for (int v = 0; v < 1024; ++v) {
-        acc += hist[size_t(v)];
-        if (acc < 0.01 * n) lo = v;
-        if (acc >= 0.999 * n) { hi = v; break; }
-      }
-      black_[c] = lo;
-      scale_[c] = 255.0 / std::max(hi - lo, 16);
-    }
-  }
-  void apply(std::vector<ProfilePoint>& pts) const {
-    for (ProfilePoint& pt : pts) {
-      const int c = pt.source == 1 ? 1 : 0;
-      const Image16& im = *img_[c];
-      const int x = int(std::lround(pt.u)), y = int(std::lround(pt.v));
-      if (x < 0 || y < 0 || x >= im.width || y >= im.height) continue;
-      const uint8_t g = uint8_t(std::clamp((im.at(x, y) - black_[c]) * scale_[c], 0.0, 255.0));
-      pt.color = {g, g, g};
-    }
-  }
-  void write_png(const fs::path& file) const {   // cam0, as used for the colors
-    cv::Mat m(img_[0]->height, img_[0]->width, CV_8UC1);
-    for (int y = 0; y < m.rows; ++y)
-      for (int x = 0; x < m.cols; ++x) m.at<uint8_t>(y, x) = uint8_t(std::clamp((img_[0]->at(x, y) - black_[0]) * scale_[0], 0.0, 255.0));
-    cv::imwrite(file.string(), m);
-  }
-private:
-  const Image16* img_[2];
-  double black_[2] = {0, 0}, scale_[2] = {1, 1};
-};
+// Colors for the cloud. The scanner has mono cameras only, so every point is white. An RGB camera would fill the three
+// channels from its own frame here (capture.rgb_camera); none is fitted.
+void color_points(std::vector<ProfilePoint>& pts) {
+  for (ProfilePoint& pt : pts) pt.color = {255, 255, 255};
+}
 }  // namespace
 
 namespace {
@@ -314,12 +277,11 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     }
   } finish{out, elapsed_ms, poses.get(), &noise0, &noise1, out_dir};
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) {
-    // Gray colors for the points: one pair before the sweep, laser and LED off. The laser is switched on after it
-    // and stays on until the scan ends.
+    // One pair before the sweep, laser and LED off: proves both cameras deliver and checks the frame size against the
+    // calibration. The laser is switched on after it and stays on until the scan ends.
     const StereoPair snap = ctl.snapshot(false, false);
     require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
-    const SnapshotColors colors(snap);
-    colors.write_png(out_dir / "snapshot.png");
+    if (cfg.capture.rgb_camera) std::printf("scan: capture.rgb_camera is set but no RGB camera is supported yet: points stay white\n");
     // The laser is a fixed plane: in each row it can only be where that plane meets the working depth.
     PeakParams scan_peaks = cfg.peaks;   // a lopsided or split line still gives a point, with less weight (profile.doubtful_weight)
     scan_peaks.keep_doubtful = cfg.profile.doubtful_weight > 0;
@@ -403,7 +365,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
       const auto t_b = clock::now();
       ProfileResult r = build_profile(calib.model, plane, pk0, pk1, cfg.profile);
       for (ProfilePoint& pt : r.points) pt.frame = frame;
-      colors.apply(r.points);
+      color_points(r.points);
       if (tt) {   // into the turntable's frame; a frame without a pose has no place in the cloud
         poses->add(frame, std::chrono::duration<double, std::milli>(clock::now() - t_start).count(), pose);
         const TurntableConfig& tc = cfg.turntable;
