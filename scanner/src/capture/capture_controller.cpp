@@ -39,10 +39,10 @@ void CaptureController::set_pins(bool laser, bool led) {
   laser_.set(laser);
   led_.set(led);
 }
-void CaptureController::start_pulses() {
+void CaptureController::start_pulses(double exposure_us) {
   std::lock_guard<std::mutex> l(hw_m_);
   check_running();
-  pulses_.start(cfg_.fps, cfg_.exposure_us);
+  pulses_.start(cfg_.fps, exposure_us > 0 ? exposure_us : cfg_.exposure_us);
 }
 void CaptureController::stop_pulses() noexcept {
   std::lock_guard<std::mutex> l(hw_m_);
@@ -52,13 +52,12 @@ void CaptureController::stop_pulses() noexcept {
 void CaptureController::start_cameras() {
   CameraSettings s;
   s.gain = cfg_.gain;
-  s.rotate_deg = cfg_.rotate_deg;
   c0_.start(s);
   try { c1_.start(s); }
   catch (...) { c0_.stop(); throw; }
 }
 
-GrabResult CaptureController::grab(int n) {
+GrabResult CaptureController::grab(int n, double exposure_us) {
   if (n <= 0) throw CaptureError("grab: number of pairs must be > 0");
   if (!(cfg_.fps > 0)) throw CaptureError("grab: fps must be > 0");
   Camera* cams[2] = {&c0_, &c1_};
@@ -76,7 +75,7 @@ GrabResult CaptureController::grab(int n) {
   auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(period / 4);
   slice = std::clamp(slice, std::chrono::milliseconds(1), std::chrono::milliseconds(20));
 
-  start_pulses();
+  start_pulses(exposure_us);
   ExitCall guard{this, &CaptureController::stop_pulses};
   const auto t0 = clock::now();
   auto t_first = clock::time_point::max();                         // when both cameras have delivered a frame
@@ -122,7 +121,7 @@ GrabResult CaptureController::grab(int n) {
   return res;
 }
 
-PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& on_pair) {
+PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& on_pair, bool laser, double exposure_us) {
   if (!(cfg_.fps > 0)) throw CaptureError("stream: fps must be > 0");
   Camera* cams[2] = {&c0_, &c1_};
   c0_.flush();
@@ -134,8 +133,11 @@ PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& o
   auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(period / 4);
   slice = std::clamp(slice, std::chrono::milliseconds(1), std::chrono::milliseconds(20));
 
-  start_pulses();
-  ExitCall guard{this, &CaptureController::stop_pulses};
+  // The laser stays on for the whole stream (switching it per frame or per scan step is too slow); every exit path
+  // (callback stops, camera stall, all_off) turns it off again together with the pulses.
+  ExitCall off{this, &CaptureController::switch_off};
+  if (laser) set_pins(true, false);
+  start_pulses(exposure_us);
   const auto t0 = clock::now();
   auto last_pair = t0;       // a stalled camera ends the scan with an error instead of hanging
   int got[2] = {0, 0};
@@ -184,8 +186,8 @@ std::filesystem::path CaptureController::calib_pair(Session& s) {
   check_free_space(s, cfg_.min_free_gb);
   ExitCall off{this, &CaptureController::switch_off};
   set_pins(false, cfg_.led_for_calib);
-  GrabResult r = grab(1);
-  PairMeta m{FrameType::Calib, -1, 0, cfg_.exposure_us, cfg_.gain, cfg_.fps};
+  GrabResult r = grab(1, cfg_.calib_exposure_us);   // the board is static: expose longer than for the laser line
+  PairMeta m{FrameType::Calib, -1, 0, cfg_.calib_exposure_us, cfg_.gain, cfg_.fps};
   return s.save_pair(r.pairs.front(), m);
 }
 

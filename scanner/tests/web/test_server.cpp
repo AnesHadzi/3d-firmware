@@ -305,6 +305,21 @@ TEST(WebServer, CalibrationFlow) {
   EXPECT_EQ(J(a.Get("/api/projects")).size(), 3u);
   fs::create_directories(f.dir / "sessions" / calib / "0002_calib_1");
   EXPECT_EQ(J(a.Get("/api/calib/state"))["poses"], 2);
+  // Coverage: the corners of each pose (corners.json) gathered per camera; a pose without the file shows as unknown.
+  {
+    std::ofstream cj(f.dir / "sessions" / calib / "0002_calib_1" / "corners.json");
+    cj << R"({"w":1456,"h":1088,"cam0":{"n":40,"markers":20,"pts":[[100,100],[1400,1000]]},"cam1":{"n":5,"markers":3,"pts":[[700,500]]}})";
+  }
+  const json cov = J(a.Get("/api/calib/coverage"));
+  ASSERT_EQ(cov["poses"].size(), 2u);
+  EXPECT_TRUE(cov["poses"][0]["n0"].is_null());
+  EXPECT_EQ(cov["poses"][1]["n0"], 40);
+  EXPECT_EQ(cov["poses"][1]["n1"], 5);
+  EXPECT_EQ(cov["cams"][0]["cells"][0], 1);    // top-left cell
+  EXPECT_EQ(cov["cams"][0]["cells"][15], 1);   // bottom-right cell
+  EXPECT_EQ(cov["cams"][1]["pts"].size(), 0u);   // 5 corners are fewer than a camera needs: not counted
+  EXPECT_DOUBLE_EQ(cov["cams"][0]["coverage"].get<double>(), 2.0 / 16.0);
+  EXPECT_TRUE(J(a.Get("/api/calib/report")).is_null());   // no calibration has run
 
   ASSERT_EQ(post(a, "/api/calib/run")->status, 200);
   f.wait_idle();
@@ -315,6 +330,8 @@ TEST(WebServer, CalibrationFlow) {
   EXPECT_EQ(*js.exit_code, 4);
   EXPECT_FALSE(js.cancelled);
 
+  // Turntable calibration needs the camera calibration first; with one it starts the job.
+  EXPECT_EQ(post(a, "/api/turntable/calib")->status, 400);
   // Start over: a fresh, empty calibration project becomes the newest one.
   EXPECT_EQ(post(a, "/api/calib/new", {{"kind", "bogus"}})->status, 400);
   auto r = post(a, "/api/calib/new", {{"kind", "calib"}});

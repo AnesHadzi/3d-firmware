@@ -15,7 +15,13 @@ struct PeakParams {
   PeakMethod method = PeakMethod::Centroid; double auto_fwhm = 4.0;
   int sat_level = 1023;            // <= 0 disables the clipping check
   double sat_max_fwhm = NAN;       // NaN = use auto_fwhm (Python's None)
+  bool reject_saturated = false;   // true: a thin line that reaches sat_level is dropped (Saturated); false: kept, its center
+                                   // is the middle of the two half-height edges (a clipped top does not move them)
+  double roi_margin_px = 40;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
+  double roi_z_min_mm = 250, roi_z_max_mm = 520;   // depth (camera 0 z) the laser plane is taken from
 };
+// Per line, the part of it that is searched: [lo, hi). Empty (hi <= lo): the line has no laser.
+struct LaserRoi { std::vector<int> lo, hi; };
 // One entry per line (row for Rows, column for Cols).
 struct Peaks {
   LineAxis axis = LineAxis::Rows;
@@ -29,7 +35,7 @@ struct Peaks {
   size_t size() const { return reason.size(); }
 };
 // laser_on: raw frame. laser_off: background frame or nullptr. Port of oak4dpr laserline.find_peaks.
-Peaks find_peaks(const Image16& laser_on, const Image16* laser_off, const PeakParams& p, LineAxis axis);
+Peaks find_peaks(const Image16& laser_on, const Image16* laser_off, const PeakParams& p, LineAxis axis, const LaserRoi* roi = nullptr);
 // Pixel coordinate (x, y) of line i's peak.
 inline void peak_pixel(const Peaks& pk, size_t i, double& x, double& y) {
   if (pk.axis == LineAxis::Rows) { x = pk.pos[i]; y = double(i); } else { x = double(i); y = pk.pos[i]; }

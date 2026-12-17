@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdio>
 #include <ctime>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -15,6 +16,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/calib_report.hpp"
 #include "common/version.hpp"
 #include "geometry/ply.hpp"
 #include "web/iso_time.hpp"
@@ -85,13 +87,14 @@ json job_json(const JobStatus& s) {
           {"cancelled", s.cancelled}};
 }
 // Preview control file (see capture/preview.hpp): written atomically, read back for partial updates.
-struct PreviewCtl { double exp_us, gain; int save; bool mark_clipped; };
+struct PreviewCtl { double exp_us, gain; int save; bool mark_clipped; bool zoom; };
 PreviewCtl preview_ctl_from(const json& j, PreviewCtl c) {
   if (j.is_object()) {
     if (j.contains("exp_us") && j["exp_us"].is_number()) c.exp_us = j["exp_us"].get<double>();
     if (j.contains("gain") && j["gain"].is_number()) c.gain = j["gain"].get<double>();
     if (j.contains("save") && j["save"].is_number_integer()) c.save = j["save"].get<int>();
     if (j.contains("mark_clipped") && j["mark_clipped"].is_boolean()) c.mark_clipped = j["mark_clipped"].get<bool>();
+    if (j.contains("zoom") && j["zoom"].is_boolean()) c.zoom = j["zoom"].get<bool>();
   }
   if (!std::isfinite(c.exp_us) || c.exp_us < 50 || c.exp_us > 50000)
     throw ProjectError(400, "exposure must be 50..50000 us");
@@ -105,7 +108,7 @@ void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
   const fs::path f = dir / "control.json", tmp = dir / "control.json.tmp";
   {
     std::ofstream out(tmp, std::ios::trunc);
-    out << json{{"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save}, {"mark_clipped", c.mark_clipped}}.dump();
+    out << json{{"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save}, {"mark_clipped", c.mark_clipped}, {"zoom", c.zoom}}.dump();
     if (!out) throw ProjectError(500, "cannot write " + tmp.string());
   }
   std::error_code ec;
@@ -455,6 +458,12 @@ void Server::routes() {
     if (p.empty()) throw ProjectError(400, "no laser plane project: capture positions first");
     start_job(res, "plane-fit", {cli({"fit-plane", projects_.dir(p).string()})});
   }));
+  s.Post("/api/turntable/calib", owner_only([this](const Request&, Response& res) {   // one hand-turned revolution
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    if (!try_load_calib(o_.cfg)) throw ProjectError(400, "calibrate the cameras first");
+    start_job(res, "calib-turntable", {cli({"turntable-calib"})}, true);
+  }));
   s.Post("/api/calib/new", owner_only([this](const Request& req, Response& res) {   // "Start over"
     const std::string kind = body_string(body_json(req), "kind");
     if (kind != "calib" && kind != "plane") throw ProjectError(400, "unknown kind '" + kind + "'");
@@ -472,11 +481,71 @@ void Server::routes() {
                 {"plane_rms_mm", c->laser_plane ? json(c->laser_plane->rms_mm) : json()},
                 {"plane_date", c->laser_plane ? json(c->plane_date) : json()}};
     }
-    send_json(res, {{"poses", cp.empty() ? 0 : projects_.calib_pairs(cp)},
+    json tt = nullptr;
+    if (c && c->turntable)
+      tt = {{"date", c->turntable->date}, {"rms_px", c->turntable->rms_px}, {"turn_deg", c->turntable->turn_deg},
+            {"frames", c->turntable->frames}, {"ring_radius_mm", c->turntable->ring_radius_mm},
+            {"tilt_std_deg", c->turntable->tilt_std_deg}, {"shift_std_mm", c->turntable->shift_std_mm},
+            {"rms_raw_px", c->turntable->rms_raw_px}, {"field0", c->turntable->field[0].valid}, {"field1", c->turntable->field[1].valid},
+            {"dot_sights", c->turntable->dot_sights}};
+    send_json(res, {{"turntable_ok", c && c->turntable.has_value()}, {"turntable", tt},
+                    {"poses", cp.empty() ? 0 : projects_.calib_pairs(cp)},
                     {"cameras_ok", c.has_value()},
                     {"plane_positions", pp.empty() ? 0 : projects_.stops(pp)},
                     {"plane_ok", c && c->laser_plane.has_value()},
                     {"report", report}});
+  }));
+
+  // What the poses captured so far cover: the corners found in each pose (corners.json, written by calib-pair) gathered per camera.
+  s.Get("/api/calib/coverage", owner_only([this](const Request&, Response& res) {
+    const std::string cp = newest("calib");
+    json poses = json::array(), pts[2] = {json::array(), json::array()};
+    std::vector<std::pair<double, double>> pp[2];
+    int w = 0, h = 0;
+    if (!cp.empty()) {
+      std::vector<fs::path> dirs;
+      std::error_code ec;
+      for (const auto& e : fs::directory_iterator(projects_.dir(cp), ec))
+        if (e.is_directory() && e.path().filename().string().find("_calib_") != std::string::npos) dirs.push_back(e.path());
+      std::sort(dirs.begin(), dirs.end());
+      for (const fs::path& d : dirs) {
+        json one = {{"name", d.filename().string()}, {"n0", nullptr}, {"n1", nullptr}};
+        std::ifstream in(d / "corners.json");
+        json cj;
+        if (in && (in >> cj, !cj.is_discarded())) {
+          w = cj.value("w", w); h = cj.value("h", h);
+          for (int ci = 0; ci < 2; ++ci) {
+            const json& c = cj[ci == 0 ? "cam0" : "cam1"];
+            one[ci == 0 ? "n0" : "n1"] = c.value("n", 0);
+            if (c.value("n", 0) >= o_.cfg.limits.min_corners)   // only poses the calibration can use count for the coverage
+              for (const auto& q : c["pts"]) { pts[ci].push_back(q); pp[ci].emplace_back(q[0].get<double>(), q[1].get<double>()); }
+          }
+        }
+        poses.push_back(one);
+      }
+    }
+    json cams = json::array();
+    for (int ci = 0; ci < 2; ++ci) {
+      const std::vector<int> cells = cell_counts(pp[ci], w, h);
+      int filled = 0;
+      for (int v : cells) filled += v > 0;
+      cams.push_back({{"cells", cells}, {"coverage", filled / 16.0}, {"pts", pts[ci]}});
+    }
+    send_json(res, {{"w", w}, {"h", h}, {"min_corners", o_.cfg.limits.min_corners}, {"min_coverage", o_.cfg.limits.min_coverage},
+                    {"min_poses", o_.cfg.limits.min_images_per_cam}, {"poses", poses}, {"cams", cams}});
+  }));
+  // The report of the newest camera calibration (also of a failed one).
+  s.Get("/api/calib/report", owner_only([this](const Request&, Response& res) {
+    fs::path best;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(o_.cfg.capture.calib_dir, ec))
+      if (e.is_directory() && fs::exists(e.path() / "calib_report.json") && (best.empty() || e.path().filename() > best.filename())) best = e.path();
+    if (best.empty()) return send_json(res, json(nullptr));
+    std::ifstream in(best / "calib_report.json");
+    json j;
+    try { in >> j; } catch (...) { return send_json(res, json(nullptr)); }
+    j["folder"] = best.filename().string();
+    send_json(res, j);
   }));
 
   s.Get("/api/projects", owner_only([this](const Request&, Response& res) {
@@ -609,7 +678,7 @@ void Server::routes() {
   s.Post("/api/preview/start", owner_only([this](const Request& req, Response& res) {
     require_bench();
     const json b = req.body.empty() ? json::object() : body_json(req);
-    PreviewCtl c = preview_ctl_from(b, {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false});
+    PreviewCtl c = preview_ctl_from(b, {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false, false});
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
     std::error_code ec;
@@ -630,12 +699,12 @@ void Server::routes() {
     require_bench();
     if (!preview_running()) throw ProjectError(409, "the preview is not running");
     const json b = body_json(req);
-    PreviewCtl c = preview_ctl_from(read_preview_ctl(o_.preview_dir), {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false});
+    PreviewCtl c = preview_ctl_from(read_preview_ctl(o_.preview_dir), {o_.cfg.capture.exposure_us, o_.cfg.capture.gain, 0, false, false});
     c = preview_ctl_from(b, c);
     if (b.contains("save") && b["save"].is_boolean() && b["save"].get<bool>()) ++c.save;
     write_preview_ctl(o_.preview_dir, c);
     send_json(res, {{"ok", true}, {"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save},
-                    {"mark_clipped", c.mark_clipped}});
+                    {"mark_clipped", c.mark_clipped}, {"zoom", c.zoom}});
   }));
   s.Get("/api/preview/view", owner_only([this](const Request& req, Response& res) {
     require_bench();

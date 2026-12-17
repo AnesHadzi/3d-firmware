@@ -99,7 +99,7 @@ case "$cmd" in
       NEW="$(field version "$tmp/x/manifest.txt")"
       OLD="$(dpkg-query -W -f '${Version}' scanner 2>/dev/null || true)"
       echo "installing scanner $NEW (installed: ${OLD:-none})"
-      if dpkg -i "$tmp/x/scanner.deb" 2>&1; then
+      if dpkg --force-confold -i "$tmp/x/scanner.deb" 2>&1; then
         echo "done"; result true "$NEW" "installed scanner $NEW"
       else
         echo "dpkg failed"; result false "$NEW" "dpkg failed, see the update log"; exit 1

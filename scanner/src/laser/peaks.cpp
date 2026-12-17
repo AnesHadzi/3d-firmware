@@ -9,6 +9,31 @@ constexpr double kInf = INFINITY;
 
 // np.median on a scratch copy (mean of the two middle values for even counts), float32 like numpy.
 float median_f32(std::vector<float>& tmp, const float* v, int n) {
+  // The values are whole numbers of a 10 or 12 bit sensor: count them instead of partially sorting a copy (the
+  // same median, about 3x faster). Anything else (a value outside the table) takes the general way.
+  constexpr int kBins = 4096;
+  static thread_local std::vector<int> hist(kBins);
+  bool whole = true;
+  for (int i = 0; i < n; ++i) {
+    const float f = v[i];
+    if (!(f >= 0 && f < kBins) || f != float(int(f))) { whole = false; break; }
+  }
+  if (whole) {
+    int lo_v = kBins, hi_v = -1;
+    for (int i = 0; i < n; ++i) { const int b = int(v[i]); ++hist[size_t(b)]; lo_v = std::min(lo_v, b); hi_v = std::max(hi_v, b); }
+    const int mid = n / 2;   // 0-based index of the upper middle value
+    int cum = 0, upper = hi_v, lower = hi_v;
+    bool have_lower = false;
+    for (int b = lo_v; b <= hi_v; ++b) {
+      const int c = hist[size_t(b)];
+      if (!have_lower && n % 2 == 0 && cum + c >= mid) { lower = b; have_lower = true; }   // element mid-1
+      if (cum + c > mid) { upper = b; break; }
+      cum += c;
+    }
+    std::fill(hist.begin() + lo_v, hist.begin() + hi_v + 1, 0);
+    if (n % 2) return float(upper);
+    return float((double(lower) + double(upper)) * 0.5);
+  }
   tmp.assign(v, v + n);
   const int mid = n / 2;
   std::nth_element(tmp.begin(), tmp.begin() + mid, tmp.end());
@@ -119,7 +144,10 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
   if (ok && !split && lopsided) reason = Reason::Lopsided;
   const double thin_lim = std::isnan(p.sat_max_fwhm) ? p.auto_fwhm : p.sat_max_fwhm;
   const bool thin = (p.method == PeakMethod::Gauss3) ? true : fwhm < thin_lim;
-  if (ok && clipped && thin) reason = Reason::Saturated;
+  if (ok && clipped && thin) {
+    if (p.reject_saturated) reason = Reason::Saturated;
+    else x = xi + 0.5 * ((right + 1 - fr) + (-left - 1 + fl));   // the half-height edges do not move when the top is clipped
+  }
 
   o.reason = reason;
   o.clipped = (ok && clipped) ? 1 : 0;
@@ -131,7 +159,7 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
 
 }  // namespace
 
-Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis) {
+Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi) {
   if (on.empty()) throw std::invalid_argument("find_peaks: empty image");
   if (off && (off->width != on.width || off->height != on.height))
     throw std::invalid_argument("find_peaks: laser_off size differs from laser_on");
@@ -151,15 +179,28 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     const float r = float(on.data[idx]);
     return off ? std::max(r - float(off->data[idx]), 0.0f) : r;
   };
+  if (roi && (roi->lo.size() != size_t(nlines) || roi->hi.size() != size_t(nlines)))
+    throw std::invalid_argument("find_peaks: laser ROI does not match the image");
+  // The searched part of line i is [lo(i), hi(i)): the whole line, or what the ROI leaves.
+  auto lo_of = [&](int i) { return roi ? std::clamp(roi->lo[size_t(i)], 0, len) : 0; };
+  auto hi_of = [&](int i) { return roi ? std::clamp(roi->hi[size_t(i)], 0, len) : len; };
   if (rows) {
-    for (int i = 0; i < nlines; ++i)
-      for (int k = 0; k < len; ++k) {
+    for (int i = 0; i < nlines; ++i) {
+      const int hi = hi_of(i);
+      for (int k = lo_of(i); k < hi; ++k) {
         const float v = proc(size_t(i) * w + k);
         if (v > best[i]) { best[i] = v; best_k[i] = k; }
       }
-  } else {
+    }
+  } else if (!roi) {
     for (int k = 0; k < len; ++k)
       for (int i = 0; i < nlines; ++i) {
+        const float v = proc(size_t(k) * w + i);
+        if (v > best[i]) { best[i] = v; best_k[i] = k; }
+      }
+  } else {
+    for (int i = 0; i < nlines; ++i)
+      for (int k = lo_of(i); k < hi_of(i); ++k) {
         const float v = proc(size_t(k) * w + i);
         if (v > best[i]) { best[i] = v; best_k[i] = k; }
       }
@@ -173,12 +214,14 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
       out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0;
       continue;
     }
-    for (int k = 0; k < len; ++k) {
-      const size_t idx = rows ? size_t(i) * w + k : size_t(k) * w + i;
+    const int lo = lo_of(i), n = hi_of(i) - lo;   // the line is analyzed as if it were only this part
+    for (int k = 0; k < n; ++k) {
+      const size_t idx = rows ? size_t(i) * w + lo + k : size_t(lo + k) * w + i;
       raw[k] = float(on.data[idx]);
       im[k] = off ? std::max(raw[k] - float(off->data[idx]), 0.0f) : raw[k];
     }
-    LineOut o = analyze_line(im.data(), raw.data(), len, p, tmp);
+    LineOut o = analyze_line(im.data(), raw.data(), n, p, tmp);
+    o.pos += lo; o.col += lo;
     out.pos[i] = o.pos; out.value[i] = o.value; out.width[i] = o.width; out.col[i] = o.col;
     out.fwhm[i] = o.fwhm; out.reason[i] = o.reason; out.clipped[i] = o.clipped;
   }

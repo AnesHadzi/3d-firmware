@@ -176,6 +176,17 @@ TEST(CaptureController, CalibPairSavesOnePairWithLedFromConfig) {
   r.expect_all_off();
 }
 
+TEST(CaptureController, CalibPairUsesCalibExposureOthersUseScanExposure) {
+  TmpDir d;
+  CaptureConfig c = fast_cfg(); c.calib_exposure_us = 9000;
+  Rig r(c);
+  Session s = Session::create(d.p / "s", "x", Config{}, "t");
+  r.ctl.calib_pair(s);
+  EXPECT_EQ(r.pulses.last_exposure_us(), 9000);
+  r.ctl.snapshot(false, false);
+  EXPECT_EQ(r.pulses.last_exposure_us(), 2000);
+}
+
 TEST(CaptureController, SnapshotSetsPinsThenAllOff) {
   Rig r;
   StereoPair p = r.ctl.snapshot(true, true);
@@ -255,7 +266,26 @@ TEST(CaptureController, StreamDeliversPairsUntilCallbackStops) {
   });
   EXPECT_EQ(n, 5);
   EXPECT_GE(st.pairs, 5);
-  r.expect_all_off();   // pulses stopped; laser and LED never touched
+  r.expect_all_off();   // pulses stopped; laser and LED never touched (laser = false)
+}
+
+TEST(CaptureController, StreamWithLaserKeepsItOnUntilTheEnd) {
+  Rig r;
+  int n = 0;
+  r.ctl.stream([&](StereoPair&&) {
+    EXPECT_TRUE(r.laser.get());    // on for every pair
+    EXPECT_FALSE(r.led.get());
+    return ++n < 5;
+  }, true);
+  EXPECT_EQ(n, 5);
+  r.expect_all_off();              // laser, LED and pulses off again
+}
+
+TEST(CaptureController, StreamWithLaserSwitchesOffWhenACameraStalls) {
+  Rig r;
+  r.c1.set_dead(true);
+  EXPECT_THROW(r.ctl.stream([](StereoPair&&) { return true; }, true), CaptureError);
+  r.expect_all_off();
 }
 
 TEST(CaptureController, StreamEndsWithShutdownOnAllOff) {

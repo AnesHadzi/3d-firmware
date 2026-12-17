@@ -11,12 +11,11 @@ nlohmann::json config_to_json(const Config& c) {
   const auto& cap = c.capture; const auto& io = c.io; const auto& b = c.board; const auto& l = c.limits;
   const auto& p = c.peaks; const auto& pr = c.profile;
   json j;
-  j["capture"] = {{"exposure_us", cap.exposure_us}, {"gain", cap.gain}, {"fps", cap.fps},
+  j["capture"] = {{"exposure_us", cap.exposure_us}, {"calib_exposure_us", cap.calib_exposure_us}, {"calib_gain", cap.calib_gain}, {"gain", cap.gain}, {"fps", cap.fps},
                   {"frames_per_set", cap.frames_per_set}, {"pair_tolerance_us", cap.pair_tolerance_us},
                   {"frame_timeout_ms", cap.frame_timeout_ms}, {"led_for_calib", cap.led_for_calib},
                   {"min_free_gb", cap.min_free_gb}, {"sessions_dir", cap.sessions_dir},
-                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config},
-                  {"rotate_deg", cap.rotate_deg}};
+                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config}};
   j["io"] = {{"pwm_sysfs", io.pwm_sysfs}, {"pwm_device_suffix", io.pwm_device_suffix}, {"pwm_channel", io.pwm_channel},
              {"gpio_chip_label", io.gpio_chip_label}, {"laser_gpio", io.laser_gpio}, {"led_gpio", io.led_gpio},
              {"trigger_mode_param", io.trigger_mode_param}, {"cam0_id_match", io.cam0_id_match},
@@ -31,11 +30,18 @@ nlohmann::json config_to_json(const Config& c) {
   j["peaks"] = {{"threshold", p.threshold}, {"min_contrast", p.min_contrast}, {"second_peak_ratio", p.second_peak_ratio},
                 {"split_radius", p.split_radius}, {"far_peak_ratio", p.far_peak_ratio},
                 {"max_asymmetry", p.max_asymmetry}, {"asym_slack", p.asym_slack}, {"max_run", p.max_run},
-                {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level}};
+                {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level},
+                {"reject_saturated", p.reject_saturated}, {"roi_margin_px", p.roi_margin_px}, {"roi_z_min_mm", p.roi_z_min_mm}, {"roi_z_max_mm", p.roi_z_max_mm}};
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
                   {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma},
                   {"ransac_inlier_mm", pr.ransac_inlier_mm}, {"ransac_iters", pr.ransac_iters}};
+  const TurntableConfig& t = c.turntable;
+  j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
+                    {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
+                    {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"merge_radius_mm", t.merge_radius_mm}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds}};
   return j;
 }
 }  // namespace scanner

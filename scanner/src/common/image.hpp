@@ -15,6 +15,4 @@ struct Image16 {
 };
 // Convert a libcamera R16 buffer (10-bit value << 6, LSB zero padding) with the given stride in bytes.
 Image16 from_r16(const uint8_t* buf, int width, int height, size_t stride_bytes);
-// Turn the image clockwise by deg (0, 90, 180 or 270; anything else throws std::invalid_argument). 90/270 swap width and height.
-Image16 rotate_cw(const Image16& in, int deg);
 }

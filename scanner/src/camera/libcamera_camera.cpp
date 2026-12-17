@@ -38,7 +38,6 @@ std::string LibcameraCamera::id() const { return cam_->id(); }
 std::string LibcameraCamera::tag() const { return "cam" + std::to_string(index_) + " (" + cam_->id() + ")"; }
 
 void LibcameraCamera::start(const CameraSettings& s) {
-  rotate_deg_ = s.rotate_deg;
   if (started_) stop();
   try {
     config_ = cam_->generateConfiguration({lc::StreamRole::Raw});
@@ -200,7 +199,7 @@ std::optional<Frame> LibcameraCamera::convert(const Done& d) {
     try {
       if (!m.addr || stride_ < size_t(width_) * 2 || m.length < need) throw HardwareError(tag() + ": invalid buffer mapping");
       dmabuf_sync(m.fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-      img = rotate_cw(from_r16(m.addr, width_, height_, stride_), rotate_deg_);
+      img = from_r16(m.addr, width_, height_, stride_);
       dmabuf_sync(m.fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
     } catch (...) {
       requeue(d.req);

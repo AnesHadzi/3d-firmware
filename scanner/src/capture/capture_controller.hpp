@@ -19,11 +19,12 @@ public:
   void start_cameras();   // starts both cameras (gain from cfg)
   // Starts pulses, collects n pairs, stops pulses. Throws CaptureError after 2n+5 pulse periods without n pairs,
   // or naming the camera that delivered nothing within frame_timeout_ms. Laser/LED states are not changed here.
-  GrabResult grab(int n);
+  GrabResult grab(int n, double exposure_us = 0);   // exposure_us 0 = cfg.exposure_us
   // Continuous capture for scan: starts pulses and hands every pair to on_pair until it returns false or all_off()
-  // is called (then throws CaptureError("shutting down")). Laser/LED are not touched (they are not controlled yet).
+  // is called (then throws CaptureError("shutting down")). With laser = true the laser is on from before the first
+  // pulse until the stream ends, however it ends; the LED is not touched.
   // Throws CaptureError if a camera delivers nothing within frame_timeout_ms (at start or later).
-  PairerStats stream(const std::function<bool(StereoPair&&)>& on_pair);
+  PairerStats stream(const std::function<bool(StereoPair&&)>& on_pair, bool laser = false, double exposure_us = 0);   // exposure_us 0 = cfg.exposure_us
   StereoPair snapshot(bool laser, bool led);
   std::filesystem::path calib_pair(Session& s);
   // N laser-on, N laser-off, N LED pairs (N = cfg.frames_per_set unless n > 0). Returns saved folders.
@@ -34,7 +35,7 @@ public:
 private:
   void switch_off() noexcept;                 // all off without latching (end of each action)
   void set_pins(bool laser, bool led);        // stops pulses, then sets pins; throws if shut down
-  void start_pulses();                        // throws if shut down
+  void start_pulses(double exposure_us = 0);                        // throws if shut down
   void stop_pulses() noexcept;
   void check_running() const;                 // throws CaptureError("shutting down") once latched
   Camera &c0_, &c1_; PulseSource& pulses_; OutputPin &laser_, &led_; CaptureConfig cfg_;

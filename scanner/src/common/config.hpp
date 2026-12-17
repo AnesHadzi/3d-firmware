@@ -4,10 +4,9 @@
 #include "laser/peaks.hpp"
 namespace scanner {
 struct CaptureConfig {
-  double exposure_us = 2000; double gain = 1.0; double fps = 10; int frames_per_set = 3;
+  double exposure_us = 8000; double calib_exposure_us = 10000; double calib_gain = 1.0; double gain = 6.0; double fps = 10; int frames_per_set = 3;
   int pair_tolerance_us = 1000; int frame_timeout_ms = 2000; bool led_for_calib = false;
   double min_free_gb = 1.0;
-  int rotate_deg = 0;   // camera output turned clockwise: 0, 90, 180 or 270 (both cameras)
   std::string sessions_dir = "/var/lib/scanner/sessions";
   std::string calib_dir = "/var/lib/scanner/calib";
   std::string libcamera_config = "/etc/scanner/libcamera-timeout.yaml";
@@ -23,19 +22,36 @@ struct BoardConfig {
   std::string dictionary = "DICT_4X4_1000"; bool legacy_pattern = false;
 };
 struct CalibLimits {
-  double max_cam_rms_px = 0.3, max_stereo_rms_px = 0.5, axis_angle_deg = 60.0, axis_angle_tol_deg = 5.0;
+  double max_cam_rms_px = 0.3, max_stereo_rms_px = 0.5, axis_angle_deg = 24.0, axis_angle_tol_deg = 5.0;
   double min_coverage = 0.75; int min_corners = 12; int min_images_per_cam = 10; int min_pairs = 8;
   double outlier_factor = 3.0;
 };
 struct ProfileConfig {
-  LineAxis line_axis = LineAxis::Cols; double match_radius_px = 3.0; double plane_reject_sigma = 3.0;
+  LineAxis line_axis = LineAxis::Rows; double match_radius_px = 3.0; double plane_reject_sigma = 3.0;
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
 // Web UI. bench: the Preview page (live views, focusing) and its API; on for prototypes, off in shipped scanners.
 struct WebConfig { bool bench = true; };
+// Turntable pose from the white dots on its bevel (scan: points leave the Pi in the turntable's frame).
+// The geometry numbers are the printed disc's CAD values; `turntable-calib` refines every dot from one turn.
+struct TurntableConfig {
+  bool enabled = true;                // use the pose when calib.json holds a turntable calibration (else rig-frame points)
+  int dots = 72, index_every = 18;    // dots on the bevel, every index_every-th is the larger index dot
+  double ring_radius_mm = 87.5, ring_z_mm = -2.5, dot_radius_mm = 2.0, index_radius_mm = 2.75, bevel_deg = 45;
+  double min_contrast = 4;            // counts a dot must rise above its surroundings (measured: about 5 at 2 ms, 30 at 10 ms, no lamp)
+  double exposure_us = 10000, gain = 6.0;   // turntable-calib: the dots need light, the camera board does not (own settings)
+  double wobble_smooth_s = 0.4;   // scan: tilt and shift of the disc are smoothed over about this many seconds (in the disc's frame), only the turn is fitted each frame (0 = off)
+  double merge_radius_mm = 0.4;   // while a scan runs, a point within this distance (mm, turntable frame) of an earlier one is merged into it: their weighted mean (0 = off)
+  double crop_radius_mm = 100, crop_z_min_mm = -1, crop_z_max_mm = 250;   // points outside this cylinder over the disc are dropped (desk, stand, far single-camera outliers)
+  int min_dots = 8;                   // dots over both cameras for a pose
+  double motion_margin_px = 16;       // search window beyond the dot's size: what the pose prediction may be off
+  double sigma_px = 0.15;             // assumed noise of a dot center (weights, reported uncertainty)
+  double calib_min_turn_deg = 340;    // turntable-calib stops after this much turn
+  double calib_max_seconds = 180;     // ... or this long
+};
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;
-  WebConfig web;
+  WebConfig web; TurntableConfig turntable;
 };
 // Throws ConfigError naming the file and the key. Missing keys keep defaults; unknown keys are errors.
 Config load_config(const std::filesystem::path& file);

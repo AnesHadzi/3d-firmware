@@ -82,15 +82,24 @@ Config load_config(const std::filesystem::path& file) {
   Reader top(root, "", name);
   {
     auto r = top.section("capture"); auto& x = c.capture;
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("fps", x.fps);
+    r.get("exposure_us", x.exposure_us); r.get("calib_exposure_us", x.calib_exposure_us); r.get("calib_gain", x.calib_gain); r.get("gain", x.gain); r.get("fps", x.fps);
     r.get("frames_per_set", x.frames_per_set); r.get("pair_tolerance_us", x.pair_tolerance_us);
     r.get("frame_timeout_ms", x.frame_timeout_ms); r.get("led_for_calib", x.led_for_calib);
     r.get("min_free_gb", x.min_free_gb); r.get("sessions_dir", x.sessions_dir);
     r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config);
-    r.get("rotate_deg", x.rotate_deg);
+    int removed = 0; r.get("rotate_deg", removed);   // removed in 0.2.20; config files from before still carry it
     r.finish();
-    if (x.rotate_deg != 0 && x.rotate_deg != 90 && x.rotate_deg != 180 && x.rotate_deg != 270)
-      throw ConfigError(name + ": capture.rotate_deg must be 0, 90, 180 or 270");
+  }
+  {
+    auto r = top.section("turntable"); auto& x = c.turntable;
+    r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
+    r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
+    r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("merge_radius_mm", x.merge_radius_mm); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds);
+    r.finish();
+    if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
+      throw ConfigError(name + ": turntable needs dots >= 12, min_dots >= 6, sigma_px > 0 and motion_margin_px > 0");
   }
   {
     auto r = top.section("io"); auto& x = c.io;
@@ -124,7 +133,8 @@ Config load_config(const std::filesystem::path& file) {
     r.get("far_peak_ratio", x.far_peak_ratio); r.get("max_asymmetry", x.max_asymmetry);
     r.get("asym_slack", x.asym_slack); r.get("max_run", x.max_run);
     r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}});
-    r.get("auto_fwhm", x.auto_fwhm); r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
+    r.get("auto_fwhm", x.auto_fwhm); r.get("reject_saturated", x.reject_saturated); r.get("roi_margin_px", x.roi_margin_px);
+    r.get("roi_z_min_mm", x.roi_z_min_mm); r.get("roi_z_max_mm", x.roi_z_max_mm); r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
     r.finish();
   }
   {

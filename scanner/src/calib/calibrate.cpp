@@ -165,6 +165,8 @@ CalibResult calibrate_stereo(const std::vector<CalibInput>& inputs, const BoardC
       if (r.views[i].used0) c0.push_back(d0[i].corners);
       if (r.views[i].used1) c1.push_back(d1[i].corners);
     }
+    for (const auto& v : c0) r.pts0.insert(r.pts0.end(), v.begin(), v.end());
+    for (const auto& v : c1) r.pts1.insert(r.pts1.end(), v.begin(), v.end());
     r.coverage0 = coverage(c0, f0.cam.size);
     r.coverage1 = coverage(c1, f1.cam.size);
   }

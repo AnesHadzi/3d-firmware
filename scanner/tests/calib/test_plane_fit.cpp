@@ -88,6 +88,11 @@ std::vector<std::pair<Peaks, Peaks>> five_stops(const Rig& rig, const std::funct
   }
   return stops;
 }
+ProfileConfig cols_cfg() {   // the synthetic peaks here are one per column
+  ProfileConfig c;
+  c.line_axis = LineAxis::Cols;
+  return c;
+}
 }  // namespace
 
 TEST(PlaneFit, RecoversPlaneFromFiveStops) {
@@ -95,7 +100,7 @@ TEST(PlaneFit, RecoversPlaneFromFiveStops) {
   int total = 0;
   const auto stops = five_stops(rig, [](double) { return 0.0; }, &total);
   ASSERT_GE(total, 300);
-  const PlaneFitReport r = fit_laser_plane(rig.model, stops, ProfileConfig{});
+  const PlaneFitReport r = fit_laser_plane(rig.model, stops, cols_cfg());
   const Plane t = true_plane(rig);
   const double sgn = r.plane.n.dot(t.n) < 0 ? -1.0 : 1.0;
   std::printf("%sgenerated %d points, fitted %d\n", r.text.c_str(), total, r.n_points);
@@ -115,9 +120,9 @@ TEST(PlaneFit, TooFewPointsThrows) {
   const auto stop = make_stop(rig, 0, 0.1, 30, [](double) { return 0.0; }, &n);
   ASSERT_LT(n, 100);
   ASSERT_GT(n, 5);
-  try { fit_laser_plane(rig.model, {stop}, ProfileConfig{}); FAIL(); }
+  try { fit_laser_plane(rig.model, {stop}, cols_cfg()); FAIL(); }
   catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find("100"), std::string::npos) << e.what(); }
-  EXPECT_THROW(fit_laser_plane(rig.model, {}, ProfileConfig{}), CalibError);
+  EXPECT_THROW(fit_laser_plane(rig.model, {}, cols_cfg()), CalibError);
 }
 
 TEST(PlaneFit, BentSheetGivesSmileWarning) {
@@ -126,7 +131,7 @@ TEST(PlaneFit, BentSheetGivesSmileWarning) {
   // Quadratic along the line, 0.1 mm at the ends (Y = +-60 mm).
   const auto stops = five_stops(rig, [](double y) { return 0.1 * (y / 60.0) * (y / 60.0); }, &total);
   ASSERT_GE(total, 300);
-  const PlaneFitReport r = fit_laser_plane(rig.model, stops, ProfileConfig{});
+  const PlaneFitReport r = fit_laser_plane(rig.model, stops, cols_cfg());
   std::printf("%s", r.text.c_str());
   EXPECT_TRUE(r.smile_warning);
   EXPECT_NE(r.text.find("smile"), std::string::npos);

@@ -2,6 +2,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/calib_report.hpp"
 #include "calib/calibrate.hpp"
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
@@ -48,6 +49,7 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   const fs::path report = out_dir / "calib_report.txt";
   if (views.empty()) {
     write_text_file(report, header + "ERROR: no *_calib_* pairs in the session\n");
+    write_text_file(out_dir / "calib_report.json", calib_report_json(CalibResult{}, "no calibration pairs in the session").dump() + "\n");
     std::cerr << "scanner: calibrate: no *_calib_* pairs in " << session.dir().string() << " (report: " << report.string() << ")\n";
     return kExitCalib;
   }
@@ -57,6 +59,7 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
     r = calibrate_stereo(views, cfg.board, cfg.limits, &partial);
   } catch (const CalibError& e) {
     write_text_file(report, header + format_report(partial) + "\nERROR: " + e.what() + "\n");
+    write_text_file(out_dir / "calib_report.json", calib_report_json(partial, e.what()).dump() + "\n");
     std::cout << format_report(partial);
     std::cerr << "scanner: calibrate failed: " << e.what() << " (report: " << report.string() << ")\n";
     return kExitCalib;
@@ -75,6 +78,7 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   const fs::path cf = calib_file(cfg);
   save_calib(cf, c);
   write_text_file(report, header + format_report(r) + "\ncalib.json: " + cf.string() + "\n");
+  write_text_file(out_dir / "calib_report.json", calib_report_json(r, "").dump() + "\n");
   std::cout << format_report(r);
   std::cout << "wrote " << cf.string() << " (report and overlays in " << out_dir.string() << ")\n";
   std::cout << "laser plane cleared: run 'scanner fit-plane <session>' again\n";

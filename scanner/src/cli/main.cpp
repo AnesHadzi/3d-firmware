@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
   SnapshotOptions snap;
   double exp_us = 0, gain = 0;
   std::string snap_out = snap.out.string();
-  auto* snapshot = app.add_subcommand("snapshot", "One pair -> <out>/snapshot_cam{0,1}.png (8-bit, rotated) + stats");
+  auto* snapshot = app.add_subcommand("snapshot", "One pair -> <out>/snapshot_cam{0,1}.png (8-bit) + stats");
   auto* o_exp = snapshot->add_option("--exp-us", exp_us, "Exposure in us (default from config)");
   auto* o_gain = snapshot->add_option("--gain", gain, "Analogue gain (default from config)");
   snapshot->add_flag("--laser", snap.laser, "Laser on");
@@ -78,6 +78,8 @@ int main(int argc, char** argv) {
   scan->add_option("--max-points", scan_max_points, "The scan ends by itself at this many points (RAM limit)")->capture_default_str();
   bool scan_bench = false;
   scan->add_flag("--bench", scan_bench, "Only grab and pair frames, print the rate (capture limit)");
+
+  auto* tt_calib = app.add_subcommand("turntable-calib", "Turntable dot table and axis from one hand-turned revolution of the empty disc -> calib.json");
 
   ServeOptions serve_opt;
   std::string web_root = serve_opt.web_root.string(), three_root = serve_opt.three_root.string();
@@ -135,6 +137,7 @@ int main(int argc, char** argv) {
                           o_ss_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (fit_plane->parsed()) return run_fit_plane(cfg, session_dir);
+    if (tt_calib->parsed()) return run_turntable_calib(cfg);
     if (scan->parsed()) return run_scan(cfg, scan_out, scan_bench, scan_max_points);
     if (profile->parsed())
       return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);

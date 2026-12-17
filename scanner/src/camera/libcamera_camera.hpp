@@ -49,7 +49,6 @@ private:
   std::map<const libcamera::FrameBuffer*, Mapping> planes_;   // plane 0 address per buffer
   std::vector<std::pair<void*, size_t>> mmaps_;                // one per distinct dmabuf fd
   int width_ = 0, height_ = 0; size_t stride_ = 0;
-  int rotate_deg_ = 0;                      // from CameraSettings, applied to every frame
   bool started_ = false, streaming_ = false;
   int64_t last_seq_ = -1;                   // guarded by m_ (completion order)
   long gaps_ = 0, gaps_reported_ = 0;       // frames missing in the sequence (guarded by m_)

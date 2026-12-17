@@ -12,6 +12,7 @@ void FakePulseSource::start(double fps, double exposure_us) {
   if (!(fps > 0) || !std::isfinite(fps)) throw HardwareError("invalid frame rate " + std::to_string(fps));
   if (!(exposure_us < 1e6 / fps - 100.0)) throw HardwareError("exposure must be < period - 100 us");
   stop();
+  last_exposure_us_ = exposure_us;
   { std::lock_guard<std::mutex> l(m_); stop_req_ = false; }
   running_ = true;
   ++starts_;

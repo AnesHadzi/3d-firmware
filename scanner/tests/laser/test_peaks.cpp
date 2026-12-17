@@ -30,6 +30,7 @@ PeakParams params_from(const json& j) {
   p.far_peak_ratio = j["far_peak_ratio"]; p.max_asymmetry = j["max_asymmetry"];
   p.asym_slack = j["asym_slack"]; p.max_run = j["max_run"]; p.auto_fwhm = j["auto_fwhm"];
   p.sat_level = j["sat_level"];
+  p.reject_saturated = true;   // what the Python reference does
   p.sat_max_fwhm = j["sat_max_fwhm"].is_null() ? NAN : j["sat_max_fwhm"].get<double>();
   const std::string m = j["method"];
   p.method = m == "gauss3" ? PeakMethod::Gauss3 : m == "auto" ? PeakMethod::Auto : PeakMethod::Centroid;
@@ -158,4 +159,42 @@ TEST(Peaks, LineAtTheThresholdIsNoLaserAndKeepsTheFirstBrightestPixel) {
   const Image16 off = on;                  // the same picture as background: the difference is zero everywhere
   const Peaks d = find_peaks(on, &off, p, LineAxis::Rows);
   for (int i = 0; i < 3; ++i) EXPECT_EQ(d.reason[i], Reason::NoLaser);
+}
+
+TEST(Peaks, RoiKeepsALineThatAnotherBrightSpotWouldSplit) {
+  Image16 im(400, 20, 30);
+  for (int y = 0; y < 20; ++y) {
+    for (int dx = -2; dx <= 2; ++dx) im.at(100 + dx, y) = 800 - 100 * std::abs(dx);
+    for (int dx = -2; dx <= 2; ++dx) im.at(300 + dx, y) = 800 - 100 * std::abs(dx);   // a dot, a reflection
+  }
+  PeakParams p;
+  Peaks whole = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (size_t i = 0; i < whole.size(); ++i) EXPECT_EQ(whole.reason[i], Reason::Split);
+  LaserRoi roi{std::vector<int>(20, 60), std::vector<int>(20, 160)};
+  Peaks cut = find_peaks(im, nullptr, p, LineAxis::Rows, &roi);
+  for (size_t i = 0; i < cut.size(); ++i) {
+    EXPECT_EQ(cut.reason[i], Reason::Ok);
+    EXPECT_NEAR(cut.pos[i], 100.0, 1e-6);
+    EXPECT_EQ(cut.col[i], 100);
+  }
+  roi.hi[3] = roi.lo[3];   // an empty range: no laser in that row
+  EXPECT_EQ(find_peaks(im, nullptr, p, LineAxis::Rows, &roi).reason[3], Reason::NoLaser);
+}
+
+TEST(Peaks, ClippedLineIsKeptAndCenteredByItsEdges) {
+  Image16 im(200, 10, 30);
+  for (int y = 0; y < 10; ++y)
+    for (int x = 0; x < 200; ++x) {   // a clipped line: flat 1023 from 100 to 102, slopes of 700 around it
+      const double d = x < 100 ? 100 - x : x > 102 ? x - 102 : 0;
+      im.at(x, y) = uint16_t(std::clamp(1023.0 - 700.0 * d, 30.0, 1023.0));
+    }
+  PeakParams p;
+  p.reject_saturated = true;
+  for (size_t i = 0; i < 10; ++i) EXPECT_EQ(find_peaks(im, nullptr, p, LineAxis::Rows).reason[i], Reason::Saturated);
+  p.reject_saturated = false;
+  Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (size_t i = 0; i < 10; ++i) {
+    EXPECT_EQ(pk.reason[i], Reason::Ok);
+    EXPECT_NEAR(pk.pos[i], 101.0, 0.3);
+  }
 }

@@ -86,21 +86,20 @@ TEST(Preview, SharpnessRanksSharpAboveFlat) {
   EXPECT_EQ(sharpness(Image16(2, 2, 5)), 0.0);   // too small: no crash
 }
 
-TEST(Preview, ViewIsHalfSizeRotatedWithClippedRed) {
+TEST(Preview, ViewIsHalfSizeWithClippedRed) {
   Image16 img(60, 40, 400);
   for (int y = 0; y < 40; ++y)
     for (int x = 0; x < 4; ++x) img.at(x, y) = 1023;   // clipped band at the sensor's left edge
   const cv::Mat g = preview_view(img);   // default: plain gray, no marking
   ASSERT_EQ(g.type(), CV_8UC1);
-  EXPECT_EQ(g.at<uint8_t>(0, 10), 255);
-  EXPECT_EQ(g.at<uint8_t>(15, 10), 100);
+  EXPECT_EQ(g.at<uint8_t>(10, 0), 255);   // clipped band at the left edge (row 10, column 0)
+  EXPECT_EQ(g.at<uint8_t>(10, 15), 100);
   const cv::Mat v = preview_view(img, true);
   ASSERT_EQ(v.type(), CV_8UC3);
-  EXPECT_EQ(v.cols, 20);   // rotated: width = sensor height / 2
-  EXPECT_EQ(v.rows, 30);
-  // Rotated 90 deg clockwise: the sensor's left column becomes the top row.
-  const cv::Vec3b top = v.at<cv::Vec3b>(0, 10), mid = v.at<cv::Vec3b>(15, 10);
-  EXPECT_EQ(top, cv::Vec3b(0, 0, 255));
+  EXPECT_EQ(v.cols, 30);   // not rotated: half the sensor size
+  EXPECT_EQ(v.rows, 20);
+  const cv::Vec3b left = v.at<cv::Vec3b>(10, 0), mid = v.at<cv::Vec3b>(10, 15);
+  EXPECT_EQ(left, cv::Vec3b(0, 0, 255));
   EXPECT_EQ(mid, cv::Vec3b(100, 100, 100));
 }
 
@@ -199,4 +198,16 @@ TEST(Preview, SilentCameraIsReported) {
   const std::string err = r.run_until([] { return false; }, 5000ms);
   EXPECT_NE(err.find("no frames from cam1"), std::string::npos) << err;
   EXPECT_FALSE(r.pulses.running());
+}
+
+TEST(Preview, ZoomShowsTheMiddleQuarterAtFullResolution) {
+  Image16 img(60, 40, 400);
+  img.at(30, 20) = 800;   // the sensor's middle pixel
+  const cv::Mat z = preview_view(img, false, true);
+  ASSERT_EQ(z.cols, 30);
+  ASSERT_EQ(z.rows, 20);
+  EXPECT_EQ(z.at<uint8_t>(10, 15), 200);   // sensor (30, 20) -> view (15, 10), not averaged with its neighbors
+  EXPECT_EQ(z.at<uint8_t>(10, 14), 100);
+  const cv::Mat c = preview_view(img, true, true);
+  ASSERT_EQ(c.type(), CV_8UC3);
 }

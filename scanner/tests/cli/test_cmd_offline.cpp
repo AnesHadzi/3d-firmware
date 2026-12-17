@@ -242,14 +242,16 @@ TEST(CliOffline, CalibrateWritesCalibWithNullPlane) {
   EXPECT_FALSE(c.laser_plane.has_value());
   EXPECT_NEAR(c.baseline_mm, cv::norm(rig.model.T), 1.0);
   // Report and overlays in <calib_dir>/<timestamp>/, previous calib.json kept.
-  int reports = 0, overlays = 0, kept = 0;
+  int reports = 0, report_json = 0, overlays = 0, kept = 0;
   for (const auto& e : fs::recursive_directory_iterator(cfg.capture.calib_dir)) {
     const std::string n = e.path().filename().string();
     reports += n == "calib_report.txt";
     overlays += n.rfind("overlay_", 0) == 0;
-    kept += n.rfind("calib_", 0) == 0 && e.path().extension() == ".json";
+    report_json += n == "calib_report.json";
+    kept += n.rfind("calib_", 0) == 0 && e.path().extension() == ".json" && n != "calib_report.json";
   }
   EXPECT_EQ(reports, 1);
+  EXPECT_EQ(report_json, 1);   // the same report for the web UI
   EXPECT_EQ(overlays, 28);
   EXPECT_EQ(kept, 1);
 }

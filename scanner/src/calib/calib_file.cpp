@@ -65,6 +65,22 @@ void save_calib(const fs::path& file, const CalibFile& c) {
   } else {
     j["laser_plane"] = nullptr;
   }
+  if (c.turntable) {
+    const TurntableCalib& t = *c.turntable;
+    json dots = json::array();
+    for (const TableDot& d : t.table.dots)
+      dots.push_back({d.X[0], d.X[1], d.X[2], d.n[0], d.n[1], d.n[2], d.radius, d.large ? 1 : 0});
+    j["turntable"] = {{"dots", dots}, {"axis_R", mat_json(t.rig_from_axis.R)},
+                      {"axis_t", {t.rig_from_axis.t[0], t.rig_from_axis.t[1], t.rig_from_axis.t[2]}},
+                      {"ring_radius_mm", t.ring_radius_mm}, {"rms_px", t.rms_px}, {"frames", t.frames},
+                      {"turn_deg", t.turn_deg}, {"tilt_std_deg", t.tilt_std_deg}, {"shift_std_mm", t.shift_std_mm},
+                      {"rms_raw_px", t.rms_raw_px}, {"dot_sights", t.dot_sights}, {"date", t.date}};
+    json fl = json::array();
+    for (const ResidualField& f : t.field)
+      fl.push_back({{"valid", f.valid}, {"cx", f.cx}, {"cy", f.cy}, {"scale", f.scale},
+                    {"cu", std::vector<double>(f.cu, f.cu + ResidualField::N)}, {"cv", std::vector<double>(f.cv, f.cv + ResidualField::N)}});
+    j["turntable"]["field"] = fl;
+  }
   std::error_code ec;
   if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
   const fs::path tmp = file.string() + ".tmp";
@@ -123,6 +139,38 @@ CalibFile load_calib(const fs::path& file) {
       c.plane_date = lp.value("date", "");
       c.laser_plane = p;
     }
+    if (j.contains("turntable") && !j.at("turntable").is_null()) {
+      const auto& t = j.at("turntable");
+      TurntableCalib tc;
+      for (const auto& a : t.at("dots")) {
+        if (!a.is_array() || a.size() != 8) throw std::runtime_error("turntable dot needs 8 numbers");
+        TableDot d;
+        d.X = cv::Vec3d(a.at(0).get<double>(), a.at(1).get<double>(), a.at(2).get<double>());
+        d.n = cv::Vec3d(a.at(3).get<double>(), a.at(4).get<double>(), a.at(5).get<double>());
+        d.radius = a.at(6).get<double>();
+        d.large = a.at(7).get<int>() != 0;
+        tc.table.dots.push_back(d);
+      }
+      tc.rig_from_axis.R = mat_from(t.at("axis_R"));
+      const auto& at = t.at("axis_t");
+      tc.rig_from_axis.t = cv::Vec3d(at.at(0).get<double>(), at.at(1).get<double>(), at.at(2).get<double>());
+      tc.ring_radius_mm = t.value("ring_radius_mm", 0.0); tc.rms_px = t.value("rms_px", 0.0);
+      tc.frames = t.value("frames", 0); tc.turn_deg = t.value("turn_deg", 0.0);
+      tc.tilt_std_deg = t.value("tilt_std_deg", 0.0); tc.shift_std_mm = t.value("shift_std_mm", 0.0);
+      tc.date = t.value("date", "");
+      tc.rms_raw_px = t.value("rms_raw_px", 0.0);
+      if (t.contains("dot_sights")) tc.dot_sights = t.at("dot_sights").get<std::vector<int>>();
+      if (t.contains("field") && t.at("field").is_array() && t.at("field").size() == 2)
+        for (int ci = 0; ci < 2; ++ci) {
+          const auto& f = t.at("field").at(size_t(ci));
+          ResidualField& o = tc.field[ci];
+          o.valid = f.value("valid", false); o.cx = f.value("cx", 728.0); o.cy = f.value("cy", 544.0); o.scale = f.value("scale", 1000.0);
+          const auto cu = f.at("cu").get<std::vector<double>>(), cv = f.at("cv").get<std::vector<double>>();
+          if (cu.size() != size_t(ResidualField::N) || cv.size() != size_t(ResidualField::N)) throw std::runtime_error("turntable field needs 7 numbers");
+          for (int k = 0; k < ResidualField::N; ++k) { o.cu[k] = cu[size_t(k)]; o.cv[k] = cv[size_t(k)]; }
+        }
+      c.turntable = tc;
+    }
     return c;
   } catch (const CalibError&) {
     throw;
@@ -136,6 +184,6 @@ void require_frame_size(const CalibFile& c, cv::Size cam0, cv::Size cam1) {
     if (cams[i].first->size != cams[i].second)
       throw CalibError("calibration is for cam" + std::to_string(i) + " frames of " + std::to_string(cams[i].first->size.width) + "x" +
                        std::to_string(cams[i].first->size.height) + ", the camera now delivers " + std::to_string(cams[i].second.width) + "x" +
-                       std::to_string(cams[i].second.height) + " (rotate_deg changed?): run calibrate again");
+                       std::to_string(cams[i].second.height) + " : run calibrate again");
 }
 }  // namespace scanner

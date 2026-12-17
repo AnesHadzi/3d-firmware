@@ -82,6 +82,19 @@ pre,.log{margin:6px 0 0;padding:8px 10px;max-height:180px;overflow:auto;backgrou
 
 .kv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:14px;align-items:center;word-break:break-word}
 .kv>span:first-child{color:var(--muted)}
+.cov-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+canvas.cov{width:100%;height:auto;display:block;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chips .c{padding:2px 6px;border-radius:999px;border:1px solid var(--line2);font-family:ui-monospace,monospace;font-size:11px}
+.chips .c.bad{border-color:var(--dangerline);background:var(--dangerbg);color:var(--dangerfg)}
+.chips .c.good{border-color:#245a40;background:var(--okbg);color:var(--okfg)}
+.dotbars{display:flex;align-items:flex-end;gap:1px;height:40px}
+.dotbars i{flex:1;background:var(--accent);min-height:2px;border-radius:1px}
+.dotbars i.weak{background:var(--warn)}
+.rep-table{width:100%;border-collapse:collapse;font-size:12px}
+.rep-table td,.rep-table th{padding:2px 6px;border-top:1px solid var(--line);text-align:right;white-space:nowrap}
+.rep-table td:first-child,.rep-table th:first-child{text-align:left}
+.rep-table td.note{white-space:normal;text-align:left;color:var(--muted)}
 h2+.kv,h2+div>.kv:first-child{margin-top:8px}
 .table-wrap{overflow-x:auto}
 .table{width:100%;min-width:620px;border-collapse:collapse}
@@ -148,9 +161,10 @@ input[type=checkbox]{min-height:auto}
 .pv-ctl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 .pv-ctl input[type=range]{width:140px;min-height:0;padding:0}
 .pv-ctl .mono{min-width:64px;color:var(--text)}
-.pv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.pv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px}
+#view-preview.page{max-width:1700px}   /* wide: each camera view gets up to about 800 px, for focusing */
 .pv-cam{margin:0;display:flex;flex-direction:column;gap:6px}
-.pv-img{position:relative;aspect-ratio:544/728;background:#000;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.pv-img{position:relative;aspect-ratio:728/544;background:#000;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .pv-img img{width:100%;height:100%;object-fit:contain;display:block}
 .pv-img img:not([src]){visibility:hidden}
 .pv-cross{position:absolute;inset:0;pointer-events:none;background:linear-gradient(var(--accent),var(--accent)) center/1px 100% no-repeat,linear-gradient(var(--accent),var(--accent)) center/100% 1px no-repeat;opacity:.7}

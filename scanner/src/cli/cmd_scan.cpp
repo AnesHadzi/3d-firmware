@@ -21,7 +21,13 @@
 #include "common/errors.hpp"
 #include "geometry/ply.hpp"
 #include "laser/peaks.hpp"
+#include "profile/laser_roi.hpp"
+#include "profile/point_merger.hpp"
 #include "profile/profile.hpp"
+#include "turntable/track_config.hpp"
+#include "turntable/tracker.hpp"
+#include <memory>
+#include <optional>
 namespace fs = std::filesystem;
 namespace scanner {
 namespace {
@@ -33,55 +39,104 @@ constexpr double kStatsEverySec = 2.0;   // stats file and progress line while s
 class ScanOutput {
 public:
   explicit ScanOutput(const fs::path& dir) : dir_(dir), ply_(dir / "scan.ply") {}
-  void add(const ProfileResult& r) { ply_.append(r.points); merge_stats(stats_, r.stats); }
+  // Averages as the points arrive (the viewer is sent the merged points). `radius_mm` <= 0: every point is kept.
+  void set_merge(double radius_mm) { if (radius_mm > 0) merger_ = std::make_unique<PointMerger>(radius_mm); else merger_.reset(); }
+  void add(const ProfileResult& r) {
+    if (merger_) {
+      PointMerger::Batch b;
+      merger_->add(r.points, b);
+      ply_.update(b.updated);
+      ply_.append(b.fresh);
+    } else {
+      ply_.append(r.points);
+    }
+    merge_stats(stats_, r.stats);
+  }
   void write_stats(double elapsed_ms) const { write_profile_stats(dir_ / "scan.json", 0, ply_.count(), stats_, elapsed_ms); }
   size_t points() const { return ply_.count(); }
 private:
   fs::path dir_;
   PlyAppender ply_;
   ProfileStats stats_;
+  std::unique_ptr<PointMerger> merger_;
 };
 
-// One long-lived thread that finds the peaks of cam1 while the caller does cam0 (a thread per frame costs at 60 fps).
-class PeakWorker {
+// One long-lived thread that does the per-camera work of cam1 (laser peaks, turntable dots) while the caller does cam0
+// (a thread per frame costs at 60 fps).
+class CamWorker {
 public:
-  PeakWorker(const PeakParams& cfg, LineAxis axis) : cfg_(cfg), axis_(axis), th_([this] { loop(); }) {}
-  ~PeakWorker() {
+  CamWorker() : th_([this] { loop(); }) {}
+  ~CamWorker() {
     { std::lock_guard<std::mutex> l(m_); quit_ = true; }
     cv_.notify_all();
     th_.join();
   }
-  void submit(const Image16& img) {
-    { std::lock_guard<std::mutex> l(m_); img_ = &img; done_ = false; err_ = nullptr; }
+  void submit(std::function<void()> job) {   // the job must stay valid until wait() returns
+    { std::lock_guard<std::mutex> l(m_); job_ = std::move(job); done_ = false; err_ = nullptr; }
     cv_.notify_all();
   }
-  Peaks get() {   // waits for the submitted image
+  void wait() {   // for the submitted job; rethrows what it threw
     std::unique_lock<std::mutex> l(m_);
     cv_.wait(l, [&] { return done_; });
     if (err_) std::rethrow_exception(err_);
-    return std::move(out_);
   }
 private:
   void loop() {
     for (;;) {
-      const Image16* img = nullptr;
+      std::function<void()> job;
       {
         std::unique_lock<std::mutex> l(m_);
-        cv_.wait(l, [&] { return quit_ || img_; });
+        cv_.wait(l, [&] { return quit_ || job_; });
         if (quit_) return;
-        img = std::exchange(img_, nullptr);
+        job = std::exchange(job_, nullptr);
       }
-      Peaks p;
       std::exception_ptr err;
-      try { p = find_peaks(*img, nullptr, cfg_, axis_); } catch (...) { err = std::current_exception(); }
-      { std::lock_guard<std::mutex> l(m_); out_ = std::move(p); err_ = err; done_ = true; }
+      try { job(); } catch (...) { err = std::current_exception(); }
+      { std::lock_guard<std::mutex> l(m_); err_ = err; done_ = true; }
       cv_.notify_all();
     }
   }
-  PeakParams cfg_; LineAxis axis_;
   std::mutex m_; std::condition_variable cv_;
-  const Image16* img_ = nullptr; bool done_ = true, quit_ = false; Peaks out_; std::exception_ptr err_;
+  std::function<void()> job_; bool done_ = true, quit_ = false; std::exception_ptr err_;
   std::thread th_;   // last: starts after the members above exist
+};
+
+// Per-frame turntable pose, one CSV line per frame, plus a small summary file for the web UI and the PC.
+class PoseLog {
+public:
+  explicit PoseLog(const fs::path& dir) : dir_(dir), csv_(dir / "poses.csv") {
+    csv_ << "frame,t_ms,valid,acquired,turn_deg,theta_deg,tilt_deg,tilt_x_deg,tilt_y_deg,shift_x_mm,shift_y_mm,shift_z_mm,rms_px,dots_cam0,dots_cam1,sigma_deg,step_deg\n";
+  }
+  void add(uint32_t frame, double t_ms, const PoseEstimate& e) {
+    char b[320];
+    std::snprintf(b, sizeof b, "%u,%.1f,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%d,%.4f,%.3f\n", frame, t_ms, int(e.valid),
+                  int(e.acquired), e.turn_deg, e.axis.theta_deg, e.axis.tilt_deg, e.axis.tilt_x_deg, e.axis.tilt_y_deg, e.axis.shift_mm[0],
+                  e.axis.shift_mm[1], e.axis.shift_mm[2], e.rms_px, e.n_used[0], e.n_used[1], e.sigma_deg, e.step_deg);
+    csv_ << b;
+    if (e.valid) {
+      ++posed_; last_ = e; max_step_ = std::max(max_step_, std::abs(e.step_deg));
+      if (std::abs(e.step_deg) > 2.5) ++fast_;
+      if (e.acquired) ++acquired_;
+    } else ++no_pose_;
+  }
+  void flush() { csv_.flush(); }
+  void write_summary() {
+    flush();
+    char b[512];
+    std::snprintf(b, sizeof b,
+                  "{\"frames_posed\": %d, \"frames_no_pose\": %d, \"acquisitions\": %d, \"frames_too_fast\": %d, \"max_step_deg\": %.3f, "
+                  "\"turn_deg\": %.3f, \"tilt_deg\": %.4f, \"dots\": %d}\n",
+                  posed_, no_pose_, acquired_, fast_, max_step_, last_.turn_deg, last_.axis.tilt_deg, last_.n_used[0] + last_.n_used[1]);
+    std::ofstream(dir_ / "turntable.json", std::ios::trunc) << b;
+  }
+  int posed() const { return posed_; } int no_pose() const { return no_pose_; }
+  const PoseEstimate& last() const { return last_; }
+  int fast() const { return fast_; }
+  double max_step() const { return max_step_; }
+  int acquisitions() const { return acquired_; }
+private:
+  fs::path dir_; std::ofstream csv_;
+  int posed_ = 0, no_pose_ = 0, acquired_ = 0, fast_ = 0; double max_step_ = 0; PoseEstimate last_;
 };
 
 // Colors for the cloud: one snapshot per camera taken before the sweep. A point takes the gray value of the pixel
@@ -182,6 +237,12 @@ int run_scan_bench(const Config& cfg) {
 }
 }  // namespace
 
+TrackParams smooth_params(const TurntableConfig& c) {   // tilt and shift smoothing is for scans: the calibration measures them
+  TrackParams p = track_params_from(c);
+  p.smooth_s = c.wobble_smooth_s;
+  return p;
+}
+
 int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_points) {
   if (bench) return run_scan_bench(cfg);
   const fs::path cf = calib_file(cfg);
@@ -192,24 +253,43 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
   const CalibFile calib = load_calib(cf);
   if (!calib.laser_plane)
     std::cerr << "warning: no laser plane in " << cf.string() << ": two-camera points only (epipolar search)\n";
+  std::unique_ptr<TurntableTracker> tt;
+  if (cfg.turntable.enabled) {
+    if (calib.turntable) {
+      tt = std::make_unique<TurntableTracker>(calib.model, calib.turntable->table, calib.turntable->rig_from_axis.inverse(),
+                                              smooth_params(cfg.turntable));
+      tt->set_field(calib.turntable->field[0], calib.turntable->field[1]);
+    } else
+      std::cerr << "warning: no turntable calibration in " << cf.string() << " (run turntable-calib): points stay in the rig frame\n";
+  }
   fs::create_directories(out_dir);
   ScanOutput out(out_dir);
+  if (tt) out.set_merge(cfg.turntable.merge_radius_mm);   // points in the turntable's frame repeat as the disc turns
+  std::unique_ptr<PoseLog> poses;
+  if (tt) poses = std::make_unique<PoseLog>(out_dir);
   const auto t0 = clock::now();
   auto elapsed_ms = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
   struct Finish {   // the stats file is written on every exit (error or "shutting down" after a Stop)
-    ScanOutput& o; std::function<double()> ms;
-    ~Finish() { try { o.write_stats(ms()); } catch (...) {} }
-  } finish{out, elapsed_ms};
+    ScanOutput& o; std::function<double()> ms; PoseLog* pl;
+    ~Finish() { try { o.write_stats(ms()); if (pl) pl->write_summary(); } catch (...) {} }
+  } finish{out, elapsed_ms, poses.get()};
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) {
-    // Gray colors for the points: one pair before the sweep (laser and LED stay off; the laser line is not
-    // controllable here, so keep it off the scene while this runs).
+    // Gray colors for the points: one pair before the sweep, laser and LED off. The laser is switched on after it
+    // and stays on until the scan ends.
     const StereoPair snap = ctl.snapshot(false, false);
     require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
     const SnapshotColors colors(snap);
     colors.write_png(out_dir / "snapshot.png");
-    PeakWorker cam1_worker(cfg.peaks, cfg.profile.line_axis);
+    // The laser is a fixed plane: in each row it can only be where that plane meets the working depth.
+    std::optional<LaserRoi> roi0, roi1;
+    if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
+      const PeakParams& pp = cfg.peaks;
+      roi0 = make_laser_roi(calib.model, *calib.laser_plane, 0, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
+      roi1 = make_laser_roi(calib.model, *calib.laser_plane, 1, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
+    }
+    CamWorker cam1_worker;
     uint32_t frame = 0;
-    double peaks_ms = 0, profile_ms = 0, write_ms = 0;   // processing time per stage; their sum above 1000/fps loses frames
+    double peaks_ms = 0, profile_ms = 0, write_ms = 0, find0_ms = 0, find1_ms = 0, obs0_ms = 0, obs1_ms = 0, upd_ms = 0, acq_ms = 0;   // processing time per stage; their sum above 1000/fps loses frames
     auto last_report = clock::now();
     const auto t_start = clock::now();
     std::printf("scan: started\n");
@@ -217,13 +297,53 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     ctl.stream([&](StereoPair&& p) {
       const auto t_a = clock::now();
       // The two cameras are independent: cam1 runs on another core.
-      cam1_worker.submit(p.f1.img);
-      const Peaks pk0 = find_peaks(p.f0.img, nullptr, cfg.peaks, cfg.profile.line_axis);
-      const Peaks pk1 = cam1_worker.get();
+      Peaks pk0, pk1;
+      CamObs dots0, dots1;
+      const bool acquiring = tt && !tt->locked();
+      const Rigid predicted = tt ? tt->predict(p.f0.ts_ns) : Rigid{};
+      cam1_worker.submit([&] {
+        const auto a = clock::now();
+        pk1 = find_peaks(p.f1.img, nullptr, cfg.peaks, cfg.profile.line_axis, roi1 ? &*roi1 : nullptr);
+        const auto b = clock::now();
+        if (tt) dots1 = tt->observe(1, p.f1.img, predicted, acquiring);
+        find1_ms += std::chrono::duration<double, std::milli>(b - a).count();
+        obs1_ms += std::chrono::duration<double, std::milli>(clock::now() - b).count();
+      });
+      const auto a0 = clock::now();
+      pk0 = find_peaks(p.f0.img, nullptr, cfg.peaks, cfg.profile.line_axis, roi0 ? &*roi0 : nullptr);
+      const auto b0 = clock::now();
+      if (tt) dots0 = tt->observe(0, p.f0.img, predicted, acquiring);
+      const auto c0 = clock::now();
+      cam1_worker.wait();
+      const auto u0 = clock::now();
+      PoseEstimate pose;
+      if (tt) pose = tt->update(p.f0.ts_ns, predicted, acquiring, dots0, dots1);
+      {
+        const double u = std::chrono::duration<double, std::milli>(clock::now() - u0).count();
+        upd_ms += u; if (acquiring) acq_ms += u;
+        find0_ms += std::chrono::duration<double, std::milli>(b0 - a0).count();
+        obs0_ms += std::chrono::duration<double, std::milli>(c0 - b0).count();
+      }
       const auto t_b = clock::now();
       ProfileResult r = build_profile(calib.model, calib.laser_plane, pk0, pk1, cfg.profile);
       for (ProfilePoint& pt : r.points) pt.frame = frame;
       colors.apply(r.points);
+      if (tt) {   // into the turntable's frame; a frame without a pose has no place in the cloud
+        poses->add(frame, std::chrono::duration<double, std::milli>(clock::now() - t_start).count(), pose);
+        if (pose.valid) {
+          const Rigid inv = pose.pose.inverse();
+          const TurntableConfig& tc = cfg.turntable;
+          for (ProfilePoint& pt : r.points) {
+            const cv::Vec3d X = inv * cv::Vec3d(pt.X[0], pt.X[1], pt.X[2]);
+            pt.X = cv::Vec3f(float(X[0]), float(X[1]), float(X[2]));
+          }
+          r.points.erase(std::remove_if(r.points.begin(), r.points.end(), [&](const ProfilePoint& pt) {
+            return !(std::hypot(pt.X[0], pt.X[1]) <= tc.crop_radius_mm && pt.X[2] >= tc.crop_z_min_mm && pt.X[2] <= tc.crop_z_max_mm);
+          }), r.points.end());
+        } else {
+          r.points.clear();
+        }
+      }
       const auto t_c = clock::now();
       out.add(r);
       ++frame;
@@ -233,9 +353,26 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
       if (std::chrono::duration<double>(clock::now() - last_report).count() >= kStatsEverySec) {
         last_report = clock::now();
         out.write_stats(elapsed_ms());
+        if (poses) poses->write_summary();
         const double wall = std::chrono::duration<double, std::milli>(clock::now() - t_start).count();
         std::printf("scan: %u frames (%.1f fps), %zu points; per frame: peaks %.1f ms, profile %.1f ms, write %.1f ms, wall %.1f ms\n",
                     frame, frame * 1000.0 / wall, out.points(), peaks_ms / frame, profile_ms / frame, write_ms / frame, wall / frame);
+        std::printf("scan: per frame cam0 find_peaks %.1f dots %.1f ms; cam1 find_peaks %.1f dots %.1f ms; pose update %.1f ms (searching %.1f)\n",
+                    find0_ms / frame, obs0_ms / frame, find1_ms / frame, obs1_ms / frame, upd_ms / frame, acq_ms / frame);
+        if (poses) {
+          const PoseEstimate& e = poses->last();
+          if (poses->posed() == 0) {
+            const auto a = tt->acquire_info();
+            std::printf("scan: turntable dots not found in %d frames, no points kept (blobs %d/%d, stereo pairs %d, ring %d, dots matched %d): light the disc and keep it in view of both cameras\n",
+                        poses->no_pose(), a.blobs0, a.blobs1, a.paired, a.ring, a.matched);
+          }
+          else
+            std::printf("scan: turntable turn %.1f deg, tilt %.3f deg, dots %d+%d, rms %.2f px; frames without pose %d, turned too fast %d\n",
+                        e.turn_deg, e.axis.tilt_deg, e.n_used[0], e.n_used[1], e.rms_px, poses->no_pose(), poses->fast());
+          if (poses->fast() > 0 || poses->no_pose() > 5)
+            std::printf("scan: WARNING the disc turns too fast for the dots (largest step %.1f deg a frame, 2.5 is the limit = %.0f deg/s at %.0f fps), %d re-acquisitions: turn it slower, the cloud is wrong where the lock was lost\n",
+                        poses->max_step(), 2.5 * frame * 1000.0 / wall, frame * 1000.0 / wall, poses->acquisitions());
+        }
         std::fflush(stdout);
       }
       if (out.points() >= max_points) {   // RAM limit: end cleanly, the points so far are kept
@@ -244,7 +381,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
         return false;
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
-    });
+    }, /*laser=*/true);
   });
   return kExitOk;
 }

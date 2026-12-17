@@ -209,6 +209,7 @@
               <label class="pv-ctl">Exposure <input id="pvExp" type="range" min="0" max="300" step="1"><span id="pvExpV" class="mono small"></span></label>
               <label class="pv-ctl">Gain <input id="pvGain" type="range" min="1" max="16" step="0.5" value="1"><span id="pvGainV" class="mono small"></span></label>
               <label class="row gap6 small"><input id="pvCross" type="checkbox" checked> Crosshair</label>
+              <label class="row gap6 small" title="Shows the middle quarter of the sensor at full resolution (1 sensor pixel = 1 screen pixel at 100% browser zoom): the best view for focusing"><input id="pvZoom" type="checkbox"> Zoom 1:1 (center)</label>
               <label class="row gap6 small" title="Pixels at full scale (overexposed) in red"><input id="pvClip" type="checkbox"> Mark overexposed</label>
               <button id="pvSave" class="btn" disabled title="Saves the current pair at full resolution (16-bit PNG) on the SD card">Save frame</button>
             </div>
@@ -256,6 +257,13 @@
           <div class="bar"><div id="poseBar" class="bar-fill"></div></div>
           <div class="row gap8 wrap"><button id="btnPose" class="btn big-btn primary">Capture pose</button><button id="btnCalib" class="btn big-btn">Calibrate</button><button id="btnNewCalib" class="btn big-btn">Start over</button></div>
           <div class="kv"><span>RMS cam0 · cam1 · stereo</span><span id="rmsText" class="mono">–</span></div>
+          <div class="cov-grid">
+            <div><div class="small row between"><span>cam0 covers</span><span id="cov0Text" class="mono">–</span></div><canvas id="cov0" class="cov" width="364" height="272"></canvas></div>
+            <div><div class="small row between"><span>cam1 covers</span><span id="cov1Text" class="mono">–</span></div><canvas id="cov1" class="cov" width="364" height="272"></canvas></div>
+          </div>
+          <div id="covHint" class="muted small"></div>
+          <div id="poseChips" class="chips small"></div>
+          <details class="log-box" id="repBox" hidden><summary id="repSum">Last calibration report</summary><div id="repBody" class="col gap6 small"></div></details>
         </section>
         <section class="panel pad col gap12">
           <div class="row between"><h2>2 · Laser plane</h2><span id="planeStep" class="small">Not done</span></div>
@@ -263,6 +271,14 @@
           <div class="row between mono"><span>Board positions</span><span id="planeCount">0 / 6</span></div>
           <div class="row gap8 wrap"><button id="btnPlanePos" class="btn big-btn primary">Capture position</button><button id="btnFit" class="btn big-btn">Fit plane</button><button id="btnNewPlane" class="btn big-btn">Start over</button></div>
           <div class="kv"><span>Plane residual</span><span id="residualText" class="mono">–</span></div>
+        </section>
+        <section class="panel pad col gap12">
+          <div class="row between"><h2>3 · Turntable</h2><span id="ttStep" class="small">Not done</span></div>
+          <div class="muted small">Empty disc, laser off. Press the button, then turn the disc once by hand, slowly (about 10° per second). Needs step 1. Measures every white dot of the disc and the axis.</div>
+          <div class="row gap8 wrap"><button id="btnTurntable" class="btn big-btn primary">Calibrate turntable</button></div>
+          <div class="kv"><span>Dot error · wobble</span><span id="ttText" class="mono">–</span></div>
+          <div id="ttDetail" class="muted small"></div>
+          <div id="ttDots" class="dotbars" hidden></div>
         </section>
         <div id="calJobBox" class="panel pad col gap6 span-all" hidden>
           <div class="small" id="calJobHead"></div>

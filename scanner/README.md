@@ -1,6 +1,6 @@
 # scanner: device program for the Pi 5
 
-C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardware-triggered stereo pairs from two IMX296 cameras, calibrates the rig, fits the laser plane and writes laser-line profiles as point clouds. Units: mm for 3D, pixels for images, us for exposure, ns for timestamps. Frames are 10-bit values (0-1023) in uint16, full sensor 1456x1088. `capture.rotate_deg` (0, 90, 180, 270, clockwise, both cameras) turns every frame in the camera class before anything else sees it, so stored frames, calibration and peaks all use the turned image (1088x1456 for 90/270; the IMX296 registers can only mirror, not turn by 90 deg). With 0 frames are never rotated. If you change it, check `profile.line_axis`. The rig frame is the cam0 camera frame; stereo extrinsics follow OpenCV: `X_cam1 = R * X_cam0 + T`.
+C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardware-triggered stereo pairs from two IMX296 cameras, calibrates the rig, fits the laser plane and writes laser-line profiles as point clouds. Units: mm for 3D, pixels for images, us for exposure, ns for timestamps. Frames are 10-bit values (0-1023) in uint16, full sensor 1456x1088. Frames are never rotated: the cameras are mounted landscape and the laser line is vertical in the image. The rig frame is the cam0 camera frame; stereo extrinsics follow OpenCV: `X_cam1 = R * X_cam0 + T`.
 
 ## Module map (`src/`)
 | Folder | Role |
@@ -15,6 +15,7 @@ C++20 command-line program (`/usr/bin/scanner` in the image). It captures hardwa
 | `calib/` | ChArUco detection, camera and stereo calibration, laser plane fit, `calib.json` I/O |
 | `geometry/` | Rays, triangulation, plane, PLY writer and reader |
 | `profile/` | Per-stop profile from laser-on minus laser-off pairs |
+| `turntable/` | Turntable pose from the white bevel dots (dot detector, 6-DoF pose solve, tracker, one-turn calibration); the scan moves its points into the turntable's frame with it |
 | `cli/` | Subcommands, signal handling, hardware setup |
 | `web/` | HTTP server for the web UI, owner lock, job runner, projects, network setup (nmcli) |
 
@@ -35,15 +36,16 @@ Everything runs in a container.
 |---|---|
 | `status` | Cameras, trigger mode, PWM (chip, channel state, `export` writable by this user), GPIO, disk, calibration. Read-only. Missing calibration is WARN only |
 | `off` | Laser and LED GPIOs low, PWM channel disabled if it is exported and enabled. Needs no cameras and does not touch `trigger_mode`. **If the laser is on after a crash, run `scanner off`** |
-| `snapshot [--exp-us N] [--gain G] [--laser] [--led] [--out DIR]` | One pair as `DIR/snapshot_cam0.png` and `snapshot_cam1.png` (default `DIR` `/tmp/scanner`), 8-bit (value >> 2), rotated 90 deg clockwise for viewing, plus stats on stdout. Only these previews are rotated; frames stored in sessions never are |
-| `preview [--exp-us N] [--gain G] [--dir DIR] [--save-dir DIR]` | Live views for the web UI's Preview page (shown when `web.bench` is true in `scanner.json`; off in shipped scanners), started by the server as a job, up to 15 fps. Keeps `DIR/cam0.jpg`, `cam1.jpg` (half size, rotated; full-scale pixels red when `mark_clipped` is set) and `stats.json` (sharpness, mean, p99, pair Δt) up to date in `DIR` (default `/dev/shm/scanner-preview`); reads exposure, gain and a save counter from `DIR/control.json`; saves full-resolution 16-bit pairs to `--save-dir` (default `<sessions_dir>/../frames`). Laser and LED stay off. Needs the trigger wired. Stops about 15 s after the page stops fetching views |
+| `snapshot [--exp-us N] [--gain G] [--laser] [--led] [--out DIR]` | One pair as `DIR/snapshot_cam0.png` and `snapshot_cam1.png` (default `DIR` `/tmp/scanner`), 8-bit (value >> 2), sensor orientation (the cameras are mounted landscape), plus stats on stdout |
+| `preview [--exp-us N] [--gain G] [--dir DIR] [--save-dir DIR]` | Live views for the web UI's Preview page (shown when `web.bench` is true in `scanner.json`; off in shipped scanners), started by the server as a job, up to 15 fps. Keeps `DIR/cam0.jpg`, `cam1.jpg` (half size; full-scale pixels red when `mark_clipped` is set) and `stats.json` (sharpness, mean, p99, pair Δt) up to date in `DIR` (default `/dev/shm/scanner-preview`); reads exposure, gain and a save counter from `DIR/control.json`; saves full-resolution 16-bit pairs to `--save-dir` (default `<sessions_dir>/../frames`). Laser and LED stay off. Needs the trigger wired. Stops about 15 s after the page stops fetching views |
 | `session new <name>` / `session list` | Create and select a session / list them (`*` = current) |
 | `calib-pair` | One calibration pair (laser off) into the current session |
 | `stop-set --step K [--n N]` | N laser-on, N laser-off and N LED pairs for stop K |
 | `calibrate <session>` | Stereo calibration into `calib.json` (laser plane cleared) |
 | `fit-plane <session>` | Laser plane from the session's stop-sets, added to `calib.json` |
+| `turntable-calib` | Turn the empty disc once by hand (slowly, about 10 deg/s): every dot's position and the rotation axis are fitted and stored in `calib.json` (`turntable`). Laser off, `turntable.exposure_us` and `turntable.gain`. Needs the camera calibration; redo it after the cameras move (a new `calibrate` drops it). Prints the turn, the dots seen and the rms every second; stops after `turntable.calib_min_turn_deg` |
 | `scan --bench` | Trigger test, no processing: starts the pulses, prints the kernel PWM values (period, duty_cycle, polarity, enable), then reads both cameras for 6 s and reports frames, fps and the gaps between sensor timestamps per camera (gaps of 1, 2, 3 periods = pulses not turned into frames), and how many cam0 frames have a cam1 frame of the same pulse |
-| `scan [--out DIR]` | Continuous scan until stopped (SIGTERM/Ctrl-C, the web Stop button): every stereo pair is triangulated in the rig frame and appended to `DIR/scan.ply` (default `/dev/shm/scanner-scan`: RAM, nothing on the SD card; no filtering; laser and LED are not controlled, move the laser by hand). Before the sweep it takes one snapshot pair; each point gets the gray value of its pixel in that image as `red green blue` (mono: all three equal; an RGB camera will fill them), and `DIR/snapshot.png` is the cam0 image used (stretched from the 1st to the 99.9th percentile). Keep the laser line off the scene while the snapshot is taken (about 1 s after start). `DIR/scan.json` holds the stats (every 2 s and at the end). Needs `calib.json`; without a laser plane only two-camera points. The web server serves it as `GET /files/scan.ply` (snapshot) and `GET /api/scan/stream[?from=N]` (raw 32-byte vertex records as they are produced, ends with the scan job) |
+| `scan [--out DIR]` | Continuous scan until stopped (SIGTERM/Ctrl-C, the web Stop button): every stereo pair is triangulated in the rig frame and appended to `DIR/scan.ply` (default `/dev/shm/scanner-scan`: RAM, nothing on the SD card; no filtering; the laser is switched on after the first snapshot and stays on until the scan ends, also on Stop, error and signals; the LED is not used). Before the sweep it takes one snapshot pair; each point gets the gray value of its pixel in that image as `red green blue` (mono: all three equal; an RGB camera will fill them), and `DIR/snapshot.png` is the cam0 image used (stretched from the 1st to the 99.9th percentile). The snapshot is taken with the laser off. `DIR/scan.json` holds the stats (every 2 s and at the end). Needs `calib.json`; without a laser plane only two-camera points. The web server serves it as `GET /files/scan.ply` (snapshot) and `GET /api/scan/stream[?from=N]` (raw 32-byte vertex records as they are produced, ends with the scan job). With a turntable calibration in `calib.json` (and `turntable.enabled`) every frame also measures the turntable pose from the bevel dots and the points are written in the turntable's frame (x y z of the PLY and of `/api/scan/stream`): a point on the part keeps its coordinates while the disc turns, wobbles or tilts. A frame whose pose was not found has no points (counted). `DIR/poses.csv` has one line per frame (turn, tilt, shift, rms, dots), `DIR/turntable.json` the totals. The disc must not turn faster than about 2.5 deg per frame (60 deg/s at 30 fps): the dots are 5 deg apart and a faster turn can be mistaken for the neighbor dot (`frames_too_fast` counts it). Without the calibration the points stay in the rig frame and a warning is printed |
 | `profile <session> [--step K]` | Profiles per stop. Works without a laser plane (before `fit-plane`): then only two-camera points, with a warning |
 
 Exit codes:
@@ -91,7 +93,7 @@ Only the `scanner` package is updated from the browser, never the OS (full A/B s
 - **Update file** `scanner-<version>.update`: a tar of exactly `manifest.txt` (`format=1`, `package=scanner`, `version`, `arch=arm64`, `sha256` of the package), `manifest.sig` (Ed25519 signature of `manifest.txt`) and `scanner.deb`.
 - **Keys**: `docker/build.sh keygen` once creates the private key in `.keys/update-signing.pem` (gitignored; back it up, every scanner in the field only accepts files signed with it) and `config/update-key.pem` (public, committed, installed as `/usr/share/scanner/update-key.pem`).
 - **Make an update**: bump `project(... VERSION ...)` in `CMakeLists.txt`, then `docker/build.sh update` builds the package and writes `dist/scanner-<version>.update`.
-- **On the scanner**: `POST /api/update` (raw file body, up to 64 MiB; every other body is limited to 64 KiB) stores the file in `/var/lib/scanner/updates/`, runs `/usr/lib/scanner/scanner-update verify` as user `scanner` (signature, checksum, package name, and an offline `apt-get -s` dependency check: an update that needs packages the image lacks is refused), then starts `scanner-update install` as root. The same or an older version is accepted too (the web server always passes `--allow-older`; the tool alone refuses a version that is not newer). It starts the install with `sudo -n systemd-run --unit=scanner-update`, so it outlives the restart of `scanner-web`. The install verifies a private copy again, runs `dpkg -i`, and writes `result.json` and `update.log`; `GET /api/update` shows the version, whether it is installing, the last result and the log. Projects, calibration, settings and Wi-Fi are kept.
+- **On the scanner**: `POST /api/update` (raw file body, up to 64 MiB; every other body is limited to 64 KiB) stores the file in `/var/lib/scanner/updates/`, runs `/usr/lib/scanner/scanner-update verify` as user `scanner` (signature, checksum, package name, and an offline `apt-get -s` dependency check: an update that needs packages the image lacks is refused), then starts `scanner-update install` as root. The same or an older version is accepted too (the web server always passes `--allow-older`; the tool alone refuses a version that is not newer). It starts the install with `sudo -n systemd-run --unit=scanner-update`, so it outlives the restart of `scanner-web`. The install verifies a private copy again, runs `dpkg --force-confold -i` (a changed `/etc/scanner/scanner.json` is kept, never a prompt that aborts the install), and writes `result.json` and `update.log`; `GET /api/update` shows the version, whether it is installing, the last result and the log. Projects, calibration, settings and Wi-Fi are kept.
 - A scanner running a version before 0.2.0 has no updater: flash a new image once.
 
 To run the UI on a Mac without hardware, use the mock API (stdlib Python, canned data, fake running job):
@@ -103,8 +105,10 @@ and open the printed URL. See `web/README.md`.
 ## Config keys (`config/scanner.json`, installed as `/etc/scanner/scanner.json`)
 | Key | Default | Meaning |
 |---|---|---|
-| `capture.exposure_us` | 2000 | Exposure |
-| `capture.gain` | 1.0 | Analogue gain |
+| `capture.exposure_us` | 8000 | Exposure for scan, snapshot and the laser-plane sets. 10 ms so the turntable dots are bright enough; a shorter value gives a sharper laser line and less motion blur, but the dots then need a lamp or more gain. Separate from `calib_exposure_us`, so the two can be tuned apart |
+| `capture.calib_exposure_us` | 10000 | Exposure for the calibration board pairs only (`calib_pair`); the board is static and dark at 2 ms. Must be below the frame period minus 100 us |
+| `capture.gain` | 6.0 | Analogue gain for scan, snapshot, preview and the laser-plane sets |
+| `capture.calib_gain` | 1.0 | Analogue gain for the camera calibration board pairs (the board is a bright screen or print: gain 1 keeps it from clipping) |
 | `capture.fps` | 10 | Trigger rate. The IMX296 accepts a pulse about every 16.6 ms at full frame (60 fps); above that it takes every second pulse. Each camera converts its frames on its own thread, so 60 fps is reached with both cameras |
 | `capture.frames_per_set` | 3 | Pairs per block in a stop-set |
 | `capture.pair_tolerance_us` | 1000 | Max timestamp difference of a pair |
@@ -127,23 +131,38 @@ and open the printed URL. See `web/README.md`.
 | `board.dictionary` | `DICT_4X4_1000` | ArUco dictionary |
 | `board.legacy_pattern` | false | OpenCV legacy ChArUco layout |
 | `limits.max_cam_rms_px` / `limits.max_stereo_rms_px` | 0.3 / 0.5 | RMS limits |
-| `limits.axis_angle_deg` / `limits.axis_angle_tol_deg` | 60 / 5 | Expected angle between camera axes and tolerance |
+| `limits.axis_angle_deg` / `limits.axis_angle_tol_deg` | 24 / 5 | Expected angle between camera axes and tolerance |
 | `limits.min_coverage` | 0.75 | Minimum image coverage of the board poses |
 | `limits.min_corners` | 12 | Minimum ChArUco corners per image |
 | `limits.min_images_per_cam` / `limits.min_pairs` | 10 / 8 | Minimum usable images |
 | `limits.outlier_factor` | 3.0 | Outlier rejection factor |
-| `peaks.threshold` | 160 | Peak threshold (10-bit units) |
+| `peaks.threshold` | 300 | Peak threshold (10-bit units) |
 | `peaks.min_contrast` | 2.0 | Minimum peak contrast |
 | `peaks.second_peak_ratio` / `peaks.split_radius` / `peaks.far_peak_ratio` | 0.5 / 40 / 0.8 | Split-line detection |
 | `peaks.max_asymmetry` / `peaks.asym_slack` | 2.0 / 0.15 | Lopsided-peak rejection |
 | `peaks.max_run` | 40 | Maximum width of a peak run |
-| `peaks.method` | `centroid` | Sub-pixel method |
+| `peaks.method` | `auto` | Sub-pixel method: `centroid`, `gauss3` (log-parabola on 3 pixels), `auto` (gauss3 for lines thinner than `auto_fwhm`, else centroid) |
 | `peaks.auto_fwhm` | 4.0 | FWHM for the automatic window |
 | `peaks.sat_level` / `peaks.sat_max_fwhm` | 1023 / null | Saturation handling |
-| `profile.line_axis` | `cols` | Direction of the laser line in the image (check on the real rig) |
+| `peaks.reject_saturated` | false | Drop thin lines that reach `sat_level` (false: keep them, centered by the half-height edges) |
+| `peaks.roi_margin_px` / `peaks.roi_z_min_mm` / `peaks.roi_z_max_mm` | 40 / 250 / 520 | Scan: search the laser only this far around where the calibrated laser plane meets that depth range (margin <= 0: whole line). Fixed laser plane only |
+| `profile.line_axis` | `rows` | Search direction across the laser line: `rows` = one peak per image row, for a laser line that is vertical in the image (cameras mounted landscape) |
 | `profile.match_radius_px` | 3.0 | Cross-camera match radius |
 | `profile.plane_reject_sigma` | 3.0 | Reject points this far from the plane |
 | `profile.ransac_inlier_mm` / `profile.ransac_iters` | 0.1 / 500 | Plane fit RANSAC |
+| `turntable.enabled` | true | Use the turntable pose in `scan` when `calib.json` has a turntable calibration |
+| `turntable.dots`, `index_every` | 72, 18 | Dots on the bevel; every 18th is the larger index dot (at 0, 90, 180, 270 deg) |
+| `turntable.ring_radius_mm`, `ring_z_mm` | 87.5, -2.5 | CAD ring of the dot centers (z below the top plane); only the start of the calibration, which then fits every dot |
+| `turntable.dot_radius_mm`, `index_radius_mm`, `bevel_deg` | 2.0, 2.75, 45 | Dot sizes and the bevel's normal elevation: predicts the blob size and where its centroid lands |
+| `turntable.min_contrast` | 4 | Counts a dot must rise above its surroundings, measured on a smoothed copy (on the rig without a lamp: about 5 at 2 ms, 30 at 10 ms) |
+| `turntable.min_dots` | 8 | Dots over both cameras needed for a pose |
+| `turntable.motion_margin_px` | 16 | Search window beyond the dot's own size: how far the pose prediction may be off |
+| `turntable.sigma_px` | 0.15 | Assumed noise of a dot center (weights and uncertainty) |
+| `turntable.wobble_smooth_s` | 0.4 | Scan: tilt and shift of the disc are smoothed over about this many seconds (taken in the disc's own frame) and only the turn is fitted every frame. Fitting all six values to 15 to 40 dots each frame gave 0.1 deg and 0.2 mm of noise at standstill. 0 = fit all six every frame (the turntable calibration always does) |
+| `turntable.merge_radius_mm` | 0.4 | While a turntable scan runs, a point within this distance (mm, turntable frame) of an earlier point is merged into it: the mean weighted by 1/FWHM², updated in place as the laser crosses the spot again. Make it larger than the noise of a point, or a disc that stands still keeps adding points. 0 = every point is kept |
+| `turntable.crop_radius_mm`, `crop_z_min_mm`, `crop_z_max_mm` | 100, -1, 250 | A scan keeps only points inside this cylinder over the disc (turntable frame: z = 0 at the disc top, radius from the axis). Drops the desk, the stand and far single-camera outliers (rays nearly parallel to the laser plane) |
+| `turntable.exposure_us`, `gain` | 10000, 6.0 | Exposure and gain of `turntable-calib` only (the dots need light); independent of the camera calibration and of the scan |
+| `turntable.calib_min_turn_deg`, `calib_max_seconds` | 340, 180 | `turntable-calib` ends after this turn or this time |
 
 ## File formats
 ### Session
@@ -172,3 +191,14 @@ and open the printed URL. See `web/README.md`.
 `stepKKK.ply`: binary little-endian, vertex properties `float x, y, z` (mm), `float weight`, `uchar source` (0 = cam0 only, 1 = cam1 only, 2 = both cameras), `uint frame` (pair index within a scan, 0 for `profile`), `float u, v` (cam0 pixel of the point; for a one-camera point from cam1, that camera's pixel), `uchar red, green, blue` (gray from the scan-start snapshot; 0 in `profile` files). `scanner scan` writes the same format to RAM (`scan.ply`) and keeps it valid after every append, so a stopped or killed scan still opens. The header carries `comment source 0=cam0 1=cam1 2=both`; files without it predate these codes (re-run `scanner profile`). A stop with no laser gives a valid empty PLY.
 
 `stepKKK.json`: `step, points, two_cam, one_cam0, one_cam1, rejected_plane, unmatched, plane_drift_mm, gap_mean_mm` (null if not finite), `reasons_cam0` and `reasons_cam1` (counts of `Ok, NoLaser, Split, Lopsided, TooWide, Saturated`), `elapsed_ms`.
+
+## Turntable pose (`src/turntable/`)
+- **Dots.** `refine_blob` finds one dot in a window: background = median of the window border, blob = pixels connected to the brightest spot above half its height, centroid weighted by height (1/50 px on a clean dot). `detect_all` finds every dot in the image on a quarter-size copy (about 1 ms) and is used only to find the turntable (start, or after the dots were lost).
+- **Pose.** `solve_pose` fits the 6 pose parameters of the turntable in the rig frame to the dot centers of both cameras (Levenberg-Marquardt, Huber weights, a rejection pass). The prediction of a blob is the centroid of the dot's projected rim, not its projected center: a dot seen at a slant has a centroid off its center by a fraction of a pixel. About 0.5 ms for 60 dots; in synthetic tests 0.003 deg and 0.004 mm.
+- **Tracking.** Windows are placed at the predicted dot positions (the last pose moved on at the last speed) so a frame costs about 1 ms for both cameras on top of the laser peaks. The windows of cam1 run on the cam1 worker thread. A blob must have the predicted size (this also tells the large index dots from the others).
+- **Finding the turntable.** Blobs of the two cameras are paired by their ray distance, a circle of the known radius is fitted to the 3D points (RANSAC), then every dot position is tried as dot 0 and the one whose predicted dots (and sizes) fit the blobs best wins. The turn is known up to the 90 deg of the index dots; `turn_deg` is counted from the lock.
+- **Calibration.** `TurntableCalibrator` tracks one hand-turned revolution with the CAD table, then alternates (a) every dot fitted from all its sightings with the poses fixed, (b) the table put into its own frame (z = ring normal, origin on the ring center, x through dot 0), (c) the poses fitted again. The mean axis and the wobble around it come from the poses. In synthetic tests the dots end up 0.02 mm from the truth (the CAD table was 0.3 mm off) at 0.06 px rms.
+- **Lost lock.** The four index dots are alike, so a search alone knows the table only up to a quarter turn. After a loss `acquire()` takes, among the hypotheses that score alike, the one nearest to the expected angle (the last angle moved on at the last speed; the disc must have turned less than 45 deg meanwhile), and the turn counter goes on in the same table frame; the first frames after it are predicted with the speed from before. A scan that turns the disc faster than about 2.5 deg a frame (75 deg/s at 30 fps) loses the lock and prints a warning.
+- **Residual field.** The camera model is only known where the board was seen, so a dot far from there is off by a few tenths of a pixel, smoothly with the position (a dot that swaps in or out of the fit then moves the angle). `finish()` fits, per camera, a smooth correction (orders 2 and 3 of the normalized pixel position; constant and linear terms are what a pose change does too) to what the fitted table and poses leave over, repeats the table and pose fit on the corrected pixels, and stores it as `turntable.field` in `calib.json`. The tracker subtracts it from every measured dot. In a synthetic test with a camera model off by 0.4 % focal length and distortion terms the dot error falls from 1.1 px to 0.05 px and the angle wander from 0.031 to 0.001 deg. `rms_raw_px` is the error without it.
+- **Web UI report.** `calib-pair` writes `corners.json` (the board corners found in both images) into every pose folder; `GET /api/calib/coverage` gathers them per camera (4 x 4 cells, the points, corners per pose); `calibrate` writes `calib_report.json` next to `calib_report.txt` (also for a failed run), served by `GET /api/calib/report`. The Calibration page shows both, and the turntable panel the dot sightings, the dot error with and without the field and the wobble.
+- **Frame of the points.** `pose` is rig <- turntable; the scan writes `pose^-1 * X`. `AxisPose` splits the pose against the calibrated axis into the turn about it, the tilt of the disc against it and the sideways shift (`poses.csv`).

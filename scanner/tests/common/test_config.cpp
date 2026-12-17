@@ -36,7 +36,7 @@ TEST(Config, ShippedDefaultFileLoads) {
   Config d;  // shipped file equals compiled-in defaults
   EXPECT_EQ(c.profile.line_axis, d.profile.line_axis);
   EXPECT_TRUE(std::isnan(c.peaks.sat_max_fwhm));
-  EXPECT_EQ(c.peaks.method, PeakMethod::Centroid);
+  EXPECT_EQ(c.peaks.method, PeakMethod::Auto);   // the shipped file turns the Gaussian fit on for thin lines
   EXPECT_EQ(c.capture.sessions_dir, d.capture.sessions_dir);
 }
 TEST(Config, EnumsParse) {
@@ -49,9 +49,7 @@ TEST(Config, WebBench) {
   EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
   EXPECT_FALSE(load_config(write_tmp(R"({"web":{"bench":false}})")).web.bench);
 }
-TEST(Config, RotateDeg) {
-  EXPECT_EQ(load_config(write_tmp("{}")).capture.rotate_deg, 0);
-  EXPECT_EQ(load_config(write_tmp(R"({"capture":{"rotate_deg":90}})")).capture.rotate_deg, 90);
-  EXPECT_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":45}})")), ConfigError);
+TEST(Config, LegacyRotateDegIsIgnored) {   // removed in 0.2.20; config files from before still carry it
+  EXPECT_NO_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":0}})")));
 }
 

@@ -143,7 +143,41 @@ TEST(CalibFile, FrameSizeMustMatchTheCalibration) {
   CalibFile c = sample();
   c.model.cam0.size = c.model.cam1.size = {1456, 1088};
   EXPECT_NO_THROW(require_frame_size(c, {1456, 1088}, {1456, 1088}));
-  try { require_frame_size(c, {1088, 1456}, {1456, 1088}); FAIL(); }   // rotate_deg changed after calibrating
+  try { require_frame_size(c, {1088, 1456}, {1456, 1088}); FAIL(); }   // frame size changed after calibrating
   catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find("calibrate again"), std::string::npos) << e.what(); }
   EXPECT_THROW(require_frame_size(c, {1456, 1088}, {1088, 1456}), CalibError);
+}
+
+TEST(CalibFile, TurntableCalibrationRoundTrips) {
+  CalibFile c = sample();
+  TurntableCalib t;
+  t.table = nominal_table({});
+  t.table.dots[3].X += cv::Vec3d(0.1, -0.2, 0.05);
+  t.rig_from_axis = Rigid{cv::Matx33d(0, -1, 0, 1, 0, 0, 0, 0, 1), cv::Vec3d(1, 2, 250)};
+  t.ring_radius_mm = 87.46; t.rms_px = 0.07; t.frames = 300; t.turn_deg = 361; t.tilt_std_deg = 0.05; t.shift_std_mm = 0.04; t.date = "2026-12-16";
+  t.rms_raw_px = 0.5; t.dot_sights.assign(72, 40); t.dot_sights[5] = 7;
+  t.field[1].valid = true; t.field[1].cx = 700; t.field[1].cu[2] = 0.25; t.field[1].cv[6] = -0.5;
+  c.turntable = t;
+  const auto f = fs::temp_directory_path() / "scanner_calib_tt.json";
+  save_calib(f, c);
+  const CalibFile r = load_calib(f);
+  ASSERT_TRUE(r.turntable.has_value());
+  ASSERT_EQ(r.turntable->table.dots.size(), 72u);
+  EXPECT_NEAR(r.turntable->table.dots[3].X[1], t.table.dots[3].X[1], 1e-9);
+  EXPECT_TRUE(r.turntable->table.dots[18].large);
+  EXPECT_NEAR(r.turntable->rig_from_axis.t[2], 250, 1e-9);
+  EXPECT_NEAR(r.turntable->turn_deg, 361, 1e-9);
+  EXPECT_FALSE(r.turntable->field[0].valid);
+  EXPECT_TRUE(r.turntable->field[1].valid);
+  EXPECT_NEAR(r.turntable->field[1].cu[2], 0.25, 1e-12);
+  EXPECT_NEAR(r.turntable->field[1].cv[6], -0.5, 1e-12);
+  EXPECT_NEAR(r.turntable->field[1].cx, 700, 1e-12);
+  EXPECT_NEAR(r.turntable->rms_raw_px, 0.5, 1e-12);
+  ASSERT_EQ(r.turntable->dot_sights.size(), 72u);
+  EXPECT_EQ(r.turntable->dot_sights[5], 7);
+  fs::remove(f);
+  c.turntable.reset();
+  save_calib(f, c);
+  EXPECT_FALSE(load_calib(f).turntable.has_value());
+  fs::remove(f);
 }

@@ -102,24 +102,29 @@ double sharpness(const Image16& img) {
   return dev[0] * dev[0];
 }
 
-cv::Mat preview_view(const Image16& img, bool mark_clipped) {
+cv::Mat preview_view(const Image16& img, bool mark_clipped, bool zoom) {
   if (img.empty()) return {};
-  const cv::Mat m16 = as_mat(img);
+  const cv::Mat full = as_mat(img);
   const cv::Size half(std::max(1, img.width / 2), std::max(1, img.height / 2));
-  cv::Mat small16;
-  cv::resize(m16, small16, half, 0, 0, cv::INTER_AREA);
+  cv::Mat m16 = full, small16;
+  if (zoom) {   // the middle quarter, 1:1
+    const cv::Rect mid((img.width - half.width) / 2, (img.height - half.height) / 2, half.width, half.height);
+    small16 = full(mid).clone();
+    m16 = small16;
+  } else {
+    cv::resize(m16, small16, half, 0, 0, cv::INTER_AREA);
+  }
   cv::Mat view = to8(small16);
   if (mark_clipped) {
     cv::Mat clip = m16 >= 1023, clip_small;   // any clipped pixel marks its half-size pixel: thin lines stay visible
-    cv::resize(clip, clip_small, half, 0, 0, cv::INTER_AREA);
+    if (zoom) clip_small = clip;
+    else cv::resize(clip, clip_small, half, 0, 0, cv::INTER_AREA);
     cv::Mat bgr;
     cv::cvtColor(view, bgr, cv::COLOR_GRAY2BGR);
     bgr.setTo(cv::Scalar(0, 0, 255), clip_small > 0);
     view = bgr;
   }
-  cv::Mat rot;
-  cv::rotate(view, rot, cv::ROTATE_90_CLOCKWISE);
-  return rot;
+  return view;
 }
 
 PreviewControl parse_preview_control(const std::string& text, const PreviewControl& base) {
@@ -131,6 +136,7 @@ PreviewControl parse_preview_control(const std::string& text, const PreviewContr
   if (j.contains("gain") && j["gain"].is_number()) c.gain = j["gain"].get<double>();
   if (j.contains("save") && j["save"].is_number_integer()) c.save = j["save"].get<int>();
   if (j.contains("mark_clipped") && j["mark_clipped"].is_boolean()) c.mark_clipped = j["mark_clipped"].get<bool>();
+  if (j.contains("zoom") && j["zoom"].is_boolean()) c.zoom = j["zoom"].get<bool>();
   if (!std::isfinite(c.exp_us)) c.exp_us = base.exp_us;
   if (!std::isfinite(c.gain)) c.gain = base.gain;
   c.exp_us = std::clamp(c.exp_us, kPreviewMinExpUs, kPreviewMaxExpUs);
@@ -183,7 +189,6 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
         cam1.stop();
         CameraSettings s;
         s.gain = next.gain;
-        s.rotate_deg = o.rotate_deg;
         cam0.start(s);
         cam1.start(s);
         cur = next;
@@ -197,6 +202,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       }
       cur.save = next.save;
       cur.mark_clipped = next.mark_clipped;
+      cur.zoom = next.zoom;
       if (next.save > saved_counter) {
         saved_counter = next.save;
         save_pending = true;   // done below, once both cameras have a frame
@@ -222,7 +228,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       }
       last_frame[i] = now;
       latest[i]->cam = i;
-      const cv::Mat view = preview_view(latest[i]->img, cur.mark_clipped);
+      const cv::Mat view = preview_view(latest[i]->img, cur.mark_clipped, cur.zoom);
       std::vector<uint8_t> jpg;
       cv::imencode(".jpg", view, jpg, {cv::IMWRITE_JPEG_QUALITY, 75});
       write_atomic(o.dir / ("cam" + std::to_string(i) + ".jpg"), jpg.data(), jpg.size());

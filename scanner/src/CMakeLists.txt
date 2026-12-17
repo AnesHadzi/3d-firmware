@@ -1,6 +1,6 @@
 set(SCANNER_SRC ${CMAKE_CURRENT_SOURCE_DIR})
 set(SCANNER_CORE_SOURCES)
-foreach(mod common laser geometry profile calib stereo storage capture io web)
+foreach(mod common laser geometry profile calib stereo storage capture io web turntable)
   file(GLOB mod_srcs CONFIGURE_DEPENDS ${SCANNER_SRC}/${mod}/*.cpp)
   list(APPEND SCANNER_CORE_SOURCES ${mod_srcs})
 endforeach()

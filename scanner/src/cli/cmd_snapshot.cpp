@@ -9,14 +9,12 @@
 namespace fs = std::filesystem;
 namespace scanner {
 namespace {
-// 8-bit (value >> 2), rotated 90 deg clockwise for viewing (sensor is mounted portrait).
+// 8-bit (value >> 2), sensor orientation (the cameras are mounted landscape).
 void write_view_png(const fs::path& file, const Image16& img) {
   cv::Mat m8(img.height, img.width, CV_8UC1);
   for (int y = 0; y < img.height; ++y)
     for (int x = 0; x < img.width; ++x) m8.at<uint8_t>(y, x) = uint8_t(std::min<int>(img.at(x, y), 1023) >> 2);
-  cv::Mat rot;
-  cv::rotate(m8, rot, cv::ROTATE_90_CLOCKWISE);
-  if (!cv::imwrite(file.string(), rot)) throw CaptureError("cannot write " + file.string());
+  if (!cv::imwrite(file.string(), m8)) throw CaptureError("cannot write " + file.string());
 }
 }  // namespace
 

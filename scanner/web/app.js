@@ -149,6 +149,7 @@ function onStatus(st) {
   renderPreviewState();
   const js = st.job.state;
   if (S.lastJobState === 'running' && js !== 'running') {
+    S.covKey = null;   // the calibration views refresh after every job
     if (S.view === 'library') loadLibrary();
   }
   S.lastJobState = js;
@@ -222,7 +223,7 @@ function renderScan() {
 
   let text;
   const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  if (scanRun) text = 'Scanning · move the laser over the object · ' + (lastLine || 'starting…');
+  if (scanRun) text = 'Scanning · laser on · rotate the turntable · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
   else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
   else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (lastLine ? ' · ' + lastLine : '');
@@ -436,11 +437,12 @@ for (const id of ['pvExp', 'pvGain']) {
   });
 }
 $('pvCross').addEventListener('change', () => $('pv').classList.toggle('nocross', !$('pvCross').checked));
+$('pvZoom').addEventListener('change', () => { if (PV.on) act(() => api.post('/api/preview/settings', { zoom: $('pvZoom').checked })); });
 $('pvClip').addEventListener('change', () => { if (PV.on) act(() => api.post('/api/preview/settings', { mark_clipped: $('pvClip').checked })); });
 $('pvSave').addEventListener('click', () => act(() => api.post('/api/preview/settings', { save: true })).then((r) => r && toast('Saving the pair…', true)));
 $('pvToggle').addEventListener('click', () => (PV.on ? pvStop() : pvStart()));
 async function pvStart() {
-  const r = await act(() => api.post('/api/preview/start', { exp_us: expFromSlider(+$('pvExp').value), gain: +$('pvGain').value, mark_clipped: $('pvClip').checked }));
+  const r = await act(() => api.post('/api/preview/start', { exp_us: expFromSlider(+$('pvExp').value), gain: +$('pvGain').value, mark_clipped: $('pvClip').checked, zoom: $('pvZoom').checked }));
   if (!r) return;
   PV.best = [0, 0];
   pvRun();
@@ -801,6 +803,7 @@ function stepBadge(node, ok) {
   node.style.color = ok ? 'var(--okfg)' : 'var(--warn)';
 }
 const num = (v, d) => (typeof v === 'number' ? v.toFixed(d) : '–');
+const r0Key = (c) => (c.report ? c.report.created : '') + '|' + (c.turntable ? c.turntable.date : '');
 function renderCalib() {
   const c = S.calib; if (!c) return;
   const busy = running();
@@ -812,6 +815,14 @@ function renderCalib() {
   $('planeCount').textContent = pos + ' / ' + PLANE_MAX;
   stepBadge($('camStep'), c.cameras_ok);
   stepBadge($('planeStep'), c.plane_ok);
+  stepBadge($('ttStep'), c.turntable_ok);
+  $('btnTurntable').disabled = busy || !c.cameras_ok;
+  $('btnTurntable').className = 'btn big-btn' + (c.cameras_ok && !c.turntable_ok ? ' ok' : '');
+  const tt = c.turntable || {};
+  $('ttText').textContent = c.turntable_ok ? num(tt.rms_px, 2) + ' px · ' + num(tt.tilt_std_deg, 2) + '° · ' + num(tt.shift_std_mm, 2) + ' mm' : '–';
+  renderTurntableDetail();
+  const covKey = poses + ':' + (r0Key(c));
+  if (S.covKey !== covKey) { S.covKey = covKey; loadCoverage(); loadReport(); }
   $('btnPose').disabled = busy;
   $('btnNewCalib').disabled = busy;
   $('btnNewPlane').disabled = busy;
@@ -831,6 +842,81 @@ function renderCalib() {
     $('calJobLog').textContent = (job.log || []).join('\n');
   }
 }
+// Where the corners of the poses so far are in each camera's image (4 x 4 cells; every cell should hold some).
+function drawCoverage(cam, d) {
+  const cv = $('cov' + cam), g = cv.getContext('2d'), c = d.cams[cam];
+  const W = cv.width, H = cv.height, sx = W / (d.w || 1456), sy = H / (d.h || 1088);
+  g.clearRect(0, 0, W, H);
+  for (let i = 0; i < 16; i++) {
+    const x = (i % 4) * W / 4, y = Math.floor(i / 4) * H / 4;
+    g.fillStyle = c.cells[i] > 0 ? 'rgba(62,207,142,0.16)' : 'rgba(240,195,90,0.10)';
+    g.fillRect(x, y, W / 4, H / 4);
+  }
+  g.strokeStyle = '#343c48'; g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(i * W / 4, 0); g.lineTo(i * W / 4, H); g.moveTo(0, i * H / 4); g.lineTo(W, i * H / 4); g.stroke(); }
+  g.fillStyle = '#7fb0ff';
+  for (const p of c.pts) g.fillRect(p[0] * sx - 1, p[1] * sy - 1, 2, 2);
+  g.fillStyle = '#f0c35a'; g.font = '11px sans-serif';
+  for (let i = 0; i < 16; i++) if (!c.cells[i]) g.fillText('empty', (i % 4) * W / 4 + 6, Math.floor(i / 4) * H / 4 + 16);
+}
+async function loadCoverage() {
+  let d;
+  try { d = await api.get('/api/calib/coverage'); } catch (e) { return; }
+  for (let i = 0; i < 2; i++) {
+    drawCoverage(i, d);
+    const cov = d.cams[i].coverage;
+    const t = $('cov' + i + 'Text');
+    t.textContent = Math.round(cov * 100) + '% (need ' + Math.round(d.min_coverage * 100) + '%)';
+    t.style.color = cov >= d.min_coverage ? 'var(--okfg)' : 'var(--warn)';
+  }
+  const chips = $('poseChips');
+  chips.replaceChildren(...d.poses.map((p, i) => {
+    const low = (n) => n !== null && n < d.min_corners;
+    const cls = 'c' + (p.n0 === null ? '' : (low(p.n0) || low(p.n1) ? ' bad' : ' good'));
+    return el('span', { className: cls, title: p.name + ': cam0 ' + p.n0 + ' corners, cam1 ' + p.n1 + ' corners (a camera needs ' + d.min_corners + ')' },
+              (i + 1) + ': ' + (p.n0 === null ? '?' : p.n0 + '/' + p.n1));
+  }));
+  const usable0 = d.poses.filter((p) => p.n0 !== null && p.n0 >= d.min_corners).length, usable1 = d.poses.filter((p) => p.n1 !== null && p.n1 >= d.min_corners).length;
+  const empty = (i) => d.cams[i].cells.filter((v) => !v).length;
+  const hints = [];
+  if (d.poses.length) hints.push('Usable poses: cam0 ' + usable0 + ', cam1 ' + usable1 + ' (need ' + d.min_poses + ' each). Chips: corners cam0/cam1, red = too few to use.');
+  if (d.poses.length && (empty(0) || empty(1))) hints.push('Empty cells: cam0 ' + empty(0) + ', cam1 ' + empty(1) + '. Put the board where the cells are empty (the turntable dots are in the lower part of the images).');
+  $('covHint').textContent = hints.join(' ');
+}
+async function loadReport() {
+  let r;
+  try { r = await api.get('/api/calib/report'); } catch (e) { return; }
+  const box = $('repBox');
+  box.hidden = !r;
+  if (!r) return;
+  $('repSum').textContent = 'Last calibration report · ' + r.folder + (r.ok ? '' : ' · FAILED');
+  const rows = r.views.map((v) => '<tr><td>' + v.name + '</td><td>' + v.corners0 + '</td><td>' + (v.err0 >= 0 ? v.err0.toFixed(3) : '–') + '</td><td>' + v.corners1 + '</td><td>' + (v.err1 >= 0 ? v.err1.toFixed(3) : '–') + '</td><td>' + (v.used_pair ? 'pair' : '') + '</td><td class="note">' + (v.note || '') + '</td></tr>').join('');
+  const f = (x, d) => (typeof x === 'number' ? x.toFixed(d) : '–');
+  const cams = r.cams.map((c, i) => 'cam' + i + ': f ' + f(c.fx, 0) + ' px, centre ' + f(c.cx, 0) + ',' + f(c.cy, 0) + ', distortion ' + c.dist.map((x) => f(x, 3)).join(' '));
+  $('repBody').innerHTML =
+    (r.error ? '<div class="warn-note">' + r.error + '</div>' : '') +
+    '<div>Images ' + r.images + ' · used cam0 ' + r.used0 + ', cam1 ' + r.used1 + ', pairs ' + r.used_pairs + '</div>' +
+    '<div>RMS ' + f(r.rms0, 3) + ' · ' + f(r.rms1, 3) + ' · stereo ' + f(r.rms_stereo, 3) + ' px · baseline ' + f(r.baseline_mm, 1) + ' mm · optical-axis angle ' + f(r.axis_angle_deg, 1) + '°</div>' +
+    '<div>Coverage cam0 ' + Math.round(r.coverage0 * 100) + '% · cam1 ' + Math.round(r.coverage1 * 100) + '%</div>' +
+    '<div class="muted">' + cams.join('<br>') + '</div>' +
+    (r.warnings.length ? '<div class="warn-note">' + r.warnings.join('<br>') + '</div>' : '') +
+    '<table class="rep-table"><tr><th>pose</th><th>c0</th><th>err0</th><th>c1</th><th>err1</th><th></th><th></th></tr>' + rows + '</table>';
+}
+function renderTurntableDetail() {
+  const t = (S.calib && S.calib.turntable) || null;
+  const box = $('ttDots'), det = $('ttDetail');
+  if (!t) { det.textContent = ''; box.hidden = true; return; }
+  const s = t.dot_sights || [];
+  const f = (x, d) => (typeof x === 'number' ? x.toFixed(d) : '–');
+  const mx = Math.max(1, ...s);
+  const weak = s.filter((v) => v < 0.3 * mx).length;
+  const lines = ['Frames ' + t.frames + ' over ' + f(t.turn_deg, 0) + '°, ring radius ' + f(t.ring_radius_mm, 2) + ' mm (CAD 87.5)'];
+  if (t.rms_raw_px > 0) lines.push('Dot error ' + f(t.rms_raw_px, 2) + ' px with the camera model alone, ' + f(t.rms_px, 2) + ' px after the learned correction' + (t.field0 && t.field1 ? '' : ' (not applied: too large or too few dots)'));
+  if (s.length) lines.push('Dot sightings (one bar per dot, yellow = seen rarely): ' + weak + ' of ' + s.length + ' dots weak. Weak dots mean part of the ring was hidden or out of view.');
+  det.textContent = lines.join(' · ');
+  box.hidden = !s.length;
+  box.replaceChildren(...s.map((v, i) => el('i', { className: v < 0.3 * mx ? 'weak' : '', title: 'dot ' + i + ': ' + v + ' frames', style: 'height:' + Math.max(5, v / mx * 100) + '%' })));
+}
 function setCalMode(m) {
   S.calMode = m;
   $('calManual').className = m === 'manual' ? 'on' : '';
@@ -843,7 +929,7 @@ function setCalMode(m) {
 }
 $('calManual').addEventListener('click', () => setCalMode('manual'));
 $('calAuto').addEventListener('click', () => setCalMode('auto'));
-for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnPlanePos', '/api/plane/position'], ['btnFit', '/api/plane/fit']]) {
+for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnPlanePos', '/api/plane/position'], ['btnFit', '/api/plane/fit'], ['btnTurntable', '/api/turntable/calib']]) {
   $(id).addEventListener('click', () => act(() => api.post(path)));
 }
 
