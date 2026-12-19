@@ -27,7 +27,16 @@
     "led_gpio": 24,
     "trigger_mode_param": "/sys/module/imx296/parameters/trigger_mode",
     "cam0_id_match": "i2c@88000",
-    "cam1_id_match": "i2c@80000"
+    "cam1_id_match": "i2c@80000",
+    "servo_pwm_channel": 0,
+    "servo_gpio": 12,
+    "servo_pulse_min_us": 600,
+    "servo_pulse_max_us": 2400,
+    "servo_range_deg": 180,
+    "servo_sweep": true,
+    "servo_center_deg": 30,
+    "servo_sweep_amp_deg": 10,
+    "servo_sweep_period_s": 4
   },
   "board": {
     "cols": 8,
@@ -73,6 +82,7 @@
     "plane_reject_sigma": 3.0,
     "plane_reject_mm": 0.5,
     "doubtful_weight": 0.25,
+    "snr_ref": 400,
     "swept_laser": false,
     "max_gap_mm": 0.15,
     "ransac_inlier_mm": 0.1,
@@ -97,6 +107,7 @@
     "crop_z_min_mm": -1.0,
     "crop_z_max_mm": 250.0,
     "roi_extra_mm": 20.0,
+    "disc_radius_mm": 90.0,
     "min_step_deg": 0.08,
     "wobble_smooth_s": 0.4,
     "calib_min_turn_deg": 340.0,

@@ -1,4 +1,5 @@
 #pragma once
+#include "io/servo.hpp"
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -47,6 +48,9 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench
 int run_turntable_calib(const Config& cfg);
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.
 int run_off(const Config& cfg);
+// Servo (laser sweep) on hardware PWM: angle in degrees (0..servo_range_deg), or off = stop the pulses (servo goes limp).
+// The pulses keep running after the command exits, so the servo holds its position.
+int run_servo(const Config& cfg, bool off, double angle_deg);
 // Offline commands (callable without hardware; used by the tests).
 int run_session_new(const Config& cfg, const std::string& name);
 int run_session_list(const Config& cfg);

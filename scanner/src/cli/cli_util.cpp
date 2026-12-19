@@ -151,7 +151,7 @@ void record_camera_ids(const fs::path& session_dir, const std::string& id0, cons
 }
 
 void with_capture(const Config& cfg, const CaptureConfig& cap,
-                  const std::function<void(CaptureController&, Hardware&)>& body) {
+                  const std::function<void(CaptureController&, Hardware&)>& body, const std::function<void()>& on_stop) {
   HwLock lock;   // before opening anything: another command or the web UI may be using the hardware
   Hardware hw = open_hardware(cfg);
   struct Finish {   // runs after the controller (and its all-off) on every exit
@@ -163,14 +163,18 @@ void with_capture(const Config& cfg, const CaptureConfig& cap,
     }
   } finish{hw};
   CaptureController ctl(*hw.cam0, *hw.cam1, *hw.pulses, *hw.laser, *hw.led, cap);
-  SignalCleanupScope sig([&ctl] { ctl.all_off(); });
+  auto stop_all = [&] {
+    ctl.all_off();
+    if (on_stop) try { on_stop(); } catch (...) {}
+  };
+  SignalCleanupScope sig(stop_all);
   try {
     ctl.start_cameras();
     body(ctl, hw);
   } catch (...) {
-    ctl.all_off();   // before the scope clears the signal cleanup: no window with the laser on and no handler
+    stop_all();   // before the scope clears the signal cleanup: no window with the laser on and no handler
     throw;
   }
-  ctl.all_off();
+  stop_all();
 }
 }  // namespace scanner

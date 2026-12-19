@@ -33,5 +33,6 @@ void record_camera_ids(const std::filesystem::path& session_dir, const std::stri
 // Opens the hardware, starts both cameras and runs body with the controller. Every exit switches laser and LED
 // off, stops the PWM (also on SIGINT/SIGTERM/SIGHUP/SIGQUIT) and warns if the PWM channel is still enabled afterwards.
 void with_capture(const Config& cfg, const CaptureConfig& cap,
-                  const std::function<void(CaptureController&, Hardware&)>& body);
+                  const std::function<void(CaptureController&, Hardware&)>& body,
+                  const std::function<void()>& on_stop = {});   // on_stop: runs after the all-off on every exit, also on a signal (scan: servo to center)
 }  // namespace scanner

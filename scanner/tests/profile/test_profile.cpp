@@ -377,3 +377,21 @@ TEST(Profile, WithoutAPlaneAPairWhoseRaysDoNotMeetIsDropped) {
   EXPECT_LE(r.stats.two_cam, 50);
   EXPECT_EQ(r.stats.two_cam + r.stats.rejected_plane, 50);   // every pair is either kept or dropped by the gap
 }
+
+TEST(Profile, DimPeaksKeepTheirPointsWithLessWeight) {
+  const auto rig = make_rig();
+  const auto X = plane_points(rig, 2000, 20);
+  auto p0 = peaks_from_points(rig, 0, X, LineAxis::Rows);
+  auto p1 = peaks_from_points(rig, 1, X, LineAxis::Rows);
+  for (size_t i = 0; i < p0.size(); ++i) { p0.value[i] = 800; p1.value[i] = 800; }
+  ProfileConfig c = cfg();
+  const auto bright = build_profile(rig.model, std::nullopt, p0, p1, c);
+  for (size_t i = 0; i < p0.size(); ++i) { p0.value[i] = 200; p1.value[i] = 200; }   // half of snr_ref (400) on both cameras
+  const auto dim = build_profile(rig.model, std::nullopt, p0, p1, c);
+  ASSERT_EQ(dim.points.size(), bright.points.size());   // nothing lost
+  ASSERT_GT(bright.points.size(), 100u);
+  for (size_t i = 0; i < dim.points.size(); ++i) EXPECT_NEAR(dim.points[i].weight, 0.25 * 0.25 * bright.points[i].weight, 1e-6 * bright.points[i].weight);   // (200/400)^2 per camera
+  c.snr_ref = 0;   // off: brightness does not matter
+  const auto off = build_profile(rig.model, std::nullopt, p0, p1, c);
+  for (size_t i = 0; i < off.points.size(); ++i) EXPECT_NEAR(off.points[i].weight, bright.points[i].weight, 1e-9);
+}

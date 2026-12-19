@@ -9,10 +9,10 @@ namespace scanner {
 namespace {
 constexpr double kOneCamFactor = 1.96;   // 1.4^2: one-camera weight relative to a two-camera point
 
-struct Obs { int line; cv::Point2d px; cv::Vec3d dir; double fwhm; double q; };   // q: 1, or the doubtful weight for a split/lopsided line
+struct Obs { int line; cv::Point2d px; cv::Vec3d dir; double fwhm; double q; };   // q: quality share of the weight (1 = full)   // q: 1, or the doubtful weight for a split/lopsided line
 
 // All Ok peaks of one camera with their unit directions in that camera's frame.
-std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful_weight) {
+std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful_weight, double snr_ref) {
   std::vector<Obs> out;
   std::vector<cv::Point2d> px;
   for (size_t i = 0; i < pk.size(); ++i) {
@@ -21,7 +21,10 @@ std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful
     double x, y;
     peak_pixel(pk, i, x, y);
     if (!std::isfinite(x) || !std::isfinite(y)) continue;
-    out.push_back({int(i), {x, y}, {}, pk.fwhm[i], ok ? 1.0 : doubtful_weight});
+    // A weak line (a dark surface) is located worse: the centroid's error goes with width / peak height, so the weight
+    // goes with (peak / snr_ref)^2, capped at 1 for lines at least snr_ref bright.
+    const double bright = snr_ref > 0 && pk.value[i] > 0 ? std::min(1.0, (pk.value[i] / snr_ref) * (pk.value[i] / snr_ref)) : 1.0;
+    out.push_back({int(i), {x, y}, {}, pk.fwhm[i], (ok ? 1.0 : doubtful_weight) * bright});
     px.push_back({x, y});
   }
   const auto dirs = pixel_dirs(cam, px);
@@ -55,8 +58,8 @@ struct Acc {
   double drift_sum = 0, gap_sum = 0;
 };
 
-void add_two_cam(Acc& a, const Triangulated& tr, const Obs& o0, double f1, const std::optional<Plane>& plane) {
-  a.r.points.push_back(make_point(tr.X, o0.q * two_cam_weight(o0.fwhm, f1), 2, o0.px));
+void add_two_cam(Acc& a, const Triangulated& tr, const Obs& o0, double f1, double q1, const std::optional<Plane>& plane) {
+  a.r.points.push_back(make_point(tr.X, o0.q * q1 * two_cam_weight(o0.fwhm, f1), 2, o0.px));
   ++a.r.stats.two_cam;
   a.gap_sum += tr.gap_mm;
   if (plane) a.drift_sum += signed_distance(*plane, tr.X);
@@ -136,7 +139,7 @@ void match_epipolar(Acc& a, const StereoModel& m, const std::optional<Plane>& pl
       continue;
     }
     if (tr->gap_mm > cfg.max_gap_mm) { ++a.r.stats.rejected_plane; continue; }   // no plane to check against: the rays of a wrong pair do not meet
-    add_two_cam(a, *tr, ob, o1[cand[near].first].fwhm, std::nullopt);
+    add_two_cam(a, *tr, ob, o1[cand[near].first].fwhm, o1[cand[near].first].q, std::nullopt);
   }
   if (!plane) return;
   for (size_t k = 0; k < o1.size(); ++k) {   // cam 1 peaks nobody paired: one-camera points
@@ -186,8 +189,8 @@ ProfileResult build_profile(const StereoModel& m, const std::optional<Plane>& pl
   Acc a;
   count_reasons(p0, a.r.stats.reasons_cam0);
   count_reasons(p1, a.r.stats.reasons_cam1);
-  const auto o0 = ok_obs(m.cam0, p0, cfg.doubtful_weight);
-  const auto o1 = ok_obs(m.cam1, p1, cfg.doubtful_weight);
+  const auto o0 = ok_obs(m.cam0, p0, cfg.doubtful_weight, cfg.snr_ref);
+  const auto o1 = ok_obs(m.cam1, p1, cfg.doubtful_weight, cfg.snr_ref);
   match_epipolar(a, m, plane, o0, o1, cfg);
   auto& s = a.r.stats;
   if (s.two_cam > 0) {

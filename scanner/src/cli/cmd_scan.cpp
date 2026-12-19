@@ -17,6 +17,8 @@
 #include "cli/commands.hpp"
 #include "capture/preview.hpp"
 #include "cli/hardware.hpp"
+#include "cli/servo.hpp"
+#include "io/servo.hpp"
 #include "common/errors.hpp"
 #include "geometry/ply.hpp"
 #include "laser/peaks.hpp"
@@ -235,8 +237,19 @@ TrackParams smooth_params(const TurntableConfig& c) {   // tilt and shift smooth
   return p;
 }
 
-int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_points, double line_test_s) {
-  if (bench) return run_scan_bench(cfg);
+int run_scan(const Config& cfg_in, const fs::path& out_dir, bool bench, size_t max_points, double line_test_s) {
+  if (bench) return run_scan_bench(cfg_in);
+  Config cfg = cfg_in;
+  // Laser sweep: the servo moves the laser plane during the scan, so the calibrated plane is useless: two-camera points only.
+  std::unique_ptr<Servo> servo;
+  if (cfg.io.servo_sweep && line_test_s <= 0) {
+    try {
+      servo = std::make_unique<Servo>(cfg.io);
+      cfg.profile.swept_laser = true;
+    } catch (const std::exception& e) {
+      std::cerr << "warning: laser sweep off: " << e.what() << "\n";
+    }
+  }
   const fs::path cf = calib_file(cfg);
   if (!fs::exists(cf)) {
     std::cerr << "scanner: scan: " << cf.string() << " not found: run calibrate first\n";
@@ -280,6 +293,11 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     // One pair before the sweep, laser and LED off: proves both cameras deliver and checks the frame size against the
     // calibration. The laser is switched on after it and stays on until the scan ends.
     const StereoPair snap = ctl.snapshot(false, false);
+    if (servo) {
+      servo->set_angle(cfg.io.servo_center_deg);
+      std::printf("scan: LASER SWEEP: servo GPIO%d %.0f +- %.0f deg, %.1f s per cycle; centered again on Stop\n", cfg.io.servo_gpio,
+                  cfg.io.servo_center_deg, cfg.io.servo_sweep_amp_deg, cfg.io.servo_sweep_period_s);
+    }
     require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
     if (cfg.capture.rgb_camera) std::printf("scan: capture.rgb_camera is set but no RGB camera is supported yet: points stay white\n");
     // The laser is a fixed plane: in each row it can only be where that plane meets the working depth.
@@ -290,17 +308,16 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     const std::optional<Plane> plane = cfg.profile.swept_laser ? std::nullopt : calib.laser_plane;   // a swept laser has no known plane
     auto line_len = [&](const CameraModel& c) { return cfg.profile.line_axis == LineAxis::Rows ? c.size.width : c.size.height; };
     if (cfg.profile.swept_laser && tt && cfg.peaks.roi_margin_px > 0) {   // the laser can be anywhere in the turntable volume
-      const TurntableConfig& tc = cfg.turntable;
-      const double e = std::max(tc.roi_extra_mm, 0.0), r = tc.crop_radius_mm + e, z0 = tc.crop_z_min_mm - e, z1 = tc.crop_z_max_mm + e;
-      std::vector<cv::Vec3d> outline;
-      for (int k = 0; k < 72; ++k) {
-        const double a = 2 * CV_PI * k / 72;
-        for (double z : {z0, z1}) outline.push_back(calib.turntable->rig_from_axis * cv::Vec3d(r * std::cos(a), r * std::sin(a), z));
+      const double r = cfg.turntable.disc_radius_mm;   // the disc edge at table level (turntable frame z = 0)
+      std::vector<cv::Vec3d> rim;
+      for (int k = 0; k < 90; ++k) {
+        const double a = 2 * CV_PI * k / 90;
+        rim.push_back(calib.turntable->rig_from_axis * cv::Vec3d(r * std::cos(a), r * std::sin(a), 0));
       }
-      roi0 = make_volume_roi(calib.model, 0, cfg.profile.line_axis, outline, cfg.peaks.roi_margin_px);
-      roi1 = make_volume_roi(calib.model, 1, cfg.profile.line_axis, outline, cfg.peaks.roi_margin_px);
-      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; laser search in the whole turntable volume (r %.0f mm, z %.0f..%.0f mm) + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                  r, z0, z1, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
+      roi0 = make_disc_roi(calib.model, 0, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
+      roi1 = make_disc_roi(calib.model, 1, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
+      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; laser search on the turntable (disc r %.0f mm, %.0f px margin; cut left, right and below it): %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
+                  r, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
     } else if (cfg.profile.swept_laser) {
       std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; the whole image is searched (no turntable calibration)\n");
     } else if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
@@ -333,6 +350,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
     std::fflush(stdout);
     ctl.stream([&](StereoPair&& p) {
       const auto t_a = clock::now();
+      if (servo) servo->set_angle(servo_sweep_angle(cfg.io, std::chrono::duration<double>(t_a - t_start).count()));
       // The two cameras are independent: cam1 runs on another core.
       Peaks pk0, pk1;
       CamObs dots0, dots1;
@@ -438,7 +456,7 @@ int run_scan(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
     }, /*laser=*/true);
-  });
+  }, [&] { if (servo) servo->finish(cfg.io.servo_center_deg); });   // after the all-off, on every exit and on Stop
   return kExitOk;
 }
 }  // namespace scanner

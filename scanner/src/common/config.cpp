@@ -95,7 +95,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
     r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds);
     r.finish();
     if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
@@ -107,8 +107,19 @@ Config load_config(const std::filesystem::path& file) {
     r.get("pwm_channel", x.pwm_channel); r.get("gpio_chip_label", x.gpio_chip_label);
     r.get("laser_gpio", x.laser_gpio); r.get("led_gpio", x.led_gpio);
     r.get("trigger_mode_param", x.trigger_mode_param);
+    r.get("servo_pwm_channel", x.servo_pwm_channel); r.get("servo_gpio", x.servo_gpio);
+    r.get("servo_pulse_min_us", x.servo_pulse_min_us); r.get("servo_pulse_max_us", x.servo_pulse_max_us);
+    r.get("servo_range_deg", x.servo_range_deg);
+    r.get("servo_sweep", x.servo_sweep); r.get("servo_center_deg", x.servo_center_deg);
+    r.get("servo_sweep_amp_deg", x.servo_sweep_amp_deg); r.get("servo_sweep_period_s", x.servo_sweep_period_s);
     r.get("cam0_id_match", x.cam0_id_match); r.get("cam1_id_match", x.cam1_id_match);
     r.finish();
+    if (!(x.servo_pulse_min_us >= 400 && x.servo_pulse_max_us > x.servo_pulse_min_us && x.servo_pulse_max_us <= 2600 &&
+          x.servo_range_deg > 0 && x.servo_range_deg <= 360 && x.servo_sweep_amp_deg >= 0 &&
+          x.servo_center_deg - x.servo_sweep_amp_deg >= 0 && x.servo_center_deg + x.servo_sweep_amp_deg <= x.servo_range_deg &&
+          x.servo_sweep_period_s > 0.2) ||
+        x.servo_pwm_channel == x.pwm_channel)
+      throw ConfigError(name + ": io servo needs 400 <= servo_pulse_min_us < servo_pulse_max_us <= 2600, 0 < servo_range_deg <= 360 a sweep (servo_center_deg +- servo_sweep_amp_deg) inside 0..servo_range_deg, servo_sweep_period_s > 0.2 and a channel other than pwm_channel");
   }
   {
     auto r = top.section("board"); auto& x = c.board;
@@ -140,7 +151,7 @@ Config load_config(const std::filesystem::path& file) {
   {
     auto r = top.section("profile"); auto& x = c.profile;
     r.get_enum("line_axis", x.line_axis, {{"rows", LineAxis::Rows}, {"cols", LineAxis::Cols}});
-    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma); r.get("plane_reject_mm", x.plane_reject_mm); r.get("doubtful_weight", x.doubtful_weight); r.get("swept_laser", x.swept_laser); r.get("max_gap_mm", x.max_gap_mm);
+    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma); r.get("plane_reject_mm", x.plane_reject_mm); r.get("doubtful_weight", x.doubtful_weight); r.get("snr_ref", x.snr_ref); r.get("swept_laser", x.swept_laser); r.get("max_gap_mm", x.max_gap_mm);
     r.get("ransac_inlier_mm", x.ransac_inlier_mm); r.get("ransac_iters", x.ransac_iters);
     r.finish();
   }

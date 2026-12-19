@@ -23,6 +23,10 @@ int main(int argc, char** argv) {
 
   auto* off = app.add_subcommand("off", "Laser and LED off, PWM disabled (after a crash); needs no cameras");
 
+  std::string servo_arg;
+  auto* servo = app.add_subcommand("servo", "Move the laser servo (GPIO12, 50 Hz PWM) to an angle, or switch it off");
+  servo->add_option("angle", servo_arg, "Angle in degrees (0..io.servo_range_deg), or 'off' to stop the pulses")->required();
+
   SnapshotOptions snap;
   double exp_us = 0, gain = 0;
   std::string snap_out = snap.out.string();
@@ -112,6 +116,19 @@ int main(int argc, char** argv) {
   try {
     if (status->parsed()) return run_status(cfg, config_path);
     if (off->parsed()) return run_off(cfg);
+    if (servo->parsed()) {
+      if (servo_arg == "off") return run_servo(cfg, true, 0);
+      double angle = 0;
+      try {
+        size_t used = 0;
+        angle = std::stod(servo_arg, &used);
+        if (used != servo_arg.size()) throw std::invalid_argument("");
+      } catch (const std::exception&) {
+        std::cerr << "scanner: servo: '" << servo_arg << "' is not an angle in degrees or 'off'\n";
+        return kExitUsage;
+      }
+      return run_servo(cfg, false, angle);
+    }
     if (snapshot->parsed()) {
       if (o_exp->count()) snap.exp_us = exp_us;
       if (o_gain->count()) snap.gain = gain;

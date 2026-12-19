@@ -48,40 +48,31 @@ LaserRoi make_laser_roi(const StereoModel& m, const Plane& plane, int cam, LineA
   return roi;
 }
 
-LaserRoi make_volume_roi(const StereoModel& m, int cam, LineAxis axis, const std::vector<cv::Vec3d>& outline, double margin_px) {
+LaserRoi make_disc_roi(const StereoModel& m, int cam, LineAxis axis, const std::vector<cv::Vec3d>& rim, double margin_px) {
   const CameraModel& cm = cam == 0 ? m.cam0 : m.cam1;
   const bool rows = axis == LineAxis::Rows;
   const int nlines = rows ? cm.size.height : cm.size.width, len = rows ? cm.size.width : cm.size.height;
   const Rigid c = cam_from_rig(m, cam);
-  std::vector<cv::Point2d> pts;   // (position along the line, line)
-  for (const auto& X : outline) {
+  // Pixel box of the disc edge: left, right and the lowest row. Above it nothing is cut: a part stands on the disc and
+  // reaches up in the picture.
+  double x0 = 1e30, x1 = -1e30, y1 = -1e30;
+  for (const auto& X : rim) {
     cv::Vec2d px;
     if (!project_pixel(cm, c * X, px)) continue;
-    pts.emplace_back(rows ? px[0] : px[1], rows ? px[1] : px[0]);
+    x0 = std::min(x0, px[0]); x1 = std::max(x1, px[0]); y1 = std::max(y1, px[1]);
   }
   LaserRoi roi;
   roi.lo.assign(size_t(nlines), 0);
   roi.hi.assign(size_t(nlines), 0);
-  if (pts.size() < 3) return roi;
-  std::sort(pts.begin(), pts.end(), [](const cv::Point2d& a, const cv::Point2d& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-  auto cross = [](const cv::Point2d& o, const cv::Point2d& a, const cv::Point2d& b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
-  std::vector<cv::Point2d> hull(2 * pts.size());   // Andrew's monotone chain
-  size_t k = 0;
-  for (size_t i = 0; i < pts.size(); ++i) { while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0) --k; hull[k++] = pts[i]; }
-  for (size_t i = pts.size() - 1, t = k + 1; i-- > 0;) { while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0) --k; hull[k++] = pts[i]; }
-  hull.resize(k - 1);
+  if (x1 < x0) return roi;
+  const int xl = std::max(0, int(x0 - margin_px)), xr = std::min(cm.size.width, int(x1 + margin_px) + 1);
+  const int yb = std::min(cm.size.height, int(y1 + margin_px) + 1);   // rows 0 .. yb-1 are kept
   for (int i = 0; i < nlines; ++i) {
-    double lo = 1e30, hi = -1e30;
-    for (size_t e = 0; e < hull.size(); ++e) {
-      const cv::Point2d& a = hull[e]; const cv::Point2d& b = hull[(e + 1) % hull.size()];
-      if ((a.y - i) * (b.y - i) > 0) continue;   // the edge does not reach this line
-      if (a.y == b.y) { lo = std::min({lo, a.x, b.x}); hi = std::max({hi, a.x, b.x}); continue; }
-      const double x = a.x + (b.x - a.x) * (i - a.y) / (b.y - a.y);
-      lo = std::min(lo, x); hi = std::max(hi, x);
+    if (rows) {   // a line is a row: kept down to the disc's lowest row, between its left and right edge
+      if (i < yb) { roi.lo[size_t(i)] = xl; roi.hi[size_t(i)] = xr; }
+    } else if (i >= xl && i < xr) {   // a line is a column: kept between the edges, from the top down to the lowest row
+      roi.lo[size_t(i)] = 0; roi.hi[size_t(i)] = std::min(len, yb);
     }
-    if (hi < lo) continue;
-    roi.lo[size_t(i)] = std::max(0, int(lo - margin_px));
-    roi.hi[size_t(i)] = std::min(len, int(hi + margin_px) + 1);
   }
   return roi;
 }

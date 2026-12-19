@@ -19,7 +19,11 @@ nlohmann::json config_to_json(const Config& c) {
   j["io"] = {{"pwm_sysfs", io.pwm_sysfs}, {"pwm_device_suffix", io.pwm_device_suffix}, {"pwm_channel", io.pwm_channel},
              {"gpio_chip_label", io.gpio_chip_label}, {"laser_gpio", io.laser_gpio}, {"led_gpio", io.led_gpio},
              {"trigger_mode_param", io.trigger_mode_param}, {"cam0_id_match", io.cam0_id_match},
-             {"cam1_id_match", io.cam1_id_match}};
+             {"cam1_id_match", io.cam1_id_match}, {"servo_pwm_channel", io.servo_pwm_channel},
+             {"servo_gpio", io.servo_gpio}, {"servo_pulse_min_us", io.servo_pulse_min_us},
+             {"servo_pulse_max_us", io.servo_pulse_max_us}, {"servo_range_deg", io.servo_range_deg},
+             {"servo_sweep", io.servo_sweep}, {"servo_center_deg", io.servo_center_deg},
+             {"servo_sweep_amp_deg", io.servo_sweep_amp_deg}, {"servo_sweep_period_s", io.servo_sweep_period_s}};
   j["board"] = {{"cols", b.cols}, {"rows", b.rows}, {"square_x_mm", b.square_x_mm}, {"square_y_mm", b.square_y_mm},
                 {"marker_ratio", b.marker_ratio}, {"dictionary", b.dictionary}, {"legacy_pattern", b.legacy_pattern}};
   j["limits"] = {{"max_cam_rms_px", l.max_cam_rms_px}, {"max_stereo_rms_px", l.max_stereo_rms_px},
@@ -34,13 +38,13 @@ nlohmann::json config_to_json(const Config& c) {
                 {"reject_saturated", p.reject_saturated}, {"roi_margin_px", p.roi_margin_px}, {"roi_z_min_mm", p.roi_z_min_mm}, {"roi_z_max_mm", p.roi_z_max_mm}};
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
-                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight}, {"swept_laser", pr.swept_laser}, {"max_gap_mm", pr.max_gap_mm},
+                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight}, {"snr_ref", pr.snr_ref}, {"swept_laser", pr.swept_laser}, {"max_gap_mm", pr.max_gap_mm},
                   {"ransac_inlier_mm", pr.ransac_inlier_mm}, {"ransac_iters", pr.ransac_iters}};
   const TurntableConfig& t = c.turntable;
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
-                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
                     {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds}};
   return j;
 }

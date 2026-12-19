@@ -17,6 +17,13 @@ struct IoConfig {
   std::string gpio_chip_label = "pinctrl-rp1"; int laser_gpio = 23; int led_gpio = 24;
   std::string trigger_mode_param = "/sys/module/imx296/parameters/trigger_mode";
   std::string cam0_id_match = "i2c@88000"; std::string cam1_id_match = "i2c@80000";
+  // Hobby servo (laser sweep): hardware PWM channel 0 = GPIO12 (switched to PWM at run time with pinctrl), 50 Hz.
+  // The pulse is linear in the angle: 0 deg = servo_pulse_min_us, servo_range_deg = servo_pulse_max_us.
+  int servo_pwm_channel = 0; int servo_gpio = 12;
+  double servo_pulse_min_us = 600.0, servo_pulse_max_us = 2400.0, servo_range_deg = 180.0;
+  // scan: sweep the laser with the servo (needs the servo; also turns profile.swept_laser on). Triangle wave
+  // center +- amp, one full cycle (center-amp -> center+amp -> center-amp) in period seconds; on Stop the servo goes to center.
+  bool servo_sweep = true; double servo_center_deg = 30.0, servo_sweep_amp_deg = 10.0, servo_sweep_period_s = 4.0;
 };
 struct BoardConfig {
   int cols = 11, rows = 8; double square_x_mm = 22.0, square_y_mm = 22.0; double marker_ratio = 0.75;
@@ -32,6 +39,7 @@ struct ProfileConfig {
   double plane_reject_mm = 0.5;   // a pair further than max(sigma * plane rms, this) from the laser plane is dropped (reflections, second bounce in holes); the rest is moved onto the plane
   bool swept_laser = false;       // scan: the laser plane moves (by hand or a mechanism): the calibrated plane is not used, points come from the two cameras alone (a pair whose rays pass further apart than max_gap_mm is dropped) and the laser is searched in the whole turntable volume
   double max_gap_mm = 0.15;       // swept laser: the largest distance between the two camera rays of a pair (measured with the plane: 0.006 mm on average)
+  double snr_ref = 400;           // scan: a peak dimmer than this many counts (10-bit) counts with (peak / this)^2 of its weight: dark surfaces keep their points but weigh less (0 = all peaks equal)
   double doubtful_weight = 0.25;  // scan: a Split or Lopsided peak is kept at this share of its weight instead of being dropped (0 = drop)
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
@@ -48,6 +56,7 @@ struct TurntableConfig {
   double min_step_deg = 0.08;     // scan: a frame adds points only when the disc has turned this much (or moved 0.1 mm) since the last frame that did: a disc held still adds nothing (0 = every frame; a swept laser always adds every frame)
   double wobble_smooth_s = 0.4;   // scan: tilt and shift of the disc are smoothed over about this many seconds (in the disc's frame), only the turn is fitted each frame (0 = off)
   double crop_radius_mm = 100, crop_z_min_mm = -1, crop_z_max_mm = 250;   // points outside this cylinder over the disc are dropped (desk, stand, far single-camera outliers)
+  double disc_radius_mm = 90;   // the turntable disc (diameter 180): the swept-laser search is cut left, right and below its edge in the picture
   double roi_extra_mm = 20;   // the laser search (image ROI) covers the crop cylinder plus this much all round, so the ROI stays a little bigger than the volume kept; widen the crop when the disc tilts. < 0: ROI from the depth range instead (peaks.roi_z_*)
   int min_dots = 8;                   // dots over both cameras for a pose
   double motion_margin_px = 16;       // search window beyond the dot's size: what the pose prediction may be off
