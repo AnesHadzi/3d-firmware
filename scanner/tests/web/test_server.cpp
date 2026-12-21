@@ -46,6 +46,13 @@ struct Fixture {
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
+                          "if [ \"$3\" = pose ]; then\n"
+                          "  for a; do out=$a; done\n"
+                          "  case \"$out\" in *.json) echo '{\"ok\": false}' > \"$out\";; esac\n"
+                          "  if [ -f '" << (dir / "fail_pose").string() << "' ]; then echo 'pose failed' >&2; exit 1; fi\n"
+                          "  case \"$out\" in *.json) echo '{\"ok\": true, \"turn_deg\": 1.5, \"rig_from_turntable\": {}}' > \"$out\";; esac\n"
+                          "  if [ \"$4\" = --hold ]; then trap 'echo terminated; exit 143' TERM; while true; do sleep 0.05; done; fi\n"
+                          "fi\n"
                           "if [ \"$3\" = calibrate ]; then echo 'calib failed' >&2; exit 4; fi\n"
                           "if { [ \"$3\" = stop-set ] || [ \"$3\" = scan ]; } && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
                           "exit 0\n";
@@ -222,11 +229,12 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string cfg = (f.dir / "scanner.json").string();
-  EXPECT_EQ(f.calls(), "--config " + cfg + " scan --out " + (f.dir / "scan").string() + "\n");
+  const std::string scan_dir = (f.dir / "scan").string(), pose = scan_dir + "/pose.json";
+  EXPECT_EQ(f.calls(), "--config " + cfg + " pose --out " + pose + "\n--config " + cfg + " scan --out " + scan_dir + " --pose " + pose + "\n");
   const json st = J(a.Get("/api/status"));
   EXPECT_EQ(st["job"]["name"], "scan");
   EXPECT_EQ(st["job"]["state"], "done");
-  EXPECT_EQ(st["job"]["log"], (json{"fake scan"}));
+  EXPECT_EQ(st["job"]["log"], (json{"fake pose", "fake scan"}));
   EXPECT_TRUE(st["scan"].is_null());   // the fake CLI wrote nothing
 
   // What the real scan leaves: a PLY with 2 points. The next scan removes it.
@@ -245,6 +253,52 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
+}
+
+// Scan measures the pose first; Pose stops the running scan and measures again; Resume continues with the new pose.
+TEST(WebServer, PoseStopsTheScanAndResumeContinuesIt) {
+  Fixture f;
+  auto a = f.client();
+  const std::string cfg = (f.dir / "scanner.json").string(), scan_dir = (f.dir / "scan").string(), pose = scan_dir + "/pose.json";
+  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);   // nothing to resume
+  std::ofstream(f.dir / "slow") << "1";                   // the fake scan runs until it is stopped
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
+  for (int i = 0; i < 100 && J(a.Get("/api/status"))["job"]["log"].size() < 2; ++i) std::this_thread::sleep_for(50ms);
+  {
+    PlyAppender p(f.dir / "scan/scan.ply");   // what the running scan has written so far
+    p.append({{{1, 2, 3}, 0.5f, 2, 0, 1.f, 2.f}});
+  }
+  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);   // a scan is running
+  ASSERT_EQ(post(a, "/api/pose")->status, 200);           // stops the scan, measures until Resume
+  fs::remove(f.dir / "slow");
+  json st;
+  for (int i = 0; i < 100; ++i) {
+    st = J(a.Get("/api/status"));
+    if (st["job"]["name"] == "pose" && st["can_resume"].get<bool>()) break;
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_EQ(st["job"]["name"], "pose");
+  EXPECT_EQ(st["job"]["state"], "running");                // still measuring
+  EXPECT_EQ(st["scan"]["points"], 1);                      // the scan is kept
+  EXPECT_EQ(st["pose"]["turn_deg"], 1.5);
+  EXPECT_FALSE(st["pose"].contains("rig_from_turntable"));
+  EXPECT_TRUE(st["can_resume"].get<bool>());               // stable
+  const int id = st["scan"]["id"];
+  ASSERT_EQ(post(a, "/api/scan/resume")->status, 200);     // ends the measurement, scans on
+  f.wait_idle();
+  st = J(a.Get("/api/status"));
+  EXPECT_EQ(st["job"]["name"], "scan");
+  EXPECT_EQ(st["scan"]["id"], id);                         // the same scan: the viewer keeps its cloud
+  EXPECT_EQ(st["scan"]["points"], 1);
+  EXPECT_NE(f.calls().find(" scan --out " + scan_dir + " --pose " + pose + " --append\n"), std::string::npos);
+  EXPECT_NE(f.calls().find(" pose --hold --out " + pose + "\n"), std::string::npos);
+  // A pose that failed says not ok: no resume.
+  std::ofstream(f.dir / "fail_pose") << "1";
+  ASSERT_EQ(post(a, "/api/pose")->status, 200);
+  f.wait_idle();
+  EXPECT_EQ(J(a.Get("/api/status"))["job"]["state"], "failed");
+  EXPECT_FALSE(J(a.Get("/api/status"))["can_resume"].get<bool>());
+  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);
 }
 
 TEST(WebServer, ScanPosesAndRigForTheMesh) {

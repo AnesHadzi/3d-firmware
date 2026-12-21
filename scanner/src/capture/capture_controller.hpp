@@ -11,6 +11,11 @@
 #include "stereo/pairer.hpp"
 #include "storage/session.hpp"
 namespace scanner {
+// Trigger rate for an exposure: the configured fps, lowered when the exposure plus the sensor's frame overhead does not
+// fit in one period. Measured on the rig: 10000 us in a 16.7 ms period (60 fps) works, 14000 us leaves camera 1 blank,
+// so the overhead is between 2.7 and 6.7 ms; kFrameMarginUs is the middle of that range.
+inline constexpr double kFrameMarginUs = 5000;
+double effective_fps(double fps, double exposure_us);
 struct GrabResult { std::vector<StereoPair> pairs; PairerStats stats; };
 class CaptureController {
 public:
@@ -35,11 +40,13 @@ public:
 private:
   void switch_off() noexcept;                 // all off without latching (end of each action)
   void set_pins(bool laser, bool led);        // stops pulses, then sets pins; throws if shut down
-  void start_pulses(double exposure_us = 0);                        // throws if shut down
+  double fps_for(double exposure_us) const;   // effective_fps for exposure_us (0 = cfg.exposure_us)
+  void start_pulses(double exposure_us = 0);                        // throws if shut down; at fps_for(exposure_us)
   void stop_pulses() noexcept;
   void check_running() const;                 // throws CaptureError("shutting down") once latched
   Camera &c0_, &c1_; PulseSource& pulses_; OutputPin &laser_, &led_; CaptureConfig cfg_;
   std::mutex hw_m_;                           // serializes every pin / pulse write with the latch
   std::atomic<bool> shutdown_{false};
+  double warned_exposure_us_ = 0;             // the exposure the "rate lowered" message was last printed for (hw_m_)
 };
 }

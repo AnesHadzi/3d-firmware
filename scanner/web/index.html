@@ -86,6 +86,11 @@
             <select id="finish"><option value="normal">Normal</option><option value="dark">Dark</option><option value="shiny">Shiny</option></select>
           </div>
           <button id="scanBtn" class="btn big-btn primary">Scan</button>
+          <div class="row gap6">
+            <button id="poseBtn" class="btn" title="Stops the scan and measures where the disc stands (laser off, disc still). Move or tilt the disc first.">Pose</button>
+            <button id="resumeBtn" class="btn" title="Continues the stopped scan with the new pose" disabled>Resume</button>
+          </div>
+          <div id="poseText" class="muted small" role="status"></div>
           <div class="bar"><div id="scanBar" class="bar-fill"></div></div>
           <div id="scanText" class="muted small" role="status"></div>
           <details id="scanLogBox" class="log-box" hidden><summary>Log</summary><pre id="scanLog"></pre></details>

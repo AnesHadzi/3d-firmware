@@ -84,8 +84,18 @@ int main(int argc, char** argv) {
   scan->add_option("--line-test", scan_line_test, "Line test: this many seconds on a flat target that does not move; no turntable, writes line_test.json (peak noise per row)")->check(CLI::NonNegativeNumber);
   bool scan_swept = false;
   scan->add_flag("--swept-laser", scan_swept, "The laser is moved by hand or a mechanism: no laser plane, two-camera points only, laser searched in the whole turntable volume (same as profile.swept_laser)");
+  std::string scan_pose;
+  scan->add_option("--pose", scan_pose, "The disc's fixed pose (from `scanner pose --out`): points go into the turntable's frame; without it they stay in the rig frame");
+  bool scan_append = false;
+  scan->add_flag("--append", scan_append, "Continue the scan in --out (scan.ply, poses.csv) instead of starting a new one");
   bool scan_bench = false;
   scan->add_flag("--bench", scan_bench, "Only grab and pair frames, print the rate (capture limit)");
+
+  auto* pose_cmd = app.add_subcommand("pose", "Pose of the disc standing still (laser off): waits until it is still, prints turn, tilt and shift");
+  std::string pose_out;
+  pose_cmd->add_option("--out", pose_out, "Also write the pose to this JSON file (ok = the disc stands still)");
+  bool pose_hold = false;
+  pose_cmd->add_flag("--hold", pose_hold, "Keep measuring after the disc is still, until stopped: the file follows the disc");
 
   auto* tt_calib = app.add_subcommand("turntable-calib", "Turntable dot table and axis from one hand-turned revolution of the empty disc -> calib.json");
 
@@ -159,7 +169,8 @@ int main(int argc, char** argv) {
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (fit_plane->parsed()) return run_fit_plane(cfg, session_dir);
     if (tt_calib->parsed()) return run_turntable_calib(cfg);
-    if (scan->parsed()) { if (scan_swept) cfg.profile.swept_laser = true; return run_scan(cfg, scan_out, scan_bench, scan_max_points, scan_line_test); }
+    if (pose_cmd->parsed()) return run_pose(cfg, pose_out, pose_hold);
+    if (scan->parsed()) { if (scan_swept) cfg.profile.swept_laser = true; return run_scan(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose, scan_append); }
     if (profile->parsed())
       return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);
   } catch (const HwBusyError& e) {

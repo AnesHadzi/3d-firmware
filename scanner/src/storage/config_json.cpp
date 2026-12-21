@@ -45,7 +45,8 @@ nlohmann::json config_to_json(const Config& c) {
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
                     {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
-                    {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds}};
+                    {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds},
+                    {"pose_frames", t.pose_frames}, {"pose_still_deg", t.pose_still_deg}, {"pose_still_mm", t.pose_still_mm}, {"pose_timeout_s", t.pose_timeout_s}};
   return j;
 }
 }  // namespace scanner

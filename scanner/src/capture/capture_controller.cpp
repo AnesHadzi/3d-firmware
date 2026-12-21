@@ -18,6 +18,11 @@ std::string stats_text(const PairerStats& s, int got0, int got1) {
 }
 }  // namespace
 
+double effective_fps(double fps, double exposure_us) {
+  if (!(fps > 0) || !(exposure_us > 0)) return fps;
+  return std::min(fps, 1e6 / (exposure_us + kFrameMarginUs));
+}
+
 CaptureController::CaptureController(Camera& cam0, Camera& cam1, PulseSource& pulses, OutputPin& laser, OutputPin& led, const CaptureConfig& cfg)
     : c0_(cam0), c1_(cam1), pulses_(pulses), laser_(laser), led_(led), cfg_(cfg) {}
 
@@ -39,10 +44,19 @@ void CaptureController::set_pins(bool laser, bool led) {
   laser_.set(laser);
   led_.set(led);
 }
+double CaptureController::fps_for(double exposure_us) const {
+  return effective_fps(cfg_.fps, exposure_us > 0 ? exposure_us : cfg_.exposure_us);
+}
 void CaptureController::start_pulses(double exposure_us) {
   std::lock_guard<std::mutex> l(hw_m_);
   check_running();
-  pulses_.start(cfg_.fps, exposure_us > 0 ? exposure_us : cfg_.exposure_us);
+  const double exp = exposure_us > 0 ? exposure_us : cfg_.exposure_us;
+  const double fps = fps_for(exp);
+  if (fps < cfg_.fps && exp != warned_exposure_us_) {   // once per exposure, not once per grab
+    std::fprintf(stderr, "capture: exposure %.0f us does not fit %.0f fps, using %.1f fps\n", exp, cfg_.fps, fps);
+    warned_exposure_us_ = exp;
+  }
+  pulses_.start(fps, exp);
 }
 void CaptureController::stop_pulses() noexcept {
   std::lock_guard<std::mutex> l(hw_m_);
@@ -68,7 +82,7 @@ GrabResult CaptureController::grab(int n, double exposure_us) {
   GrabResult res;
   int got[2] = {0, 0};
 
-  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / cfg_.fps));
+  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps_for(exposure_us)));
   const auto limit = (2 * n + 5) * period;                        // 2n+5 pulse periods
   const auto frame_timeout = std::chrono::milliseconds(cfg_.frame_timeout_ms);
   // Wait slice when nothing is queued: short against the frame period, so neither camera's queue starves.
@@ -128,7 +142,7 @@ PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& o
   c1_.flush();
   Pairer pairer(int64_t(cfg_.pair_tolerance_us) * 1000);
   pairer.reset();
-  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / cfg_.fps));
+  const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps_for(exposure_us)));
   const auto frame_timeout = std::chrono::milliseconds(cfg_.frame_timeout_ms);
   auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(period / 4);
   slice = std::clamp(slice, std::chrono::milliseconds(1), std::chrono::milliseconds(20));
@@ -187,7 +201,7 @@ std::filesystem::path CaptureController::calib_pair(Session& s) {
   ExitCall off{this, &CaptureController::switch_off};
   set_pins(false, cfg_.led_for_calib);
   GrabResult r = grab(1, cfg_.calib_exposure_us);   // the board is static: expose longer than for the laser line
-  PairMeta m{FrameType::Calib, -1, 0, cfg_.calib_exposure_us, cfg_.gain, cfg_.fps};
+  PairMeta m{FrameType::Calib, -1, 0, cfg_.calib_exposure_us, cfg_.gain, fps_for(cfg_.calib_exposure_us)};
   return s.save_pair(r.pairs.front(), m);
 }
 
@@ -203,7 +217,7 @@ std::vector<std::filesystem::path> CaptureController::stop_set(Session& s, int s
     set_pins(b.laser, b.led);
     GrabResult r = grab(count);
     for (int i = 0; i < count; ++i) {
-      PairMeta m{b.type, step, i, cfg_.exposure_us, cfg_.gain, cfg_.fps};
+      PairMeta m{b.type, step, i, cfg_.exposure_us, cfg_.gain, fps_for(cfg_.exposure_us)};
       saved.push_back(s.save_pair(r.pairs[size_t(i)], m));
     }
   }

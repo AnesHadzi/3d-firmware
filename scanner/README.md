@@ -162,13 +162,14 @@ and open the printed URL. See `web/README.md`.
 | `turntable.min_dots` | 8 | Dots over both cameras needed for a pose |
 | `turntable.motion_margin_px` | 16 | Search window beyond the dot's own size: how far the pose prediction may be off |
 | `turntable.sigma_px` | 0.15 | Assumed noise of a dot center (weights and uncertainty) |
-| `turntable.min_step_deg` | 0.08 | Scan: a frame adds points only when the disc has turned this many degrees (or moved 0.1 mm) since the last frame that added points. A disc held still adds nothing, so the point count and the browser stop growing (the pose of every frame is still logged). 0 = every frame adds; with `profile.swept_laser` every frame adds too (the object stands still while the laser moves). 0.08 deg is 0.14 mm at 100 mm radius; the pose noise at standstill is about 0.03 deg |
-| `turntable.wobble_smooth_s` | 0.4 | Scan: tilt and shift of the disc are smoothed over about this many seconds (taken in the disc's own frame) and only the turn is fitted every frame. Fitting all six values to 15 to 40 dots each frame gave 0.1 deg and 0.2 mm of noise at standstill. 0 = fit all six every frame (the turntable calibration always does) |
+| `turntable.min_step_deg` | 0.08 | Unused since 0.2.59 (the scan applies one fixed pose, so there is no per-frame motion to test). Still accepted so older config files load |
+| `turntable.wobble_smooth_s` | 0.4 | Unused since 0.2.59 (the scan does not track the dots). Still accepted so older config files load |
 | `turntable.crop_radius_mm`, `crop_z_min_mm`, `crop_z_max_mm` | 100, -1, 250 | A scan keeps only points inside this cylinder over the disc (turntable frame: z = 0 at the disc top, radius from the axis). Drops the desk, the stand and far single-camera outliers (rays nearly parallel to the laser plane) |
 | `turntable.disc_radius_mm` | 90 | Radius of the disc (diameter 180). Only for the swept-laser search: the image ROI is the pixel box of the disc edge at table level (left, right, lowest edge) plus `peaks.roi_margin_px`, open at the top. `peaks.roi_margin_px` 0 switches the laser ROI off (whole image) |
 | `turntable.roi_extra_mm` | 20 | With a turntable calibration, the laser peaks are searched only where the laser plane meets the crop cylinder widened by this many mm (radius and both heights), plus `peaks.roi_margin_px` pixels: only that part of each image is searched and triangulated. A tilting disc needs a wider crop, and so a wider ROI. A negative value uses the depth range `peaks.roi_z_*` instead. A scan log line gives the share of the image kept |
 | `turntable.exposure_us`, `gain` | 10000, 6.0 | Exposure and gain of `turntable-calib` only (the dots need light); independent of the camera calibration and of the scan |
 | `turntable.calib_min_turn_deg`, `calib_max_seconds` | 340, 180 | `turntable-calib` ends after this turn or this time |
+| `turntable.pose_frames`, `pose_still_deg`, `pose_still_mm`, `pose_timeout_s` | 30, 0.1, 0.2, 60 | `pose`: frames averaged once the disc is still (first and second half agree within this turn and shift), and the time it waits for that |
 
 ## File formats
 ### Session

@@ -68,6 +68,8 @@ private:
   bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                  bool off_on_failure = false);
   void require_no_job() const;
+  std::filesystem::path pose_file() const;   // <scan_dir>/pose.json: the pose the scan was started or resumed with
+  bool can_resume() const;
   void require_bench() const;   // 404 unless web.bench (Preview page and its API)
   // Calibration ("calib") and laser plane ("plane") captures go into the newest project of that kind, never the
   // open project. newest(): "" if none. newest_or_create(): creates <kind>-YYYYMMDD-HHMMSS (not opened) if none.

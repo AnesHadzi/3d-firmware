@@ -207,12 +207,13 @@ function renderScan() {
   const job = jobOf();
   const run = job.state === 'running';
   const scanRun = run && job.name === 'scan';
+  const poseRun = run && job.name === 'pose';
   const p = project();
   const lastLine = job.log && job.log.length ? job.log[job.log.length - 1] : '';
   document.querySelectorAll('#modes .mode').forEach((b) => { b.disabled = run; });
 
   const btn = $('scanBtn');
-  if (scanRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
+  if (scanRun || poseRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
   else if (run) { btn.textContent = 'Busy: ' + (job.name || 'job'); btn.className = 'btn big-btn'; btn.disabled = true; }
   else { btn.textContent = 'Scan · ' + MODES[S.mode].label; btn.className = 'btn big-btn primary'; btn.disabled = false; }
 
@@ -223,29 +224,52 @@ function renderScan() {
 
   let text;
   const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  if (scanRun) text = 'Scanning · laser on · rotate the turntable · ' + (lastLine || 'starting…');
+  const measuring = (scanRun && /^pose:/.test(lastLine)) || (scanRun && !job.log.some((l) => /^scan:/.test(l)));
+  if (poseRun && st.pose && st.pose.ok) text = 'Pose stable · press Resume to continue the scan (or move the disc again)';
+  else if (poseRun) text = 'Measuring the pose · laser off · move the disc, then hold it still · ' + (lastLine || 'starting…');
+  else if (measuring) text = 'Measuring the pose · laser off · hold the disc still · ' + (lastLine || 'starting…');
+  else if (scanRun) text = 'Scanning · laser on · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
+  else if (st.can_resume && job.name === 'pose') text = 'Pose stable · press Resume to continue the scan';
+  else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Pose stopped' : 'Pose failed') + (lastLine ? ' · ' + lastLine : '') + ' · press Pose to try again';
   else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
   else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (lastLine ? ' · ' + lastLine : '');
   else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
   $('scanText').textContent = text;
 
   const logBox = $('scanLogBox');
-  const showLog = job.name === 'scan' && job.log && job.log.length > 0;
+  const showLog = (job.name === 'scan' || job.name === 'pose') && job.log && job.log.length > 0;
   logBox.hidden = !showLog;
   if (showLog) $('scanLog').textContent = job.log.join('\n');
 
   $('viewerEmpty').hidden = !!(st.scan && st.scan.points > 0) || run;
+
+  // Pose and Resume: Pose stops a running scan and measures again; Resume continues the stopped scan.
+  $('poseBtn').disabled = run && !scanRun;
+  $('resumeBtn').disabled = (run && !poseRun) || !st.can_resume;
+  const po = st.pose && st.pose.ok ? st.pose : null;
+  $('poseText').textContent = po
+    ? 'Pose: turn ' + po.turn_deg.toFixed(2) + '° · tilt ' + po.tilt_deg.toFixed(2) + '° · shift ' + po.shift_mm.map((v) => v.toFixed(1)).join(' / ') + ' mm' +
+      (typeof po.moved_deg === 'number' ? ' · moved since the last pose ' + po.moved_deg.toFixed(2) + '° / ' + po.moved_mm.toFixed(1) + ' mm' : '')
+    : '';
 }
 
 $('scanBtn').addEventListener('click', async () => {
   $('scanBtn').disabled = true; // renderScan re-enables it on the next poll
   const job = jobOf();
   if (job.state === 'running') {
-    if (job.name === 'scan') await act(() => api.post('/api/job/cancel'));
+    if (job.name === 'scan' || job.name === 'pose') await act(() => api.post('/api/job/cancel'));
     return;
   }
   await act(() => api.post('/api/scan'));
+});
+$('poseBtn').addEventListener('click', async () => {
+  $('poseBtn').disabled = true;
+  await act(() => api.post('/api/pose'));
+});
+$('resumeBtn').addEventListener('click', async () => {
+  $('resumeBtn').disabled = true;
+  await act(() => api.post('/api/scan/resume'));
 });
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
@@ -309,7 +333,8 @@ async function syncViewer() {
   }
   if (!sc || sv.busy) return;
   if (sv.n >= sc.points) {   // everything is here: once the job is over, make the mesh (the stream may end a poll before the job state does)
-    if (sv.n && jobOf().state !== 'running' && sv.meshed !== sc.id) { S.viewer.fitScan(); buildMeshView(sc.id); }
+    const key = sc.id + ':' + sc.points;   // a resumed scan has more points: the mesh is built again
+    if (sv.n && jobOf().state !== 'running' && sv.meshed !== key) { S.viewer.fitScan(); buildMeshView(key); }
     return;
   }
   sv.busy = true;

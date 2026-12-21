@@ -117,6 +117,11 @@ void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
 }
 // Vertex count and the byte offset of the first vertex of a PLY written by PlyAppender; nullopt if there is none.
 struct ScanFile { size_t points = 0, body = 0; };
+std::optional<json> read_json_file(const fs::path& f) {
+  if (!fs::is_regular_file(f)) return std::nullopt;
+  try { return json::parse(read_file(f)); } catch (const std::exception&) { return std::nullopt; }
+}
+
 std::optional<ScanFile> scan_file_info(const fs::path& f) {
   std::ifstream in(f, std::ios::binary);
   if (!in) return std::nullopt;
@@ -298,6 +303,16 @@ bool Server::update_running() const {
   return !o_.update_active.empty() && run_capture(o_.update_active, std::chrono::seconds(5)).code == 0;
 }
 
+fs::path Server::pose_file() const { return o_.scan_dir / "pose.json"; }
+
+// A scan can go on when its pose file says the disc stands still, with nothing else running (a pose measurement is stopped by Resume).
+bool Server::can_resume() const {
+  if (!scan_file_info(o_.scan_dir / "scan.ply")) return false;
+  if (jobs_.running() && jobs_.status().name != "pose") return false;
+  const auto pj = read_json_file(pose_file());
+  return pj && pj->value("ok", false);   // the pose command writes ok only while the disc stands still
+}
+
 void Server::require_bench() const {
   if (!o_.cfg.web.bench) throw ProjectError(404, "bench tools are off (web.bench in scanner.json)");
 }
@@ -354,6 +369,9 @@ void Server::routes() {
     }
     if (const auto sf = scan_file_info(o_.scan_dir / "scan.ply")) j["scan"] = {{"points", sf->points}, {"id", scan_id_.load()}, {"record_bytes", kPlyVertexBytes}};   // record: x y z float first, rgb last 3 bytes
     else j["scan"] = nullptr;
+    j["can_resume"] = can_resume();
+    if (auto pj = read_json_file(pose_file())) { pj->erase("rig_from_turntable"); j["pose"] = *pj; }   // turn, tilt, shift, quality and how far the disc moved since the last pose
+    else j["pose"] = nullptr;
     const auto c = try_load_calib(o_.cfg);
     j["calib"] = {{"cameras", c.has_value()}, {"plane", c && c->laser_plane.has_value()},
                   {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
@@ -366,6 +384,8 @@ void Server::routes() {
     send_json(res, j);
   });
 
+  // A scan is a pose measurement (laser off, disc still) and then the scan with that fixed pose. Pose stops a running scan
+  // and measures again (the scan files stay); Resume continues the scan with the new pose.
   s.Post("/api/scan", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
@@ -374,7 +394,28 @@ void Server::routes() {
     fs::remove_all(o_.scan_dir, ec);
     fs::create_directories(o_.scan_dir, ec);
     ++scan_id_;
-    start_job(res, "scan", {cli({"scan", "--out", o_.scan_dir.string()})}, true);   // runs until Stop
+    start_job(res, "scan", {cli({"pose", "--out", pose_file().string()}),
+                            cli({"scan", "--out", o_.scan_dir.string(), "--pose", pose_file().string()})}, true);   // runs until Stop
+  }));
+  s.Post("/api/pose", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    if (jobs_.running()) {
+      if (jobs_.status().name != "scan") throw ProjectError(409, "a job is running");
+      jobs_.cancel();   // the scan stops (its points are kept) and the hardware is switched off
+    }
+    require_no_job();
+    std::error_code ec;
+    fs::create_directories(o_.scan_dir, ec);
+    // Measures until Resume (or Stop): the pose file follows the disc, ok while it stands still.
+    start_job(res, "pose", {cli({"pose", "--hold", "--out", pose_file().string()})}, true);
+  }));
+  s.Post("/api/scan/resume", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and wait until the pose is stable");
+    if (jobs_.running()) jobs_.cancel();   // the pose measurement ends; its file holds the last stable pose
+    require_no_job();
+    if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and measure the pose first");
+    start_job(res, "scan", {cli({"scan", "--out", o_.scan_dir.string(), "--pose", pose_file().string(), "--append"})}, true);
   }));
   // Read-only, like /files: the live cloud for the viewer (a snapshot, valid at any moment) ...
   s.Get("/files/scan.ply", [this](const Request&, Response& res) {

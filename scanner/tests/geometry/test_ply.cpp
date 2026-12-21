@@ -73,3 +73,23 @@ TEST(Ply, AppenderKeepsFileValidAfterEveryAppend) {
   EXPECT_EQ(back[2].X, cv::Vec3f(7, 8, 9));
   EXPECT_EQ(back[2].frame, 1u);
 }
+
+TEST(Ply, AppenderContinuesAnExistingFileAndDropsATornTail) {
+  const auto f = tmp_file("resume.ply");
+  {
+    PlyAppender a(f);
+    a.append({{{1, 2, 3}, 0.5f, 2, 0, 10.f, 20.f}, {{4, 5, 6}, 0.25f, 1, 1, 11.f, 21.f}});
+  }
+  { std::ofstream o(f, std::ios::binary | std::ios::app); o << "half a record"; }   // a killed scan
+  PlyAppender b(f, true);
+  EXPECT_EQ(b.count(), 2u);
+  b.append({{{7, 8, 9}, 1.f, 2, 2, 12.f, 22.f}});
+  const auto back = read_ply(f);
+  ASSERT_EQ(back.size(), 3u);
+  EXPECT_EQ(back[1].X, cv::Vec3f(4, 5, 6));
+  EXPECT_EQ(back[2].X, cv::Vec3f(7, 8, 9));
+  PlyAppender fresh(f);   // without append the file starts over
+  EXPECT_EQ(fresh.count(), 0u);
+  PlyAppender missing(tmp_file("resume_new.ply"), true);   // append to a file that does not exist creates it
+  EXPECT_EQ(missing.count(), 0u);
+}

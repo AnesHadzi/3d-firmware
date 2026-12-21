@@ -113,7 +113,7 @@ export class Tsdf {
 const key3 = (i, j, k) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
 const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];   // corner bit 0 = x, 1 = y, 2 = z
 
-export function surfaceNets(ts, minHits = 1, maxStd = 0.5) {
+export function surfaceNets(ts, minHits = 1, maxStd = 0.75) {
   const v = ts.v, verts = [], cell = new Map(), D = new Float64Array(8);
   const keys = [...ts.chunks.keys()];
   const valid = [];   // voxels with a distance
@@ -196,7 +196,9 @@ export function dropSmallParts(mesh, minTriangles) {
 
 // pos (x y z per point), weight, source (2 = both cameras), frame -> mesh. Points seen by one camera are left out.
 export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
-  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.5, minTriangles = 100, onlyBoth = true } = opts;
+  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true } = opts;
+  // maxStd: a voxel whose distances spread more than this is left out. 0.5 dropped about half of the surface of a 1.4 M point
+  // scan (91% of the object's points are within 0.55 mm of the mesh with 0.75, 78% with 0.5; vertices stay within 0.3 mm of a point).
   const org = new Float32Array(n * 3), keep = new Float32Array(n);
   let used = 0;
   for (let p = 0; p < n; p++) {

@@ -195,6 +195,28 @@ TEST(Tracker, FindsTheSameTableFrameAgainAfterALostLock) {
   EXPECT_LT(worst, 0.3);
 }
 
+TEST(Tracker, ExpectedTurnPicksTheQuarterTurnOfTheLastPose) {
+  // A new process (a new pose after the disc was turned by hand) has only the last pose to tell the four alike quarter turns apart.
+  Rig r;
+  auto acquire = [&](TurntableTracker& tr, double th) {
+    const Rigid truth = testrig::tt_pose(th);
+    const Rigid pred;
+    const bool acq = true;
+    return tr.update(1, pred, acq, tr.observe(0, r.img(0, truth, 7), pred, acq), tr.observe(1, r.img(1, truth, 8), pred, acq));
+  };
+  auto wrap = [](double d) { while (d > 180) d -= 360; while (d <= -180) d += 360; return d; };
+  TurntableTracker a = r.make();
+  const PoseEstimate e20 = acquire(a, 20);
+  ASSERT_TRUE(e20.valid);
+  for (double expected_error : {0.0, 40.0, -40.0}) {   // the last pose may be off by less than 45 deg from where the disc is now
+    TurntableTracker b = r.make();
+    b.expect_turn(e20.axis.theta_deg + 30 + expected_error);
+    const PoseEstimate e = acquire(b, 50);
+    ASSERT_TRUE(e.valid);
+    EXPECT_LT(std::abs(wrap(e.axis.theta_deg - (e20.axis.theta_deg + 30))), 1.0) << expected_error;
+  }
+}
+
 namespace {
 // A disc that stands still, seen with image noise: sd of the turn (deg) and the shift (mm) over the frames, and the valid count.
 struct Still { double turn_sd = 0, shift_sd = 0; int valid = 0; };

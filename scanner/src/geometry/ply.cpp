@@ -104,7 +104,24 @@ std::vector<ProfilePoint> read_ply(const std::filesystem::path& file) {
   return out;
 }
 
-PlyAppender::PlyAppender(const std::filesystem::path& file) : file_(file) {
+PlyAppender::PlyAppender(const std::filesystem::path& file, bool append) : file_(file) {
+  if (append && std::filesystem::is_regular_file(file)) {
+    std::ifstream in(file, std::ios::binary);
+    std::string head(512, '\0');
+    in.read(head.data(), std::streamsize(head.size()));
+    head.resize(size_t(in.gcount()));
+    const size_t end = head.find("end_header\n"), at = head.find("element vertex ");
+    if (end == std::string::npos || at == std::string::npos || at > end) throw std::runtime_error("not a scan file: " + file.string());
+    count_pos_ = std::streamoff(at + 15);
+    const size_t n = std::stoul(head.substr(at + 15, kCountDigits));
+    const size_t body = end + 11;
+    std::error_code ec;
+    std::filesystem::resize_file(file, body + n * kPlyVertexBytes, ec);   // drop a half-written tail (a killed scan)
+    n_ = n;
+    f_.open(file, std::ios::binary | std::ios::in | std::ios::out);
+    if (!f_) throw std::runtime_error("cannot open " + file.string());
+    return;
+  }
   {
     std::ofstream o(file, std::ios::binary | std::ios::trunc);
     if (!o) throw std::runtime_error("cannot write " + file.string());

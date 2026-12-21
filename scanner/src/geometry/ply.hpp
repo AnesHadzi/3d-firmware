@@ -26,7 +26,7 @@ std::vector<ProfilePoint> read_ply(const std::filesystem::path& file);
 constexpr size_t kPlyVertexBytes = 4 * sizeof(float) + 1 + sizeof(uint32_t) + 2 * sizeof(float) + 3;
 class PlyAppender {
 public:
-  explicit PlyAppender(const std::filesystem::path& file);   // creates the file with 0 points
+  explicit PlyAppender(const std::filesystem::path& file, bool append = false);   // creates the file with 0 points; append: continues the points of an existing file (a missing one is created)
   void append(const std::vector<ProfilePoint>& pts);          // body first, then the count; flushed
   size_t count() const { return n_; }
 private:

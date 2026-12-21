@@ -96,7 +96,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
     r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
-    r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds);
+    r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds); r.get("pose_frames", x.pose_frames); r.get("pose_still_deg", x.pose_still_deg); r.get("pose_still_mm", x.pose_still_mm); r.get("pose_timeout_s", x.pose_timeout_s);
     r.finish();
     if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
       throw ConfigError(name + ": turntable needs dots >= 12, min_dots >= 6, sigma_px > 0 and motion_margin_px > 0");

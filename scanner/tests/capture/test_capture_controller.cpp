@@ -187,6 +187,29 @@ TEST(CaptureController, CalibPairUsesCalibExposureOthersUseScanExposure) {
   EXPECT_EQ(r.pulses.last_exposure_us(), 2000);
 }
 
+TEST(EffectiveFps, KeepsTheConfiguredRateWhenTheExposureFits) {
+  EXPECT_DOUBLE_EQ(effective_fps(60, 10000), 60);    // 10 ms + 5 ms margin = 15 ms < 16.7 ms
+  EXPECT_DOUBLE_EQ(effective_fps(50, 2000), 50);
+  EXPECT_DOUBLE_EQ(effective_fps(60, 0), 60);        // no exposure given: nothing to compare
+}
+
+TEST(EffectiveFps, LowersTheRateWhenItDoesNot) {
+  EXPECT_NEAR(effective_fps(60, 14000), 1e6 / 19000, 1e-9);   // the exposure that left camera 1 blank at 60 fps
+  EXPECT_NEAR(effective_fps(60, 30000), 1e6 / 35000, 1e-9);
+  EXPECT_NEAR(effective_fps(60, 18000), 1e6 / 23000, 1e-9);
+  EXPECT_NEAR(effective_fps(10, 30000), 10, 1e-9);            // already slow enough
+}
+
+TEST(CaptureController, LongExposureLowersTheTriggerRate) {
+  CaptureConfig c = fast_cfg(); c.fps = 50; c.calib_exposure_us = 30000;   // 30 ms + 5 ms: at most 28.6 fps, the period is 20 ms
+  Rig r(c);
+  r.ctl.grab(1, 30000);
+  EXPECT_NEAR(r.pulses.last_fps(), 1e6 / 35000, 1e-9);
+  r.ctl.grab(1);                                  // the scan exposure (2 ms) fits again: the configured rate
+  EXPECT_NEAR(r.pulses.last_fps(), 50, 1e-9);
+  r.expect_all_off();
+}
+
 TEST(CaptureController, SnapshotSetsPinsThenAllOff) {
   Rig r;
   StereoPair p = r.ctl.snapshot(true, true);

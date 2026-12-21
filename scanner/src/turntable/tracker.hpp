@@ -53,6 +53,10 @@ public:
   AcquireInfo acquire_info() const { return info_; }
   void reset() { locked_ = false; rebase_ = false; have_theta_ = false; rate_deg_s_ = 0; have_prev_ = false; have_prev2_ = false; lost_ = 0; wob_.valid = false; }
   // Calibration: measure the turn about this axis frame (axis <- rig) from now on; the turn counter restarts at 0.
+  // Where the disc probably is (axis turn, deg) before the first search: the four index dots are alike, so a search alone
+  // finds the table up to a quarter turn; with an expected angle it takes the quarter turn nearest to it (the disc turned
+  // less than 45 deg since). For a new process that measures the disc again after it was turned by hand.
+  void expect_turn(double theta_deg) { have_theta_ = true; theta_last_ = theta_deg; theta_ts_ = 0; rate_deg_s_ = 0; }
   void set_axis(const Rigid& axis_from_rig) { axis_from_rig_ = axis_from_rig; theta_unwrapped_ = theta_start_ = theta_last_ = turn_last_ = 0; }
   void set_field(const ResidualField& f0, const ResidualField& f1) { field_[0] = f0; field_[1] = f1; }
   const StereoModel& model() const { return m_; }

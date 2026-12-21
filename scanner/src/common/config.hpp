@@ -53,8 +53,8 @@ struct TurntableConfig {
   double ring_radius_mm = 87.5, ring_z_mm = -2.5, dot_radius_mm = 2.0, index_radius_mm = 2.75, bevel_deg = 45;
   double min_contrast = 4;            // counts a dot must rise above its surroundings (measured: about 5 at 2 ms, 30 at 10 ms, no lamp)
   double exposure_us = 10000, gain = 6.0;   // turntable-calib: the dots need light, the camera board does not (own settings)
-  double min_step_deg = 0.08;     // scan: a frame adds points only when the disc has turned this much (or moved 0.1 mm) since the last frame that did: a disc held still adds nothing (0 = every frame; a swept laser always adds every frame)
-  double wobble_smooth_s = 0.4;   // scan: tilt and shift of the disc are smoothed over about this many seconds (in the disc's frame), only the turn is fitted each frame (0 = off)
+  double min_step_deg = 0.08;     // UNUSED since 0.2.59 (the pose is fixed per scan; kept so older config files load). Was: a frame adds points only when the disc has turned this much (or moved 0.1 mm) since the last frame that did: a disc held still adds nothing (0 = every frame; a swept laser always adds every frame)
+  double wobble_smooth_s = 0.4;   // UNUSED since 0.2.59 (kept so older config files load). Was: tilt and shift of the disc are smoothed over about this many seconds (in the disc's frame), only the turn is fitted each frame (0 = off)
   double crop_radius_mm = 100, crop_z_min_mm = -1, crop_z_max_mm = 250;   // points outside this cylinder over the disc are dropped (desk, stand, far single-camera outliers)
   double disc_radius_mm = 90;   // the turntable disc (diameter 180): the swept-laser search is cut left, right and below its edge in the picture
   double roi_extra_mm = 20;   // the laser search (image ROI) covers the crop cylinder plus this much all round, so the ROI stays a little bigger than the volume kept; widen the crop when the disc tilts. < 0: ROI from the depth range instead (peaks.roi_z_*)
@@ -63,6 +63,9 @@ struct TurntableConfig {
   double sigma_px = 0.15;             // assumed noise of a dot center (weights, reported uncertainty)
   double calib_min_turn_deg = 340;    // turntable-calib stops after this much turn
   double calib_max_seconds = 180;     // ... or this long
+  int pose_frames = 30;               // pose: this many frames are averaged once the disc stands still
+  double pose_still_deg = 0.1, pose_still_mm = 0.2;   // pose: the disc counts as still when the first and the second half of those frames agree this well (turn, shift)
+  double pose_timeout_s = 60;         // pose: gives up after this long without a still disc
 };
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;

@@ -43,9 +43,13 @@ int run_stop_set(const Config& cfg, int step, int n, const std::optional<std::fi
 // <out_dir>/scan.ply (+ scan.json stats) until SIGTERM/SIGINT (Stop). out_dir is RAM (/run/scanner), never the SD card.
 // Laser/LED are not controlled.
 inline constexpr size_t kDefaultMaxScanPoints = 4'000'000;   // 128 MB of RAM in scan.ply; the scan then ends by itself
-int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints, double line_test_s = 0);   // line_test_s > 0: line test of that many seconds (no turntable, laser peak noise written to line_test.json)   // bench: grab and pair only, print fps
+int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints, double line_test_s = 0, const std::filesystem::path& pose_file = {}, bool append = false);   // line_test_s > 0: line test of that many seconds (no turntable, laser peak noise written to line_test.json)   // bench: grab and pair only, print fps
+// pose_file: the disc's fixed pose (`scanner pose --out`): points go into the turntable frame, none = rig frame. append: continue the scan in out_dir (scan.ply, poses.csv) instead of starting a new one.
 // One hand-turned revolution of the empty turntable -> dot table and axis in calib.json (laser off, calib exposure).
 int run_turntable_calib(const Config& cfg);
+// The pose of the disc standing still (laser off, turntable exposure and gain): waits until the disc stops moving, prints the median
+// of the last frames (turn, tilt, shift) and writes it to out_json if given. Fails if the dots are not found or the disc keeps moving.
+int run_pose(const Config& cfg, const std::filesystem::path& out_json = {}, bool hold = false);   // hold: keeps measuring after the disc is still (the file follows the disc) until stopped
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.
 int run_off(const Config& cfg);
 // Servo (laser sweep) on hardware PWM: angle in degrees (0..servo_range_deg), or off = stop the pulses (servo goes limp).

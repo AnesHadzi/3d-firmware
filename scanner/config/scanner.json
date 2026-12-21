@@ -111,6 +111,10 @@
     "min_step_deg": 0.08,
     "wobble_smooth_s": 0.4,
     "calib_min_turn_deg": 340.0,
-    "calib_max_seconds": 180.0
+    "calib_max_seconds": 180.0,
+    "pose_frames": 30,
+    "pose_still_deg": 0.1,
+    "pose_still_mm": 0.2,
+    "pose_timeout_s": 60.0
   }
 }
