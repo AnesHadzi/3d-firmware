@@ -25,8 +25,15 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
   TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));
   // The table is known up to a quarter turn (four alike index dots): the last pose says which one (the disc is turned by less than 45 deg between two poses).
-  const std::optional<Rigid> last_pose = out_json.empty() ? std::nullopt : read_pose_file(out_json);
-  if (last_pose) tt.expect_turn(axis_pose(axis_from_rig, *last_pose).theta_deg);
+  // The disc's own record survives a restart and is renewed by turntable-calib; out_json is the fallback before the first one.
+  std::optional<Rigid> last_pose = recall_disc_pose(cfg.capture.calib_dir);
+  if (!last_pose && !out_json.empty()) last_pose = read_pose_file(out_json);
+  if (last_pose) {
+    const double turn = axis_pose(axis_from_rig, *last_pose).theta_deg;
+    tt.expect_turn(turn);
+    std::printf("pose: the disc was last at turn %.1f deg\n", turn);
+  } else
+    std::printf("pose: WARNING the last disc position is not known: the dots can be numbered a quarter turn (90 deg) off; run turntable-calib\n");
   PoseCollector col(PoseMeasureParams{tc.pose_frames, tc.pose_still_deg, tc.pose_still_mm, tc.pose_min_arc_deg}, axis_from_rig);
   PoseMeasurement result;
   bool done = false;
@@ -34,6 +41,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   // take an old pose). Written whole (rename), so a Stop in the middle leaves a complete file.
   const std::optional<Rigid> before = out_json.empty() ? std::nullopt : read_pose_file(out_json);   // the pose of the last measurement
   auto write = [&](const PoseMeasurement& m) {
+    if (m.ok) remember_disc_pose(cfg.capture.calib_dir, m.pose);
     if (out_json.empty()) return;
     nlohmann::json j = m.ok ? pose_to_json(m) : nlohmann::json{{"ok", false}, {"frames", m.frames}};
     if (m.ok && before) { const PoseMove mv = pose_move(*before, m.pose); j["moved_deg"] = mv.deg; j["moved_mm"] = mv.mm; }

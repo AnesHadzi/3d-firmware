@@ -11,6 +11,7 @@
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
 #include "storage/session.hpp"
+#include "turntable/pose_measure.hpp"
 #include "turntable/track_config.hpp"
 #include "turntable/turntable_calib.hpp"
 namespace fs = std::filesystem;
@@ -95,6 +96,7 @@ int run_turntable_calib(const Config& cfg) {
   }
   const TurntableCalib& t = *calib.turntable;
   save_calib(cf, calib);
+  remember_disc_pose(cfg.capture.calib_dir, cal.last_pose());   // the disc stands here, in the new table's numbering
   std::printf("turntable-calib: done. %d frames over %.0f deg, dot rms %.3f px, ring radius %.2f mm (CAD %.2f), wobble: axis %.3f deg, sideways %.3f mm\n",
               t.frames, t.turn_deg, t.rms_px, t.ring_radius_mm, tc.ring_radius_mm, t.tilt_std_deg, t.shift_std_mm);
   if (std::abs(t.ring_radius_mm - tc.ring_radius_mm) > 0.5)

@@ -188,6 +188,7 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     log_[k] = dot_sights(m_, table, s.pose, {frame}, sp.rim_samples);
     sum2 += s.rms_px * s.rms_px * (s.n_used[0] + s.n_used[1]); n += s.n_used[0] + s.n_used[1];
   }
+  last_pose_ = poses[K - 1];
   TurntableCalib c;
   c.table = table;
   c.frames = int(K);

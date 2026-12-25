@@ -133,6 +133,11 @@ TEST(TurntableCalib, ARecordedTurnDoesNotDependOnTheTrackersStartingPoses) {
   const TurntableCalib c = cal.finish(0, 40);
   EXPECT_LT(c.rms_px, 0.4);
   EXPECT_NEAR(c.ring_radius_mm, 87.08, 0.2);
+  // Where the turn ended, in the numbering of the calibrated table: the next pose measurement starts from it.
+  const PoseSolution end = solve_pose(m, c.table, frames.back(), cal.last_pose(), SolveParams{});
+  ASSERT_TRUE(end.ok);
+  EXPECT_LT(cv::norm(rot_log(end.pose.R.t() * cal.last_pose().R)) * 180 / CV_PI, 0.1);
+  EXPECT_LT(cv::norm(end.pose.t - cal.last_pose().t), 0.2);
 
   // Slanted dots must count enough: the pose from the left half of a frame's dots and the pose from the right half
   // describe the same disc, so they have to agree.
