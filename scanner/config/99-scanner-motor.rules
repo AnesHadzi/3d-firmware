@@ -1,0 +1,2 @@
+# The SKR Pico running MicroPython (USB 2e8a:0005): group gpio (user scanner) may open it, as /dev/scanner-motor.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0005", GROUP="gpio", MODE="0660", SYMLINK+="scanner-motor"

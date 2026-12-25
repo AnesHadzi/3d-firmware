@@ -95,9 +95,10 @@ Config load_config(const std::filesystem::path& file) {
     r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("pose_min_arc_deg", x.pose_min_arc_deg); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
     r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds); r.get("pose_frames", x.pose_frames); r.get("pose_still_deg", x.pose_still_deg); r.get("pose_still_mm", x.pose_still_mm); r.get("pose_timeout_s", x.pose_timeout_s);
     r.finish();
+    if (!(x.pose_min_arc_deg >= 0 && x.pose_min_arc_deg < 360)) throw ConfigError(name + ": turntable needs 0 <= pose_min_arc_deg < 360");
     if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
       throw ConfigError(name + ": turntable needs dots >= 12, min_dots >= 6, sigma_px > 0 and motion_margin_px > 0");
   }
@@ -112,14 +113,16 @@ Config load_config(const std::filesystem::path& file) {
     r.get("servo_range_deg", x.servo_range_deg);
     r.get("servo_sweep", x.servo_sweep); r.get("servo_center_deg", x.servo_center_deg);
     r.get("servo_sweep_amp_deg", x.servo_sweep_amp_deg); r.get("servo_sweep_period_s", x.servo_sweep_period_s);
+    r.get("servo_probe_exposure_us", x.servo_probe_exposure_us);
+    r.get("servo_scan_cycles", x.servo_scan_cycles);
     r.get("cam0_id_match", x.cam0_id_match); r.get("cam1_id_match", x.cam1_id_match);
     r.finish();
     if (!(x.servo_pulse_min_us >= 400 && x.servo_pulse_max_us > x.servo_pulse_min_us && x.servo_pulse_max_us <= 2600 &&
           x.servo_range_deg > 0 && x.servo_range_deg <= 360 && x.servo_sweep_amp_deg >= 0 &&
           x.servo_center_deg - x.servo_sweep_amp_deg >= 0 && x.servo_center_deg + x.servo_sweep_amp_deg <= x.servo_range_deg &&
-          x.servo_sweep_period_s > 0.2) ||
+          x.servo_sweep_period_s > 0.2 && x.servo_probe_exposure_us >= 0 && x.servo_probe_exposure_us <= 100000 && x.servo_scan_cycles >= 1) ||
         x.servo_pwm_channel == x.pwm_channel)
-      throw ConfigError(name + ": io servo needs 400 <= servo_pulse_min_us < servo_pulse_max_us <= 2600, 0 < servo_range_deg <= 360 a sweep (servo_center_deg +- servo_sweep_amp_deg) inside 0..servo_range_deg, servo_sweep_period_s > 0.2 and a channel other than pwm_channel");
+      throw ConfigError(name + ": io servo needs 400 <= servo_pulse_min_us < servo_pulse_max_us <= 2600, 0 < servo_range_deg <= 360 a sweep (servo_center_deg +- servo_sweep_amp_deg) inside 0..servo_range_deg, servo_sweep_period_s > 0.2, 0 <= servo_probe_exposure_us <= 100000, servo_scan_cycles >= 1 and a channel other than pwm_channel");
   }
   {
     auto r = top.section("board"); auto& x = c.board;
@@ -159,6 +162,12 @@ Config load_config(const std::filesystem::path& file) {
     auto r = top.section("web"); auto& x = c.web;
     r.get("bench", x.bench);
     r.finish();
+  }
+  {
+    auto r = top.section("motor"); auto& x = c.motor;
+    r.get("device", x.device); r.get("step_deg", x.step_deg); r.get("firmware", x.firmware);
+    r.finish();
+    if (!(x.step_deg > 0 && x.step_deg < 45)) throw ConfigError(name + ": motor.step_deg must be above 0 and below 45");
   }
   top.finish();
   return c;

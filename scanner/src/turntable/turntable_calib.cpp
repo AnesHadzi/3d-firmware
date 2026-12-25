@@ -7,6 +7,7 @@
 #include <ctime>
 #include <opencv2/calib3d.hpp>
 #include "common/errors.hpp"
+#include "turntable/circle.hpp"
 namespace scanner {
 namespace {
 std::string now_iso() {
@@ -62,56 +63,47 @@ bool fit_dot(const StereoModel& m, const std::vector<Rigid>& poses, const std::v
   }
   return true;
 }
-}  // namespace
 
-
-namespace {
-// The residual field of one camera: what is left of every measured dot center against the dot predicted from the fitted
-// table and pose, as a smooth function of the pixel position (least squares, a little ridge). Invalid when too few
-// measurements, or when it would move a dot by more than 2.5 px (then something else is wrong, do not hide it).
-ResidualField fit_field(const StereoModel& m, int cam, const DotTable& table, const std::vector<Rigid>& poses,
-                        const std::vector<std::vector<DotMeas>>& raw) {
-  ResidualField f;
-  const CameraModel& c = cam == 0 ? m.cam0 : m.cam1;
-  f.cx = c.K(0, 2); f.cy = c.K(1, 2); f.scale = 1000;
-  constexpr int N = ResidualField::N;
-  cv::Matx<double, N, N> A = cv::Matx<double, N, N>::zeros();
-  cv::Vec<double, N> bu = cv::Vec<double, N>::zeros(), bv = cv::Vec<double, N>::zeros();
-  int n = 0;
-  for (size_t k = 0; k < raw.size(); ++k)
-    for (const DotMeas& d : raw[k]) {
-      if (d.cam != cam) continue;
-      cv::Vec2d q;
-      if (!predict_dot_pixel(m, cam, table.dots[size_t(d.idx)], poses[k], 8, q)) continue;
-      const double ru = d.u - q[0], rv = d.v - q[1];
-      if (std::hypot(ru, rv) > 2.5) continue;
-      double b[N];
-      ResidualField::basis((d.u - f.cx) / f.scale, (d.v - f.cy) / f.scale, b);
-      for (int a = 0; a < N; ++a) {
-        bu[a] += b[a] * ru; bv[a] += b[a] * rv;
-        for (int e = 0; e < N; ++e) A(a, e) += b[a] * b[e];
-      }
-      ++n;
-    }
-  if (n < 200) return f;
-  for (int a = 0; a < N; ++a) A(a, a) += 1e-3 * n * 1e-3 + 1e-9;   // ridge: tiny, only against a flat direction
-  cv::Vec<double, N> su, sv;
-  if (!cv::solve(A, bu, su, cv::DECOMP_CHOLESKY) || !cv::solve(A, bv, sv, cv::DECOMP_CHOLESKY)) return f;
-  for (int a = 0; a < N; ++a) { f.cu[a] = su[a]; f.cv[a] = sv[a]; }
-  // how far it moves the dots that were measured
-  double worst = 0;
-  for (const auto& row : raw)
-    for (const DotMeas& d : row) {
-      if (d.cam != cam) continue;
-      double du, dv;
-      f.valid = true;
-      f.eval(d.u, d.v, du, dv);
-      worst = std::max(worst, std::hypot(du, dv));
-    }
-  f.valid = worst <= 2.5;
-  return f;
+// A frame's starting pose from 3D: the dots both cameras saw are triangulated and the CAD table is laid onto them.
+// The tracker's pose (one pose fitted to the CAD table's pixels) can sit far enough off that the rounds below settle
+// on a wrong table and pose pair. false with too few pairs: the tracker's pose then stays.
+bool pose_from_pairs(const StereoModel& m, const DotTable& table, const std::vector<DotMeas>& meas, Rigid& pose) {
+  std::vector<cv::Point2d> px[2];
+  std::vector<cv::Vec3d> cad;
+  for (const DotMeas& a : meas) {
+    if (a.cam != 0) continue;
+    for (const DotMeas& b : meas)
+      if (b.cam == 1 && b.idx == a.idx) { px[0].push_back({a.u, a.v}); px[1].push_back({b.u, b.v}); cad.push_back(table.dots[size_t(a.idx)].X); break; }
+  }
+  if (cad.size() < 6) return false;
+  std::vector<cv::Point2d> n0, n1;
+  cv::undistortPoints(px[0], n0, m.cam0.K, m.cam0.dist);
+  cv::undistortPoints(px[1], n1, m.cam1.K, m.cam1.dist);
+  const cv::Matx34d P0(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0);
+  const cv::Matx34d P1(m.R(0, 0), m.R(0, 1), m.R(0, 2), m.T[0], m.R(1, 0), m.R(1, 1), m.R(1, 2), m.T[1], m.R(2, 0), m.R(2, 1), m.R(2, 2), m.T[2]);
+  cv::Mat H;
+  cv::triangulatePoints(P0, P1, n0, n1, H);
+  H.convertTo(H, CV_64F);
+  std::vector<cv::Vec3d> seen(cad.size());
+  cv::Vec3d ms(0, 0, 0), mc(0, 0, 0);
+  for (size_t i = 0; i < cad.size(); ++i) {
+    const int c = int(i);
+    seen[i] = cv::Vec3d(H.at<double>(0, c), H.at<double>(1, c), H.at<double>(2, c)) * (1 / H.at<double>(3, c));
+    ms += seen[i]; mc += cad[i];
+  }
+  ms *= 1.0 / double(cad.size()); mc *= 1.0 / double(cad.size());
+  cv::Matx33d cov = cv::Matx33d::zeros();
+  for (size_t i = 0; i < cad.size(); ++i) cov += (seen[i] - ms) * (cad[i] - mc).t();
+  cv::Mat w, u, vt;
+  cv::SVD::compute(cv::Mat(cov), w, u, vt);
+  if (cv::determinant(u * vt) < 0) u.col(2) *= -1;   // a rotation, not a mirror image
+  const cv::Matx33d R(cv::Mat(u * vt));
+  pose = Rigid{R, ms - R * mc};
+  return true;
 }
 }  // namespace
+
+
 namespace {
 // The CAD table is off by the printing errors (a few tenths of a mm, a pixel or two): track with wider gates.
 TrackParams loose(TrackParams p) {
@@ -151,12 +143,14 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
   DotTable table = nominal_table(g_);
   const size_t K = rec_.size(), N = table.dots.size();
   std::vector<Rigid> poses(K);
-  for (size_t k = 0; k < K; ++k) poses[k] = rec_[k].pose;
+  for (size_t k = 0; k < K; ++k) {
+    poses[k] = rec_[k].pose;
+    pose_from_pairs(m_, table, rec_[k].meas, poses[k]);
+  }
   SolveParams sp = p_.solve;
 
-  std::vector<std::vector<DotMeas>> raw(K), cm(K);   // raw measurements, and with the residual field subtracted
-  for (size_t k = 0; k < K; ++k) raw[k] = cm[k] = rec_[k].meas;
-  ResidualField field[2];
+  std::vector<std::vector<DotMeas>> cm(K);
+  for (size_t k = 0; k < K; ++k) cm[k] = rec_[k].meas;
   for (int round = 0; round < 9; ++round) {
     // (a) dot positions from all sightings
     std::vector<std::vector<Sight>> by_dot(N);
@@ -166,25 +160,9 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     // (b) the table into its own frame: plane of the ring -> z, circle center -> axis, dot 0 -> x
     std::vector<cv::Vec3d> P;
     for (const auto& d : table.dots) P.push_back(d.X);
-    cv::Vec3d mean(0, 0, 0);
-    for (const auto& p : P) mean += p;
-    mean *= 1.0 / double(P.size());
-    cv::Mat A(int(P.size()), 3, CV_64F);
-    for (size_t i = 0; i < P.size(); ++i) for (int a = 0; a < 3; ++a) A.at<double>(int(i), a) = P[i][a] - mean[a];
-    cv::SVD svd(A, cv::SVD::FULL_UV);
-    cv::Vec3d e1(svd.vt.at<double>(0, 0), svd.vt.at<double>(0, 1), svd.vt.at<double>(0, 2)),
-              e2(svd.vt.at<double>(1, 0), svd.vt.at<double>(1, 1), svd.vt.at<double>(1, 2)),
-              nrm(svd.vt.at<double>(2, 0), svd.vt.at<double>(2, 1), svd.vt.at<double>(2, 2));
-    if (nrm[2] < 0) nrm = -nrm;   // the table's own z points up
-    cv::Mat M(int(P.size()), 3, CV_64F), b(int(P.size()), 1, CV_64F);
-    for (size_t i = 0; i < P.size(); ++i) {
-      const cv::Vec3d d = P[i] - mean;
-      const double x = d.dot(e1), y = d.dot(e2);
-      M.at<double>(int(i), 0) = 2 * x; M.at<double>(int(i), 1) = 2 * y; M.at<double>(int(i), 2) = 1; b.at<double>(int(i)) = x * x + y * y;
-    }
-    cv::Mat sol;
-    cv::solve(M, b, sol, cv::DECOMP_SVD);
-    const cv::Vec3d center = mean + sol.at<double>(0) * e1 + sol.at<double>(1) * e2;
+    Circle3 ring;
+    if (!fit_circle(P, ring)) throw CalibError("turntable-calib: no circle through the dot positions");
+    const cv::Vec3d center = ring.c, nrm = ring.n[2] < 0 ? -ring.n : ring.n;   // the table's own z points up
     cv::Vec3d x0 = P[0] - center;
     x0 -= x0.dot(nrm) * nrm;
     const cv::Vec3d xn = x0 * (1 / cv::norm(x0)), yn = nrm.cross(xn);
@@ -197,34 +175,23 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
       PoseSolution s = solve_pose(m_, table, cm[k], poses[k], sp);
       if (s.ok) poses[k] = s.pose;
     }
-    // (d) what the camera model still leaves, as a smooth field over the image; the next round fits on the corrected pixels
-    if (round >= 2 && round < 8) {
-      for (int ci = 0; ci < 2; ++ci) field[ci] = fit_field(m_, ci, table, poses, raw);
-      for (size_t k = 0; k < K; ++k)
-        for (size_t i = 0; i < raw[k].size(); ++i) {
-          double du, dv;
-          field[raw[k][i].cam].eval(raw[k][i].u, raw[k][i].v, du, dv);
-          cm[k][i].u = raw[k][i].u - du; cm[k][i].v = raw[k][i].v - dv;
-        }
-    }
   }
   // quality, axis, wobble
   double sum2 = 0; long n = 0;
-  double raw2 = 0; long raw_n = 0;
+  log_.assign(K, {});
   for (size_t k = 0; k < K; ++k) {
     PoseSolution s = solve_pose(m_, table, cm[k], poses[k], sp);
     if (!s.ok) continue;
     poses[k] = s.pose;
+    DotFrame frame{cm[k], {}};
+    for (size_t i = 0; i < cm[k].size() && i < s.kept.size(); ++i) if (s.kept[i]) frame.kept.push_back(cm[k][i]);
+    log_[k] = dot_sights(m_, table, s.pose, {frame}, sp.rim_samples);
     sum2 += s.rms_px * s.rms_px * (s.n_used[0] + s.n_used[1]); n += s.n_used[0] + s.n_used[1];
-    const PoseSolution r = solve_pose(m_, table, raw[k], poses[k], sp);   // the same frame without the field
-    if (r.ok) { raw2 += r.rms_px * r.rms_px * (r.n_used[0] + r.n_used[1]); raw_n += r.n_used[0] + r.n_used[1]; }
   }
   TurntableCalib c;
   c.table = table;
   c.frames = int(K);
   c.rms_px = n ? std::sqrt(sum2 / double(n)) : 0;
-  c.rms_raw_px = raw_n ? std::sqrt(raw2 / double(raw_n)) : 0;
-  c.field[0] = field[0]; c.field[1] = field[1];
   c.dot_sights.assign(N, 0);
   for (size_t k = 0; k < K; ++k) for (const DotMeas& d : cm[k]) ++c.dot_sights[size_t(d.idx)];
   double rr = 0;
@@ -253,7 +220,7 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
   c.tilt_std_deg = std::sqrt(tilt2 / double(K));
   c.shift_std_mm = std::sqrt(shift2 / double(K));
   c.date = now_iso();
-  if (c.rms_px > 0.6) throw CalibError("turntable-calib: dots fit only to " + std::to_string(c.rms_px) + " px rms: blurred (turn slower, or focus) or the table does not match the disc");
+  if (c.rms_px > 0.6) throw CalibError("turntable-calib: dots fit only to " + std::to_string(c.rms_px) + " px rms: blurred (turn slower, or focus), the camera calibration is off, or the table does not match the disc");
   return c;
 }
 }  // namespace scanner

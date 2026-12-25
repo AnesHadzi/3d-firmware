@@ -147,3 +147,17 @@ TEST(Session, SelectWritesCurrentFile) {
   EXPECT_EQ(Session::current_file(d.p / "sessions/"), d.p / "current_session");
   EXPECT_THROW(Session::select(d.p / "sessions", d.p / "sessions/none"), CaptureError);
 }
+
+TEST(Session, WritesAStereoPairAsTwoPngsInANewFolder) {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "scanner_pair_test" / "dot_images";
+  std::filesystem::remove_all(dir.parent_path());
+  StereoPair p;
+  p.f0.img.width = p.f1.img.width = 4;
+  p.f0.img.height = p.f1.img.height = 2;
+  p.f0.img.data = {0, 1, 2, 3, 4, 5, 6, 1023};
+  p.f1.img.data = {1023, 6, 5, 4, 3, 2, 1, 0};
+  write_stereo_png16(dir, "station_03", p);
+  EXPECT_EQ(read_png16(dir / "station_03_cam0.png").data, p.f0.img.data);
+  EXPECT_EQ(read_png16(dir / "station_03_cam1.png").data, p.f1.img.data);
+  std::filesystem::remove_all(dir.parent_path());
+}

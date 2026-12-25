@@ -11,6 +11,8 @@ fi
 # Enable the web service. In a chroot / image build this only creates the symlink.
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
+    udevadm control --reload || true
+    udevadm trigger --subsystem-match=tty || true
     # $2 = previously configured version: empty on first install. Upgrades keep an admin's disable.
     if [ -z "$2" ]; then systemctl enable --now scanner-web.service || true
     else systemctl try-restart scanner-web.service || true; fi

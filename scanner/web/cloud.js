@@ -64,3 +64,17 @@ export class PointCloud {
     return i;
   }
 }
+
+// Cuts the scan stream into whole records: push() takes a chunk as it arrives and returns the whole records so far as one
+// ArrayBuffer (null if none); the rest is kept for the next chunk. start() at the beginning of every stream drops it.
+export class RecordStream {
+  constructor(recordBytes) { this.rec = recordBytes; this.start(); }
+  start() { this.rest = new Uint8Array(0); }
+  push(chunk) {
+    const all = new Uint8Array(this.rest.length + chunk.length);
+    all.set(this.rest); all.set(chunk, this.rest.length);
+    const whole = all.length - (all.length % this.rec);
+    this.rest = all.slice(whole);
+    return whole ? all.buffer.slice(0, whole) : null;
+  }
+}

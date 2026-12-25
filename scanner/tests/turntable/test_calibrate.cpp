@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
+#include "calib/calib_file.hpp"
+#include "turntable/pose_solve.hpp"
 #include "common/errors.hpp"
 #include "turntable/turntable_calib.hpp"
 #include "rig_fixture.hpp"
@@ -56,6 +60,12 @@ TEST(TurntableCalib, RecoversPrintedDotErrorsAndTheAxisFromOneTurn) {
   EXPECT_GT(c.turn_deg, 355);
   EXPECT_LT(axis_deg, 0.02);
   EXPECT_NEAR(c.ring_radius_mm, 87.5, 0.3);
+  // every dot of every stored frame is on record, and the record says the same error as the calibration
+  ASSERT_EQ(cal.dot_log().size(), size_t(c.frames));
+  double sum2 = 0; long n = 0;
+  for (const auto& frame : cal.dot_log()) for (const DotSight& d : frame) if (d.used) { sum2 += d.du * d.du + d.dv * d.dv; ++n; }
+  ASSERT_GT(n, 1000);
+  EXPECT_NEAR(std::sqrt(sum2 / double(n)), c.rms_px, 0.02);
 }
 
 TEST(TurntableCalib, RefusesAShortTurn) {
@@ -71,7 +81,7 @@ TEST(TurntableCalib, RefusesAShortTurn) {
   EXPECT_THROW(cal.finish(), CalibError);
 }
 
-TEST(TurntableCalib, LearnsWhatTheCameraModelLeavesOver) {
+TEST(TurntableCalib, DoesNotHideAWrongCameraModel) {
   // The renderer uses the true cameras; the calibration and the tracker get a camera model that is a little off
   // (focal length 0.4 %, distortion terms), as when the board was seen in only part of the image.
   const StereoModel truth_m = testrig::stereo();
@@ -88,41 +98,64 @@ TEST(TurntableCalib, LearnsWhatTheCameraModelLeavesOver) {
     r.seed += 7;
     cal.add(a, testrig::render(truth_m, 1, T, table, r), ts += 33'333'333);
   }
-  const TurntableCalib c = cal.finish();
-  std::printf("field: rms %.3f px with, %.3f px without; valid %d %d\n", c.rms_px, c.rms_raw_px, c.field[0].valid, c.field[1].valid);
-  ASSERT_TRUE(c.field[0].valid && c.field[1].valid);
-  EXPECT_LT(c.rms_px, 0.7 * c.rms_raw_px);
-
-  // The angle of a still-turning disc: how much does it wander as the set of visible dots changes?
-  double spread[2] = {0, 0};
-  for (int with = 0; with < 2; ++with) {
-    TurntableTracker tr(wrong, c.table, c.rig_from_axis.inverse());
-    if (with) tr.set_field(c.field[0], c.field[1]);
-    std::vector<double> err;
-    double first_turn = 0, th0 = 0;
-    int64_t t2 = 0;
-    int n = 0;
-    for (double th = 10; th <= 110; th += 0.9, ++n) {
-      const Rigid T = testrig::tt_pose(th);
-      DotRender r; r.seed = uint64_t(th * 10) + 500;
-      const Image16 a = testrig::render(truth_m, 0, T, table, r);
-      r.seed += 3;
-      const Image16 b = testrig::render(truth_m, 1, T, table, r);
-      t2 += 33'333'333;
-      const bool acq = !tr.locked();
-      const Rigid pred = tr.predict(t2);
-      const PoseEstimate e = tr.update(t2, pred, acq, tr.observe(0, a, pred, acq), tr.observe(1, b, pred, acq));
-      if (!e.valid) continue;
-      if (n == 1) { first_turn = e.turn_deg; th0 = th; }
-      if (n >= 2) err.push_back((e.turn_deg - first_turn) - (th - th0));
-    }
-    ASSERT_GT(err.size(), 80u);
-    double mean = 0, s2 = 0;
-    for (double v : err) mean += v;
-    mean /= double(err.size());
-    for (double v : err) s2 += (v - mean) * (v - mean);
-    spread[with] = std::sqrt(s2 / double(err.size()));
-    std::printf("angle error vs truth (%s the field): std %.4f deg over %zu frames\n", with ? "with" : "without", spread[with], err.size());
+  // Nothing corrects for it: the calibration refuses, or reports a dot error well above a good rig's 0.15 px.
+  try {
+    const TurntableCalib c = cal.finish();
+    std::printf("wrong camera model: dot rms %.3f px\n", c.rms_px);
+    EXPECT_GT(c.rms_px, 0.3);
+  } catch (const CalibError& e) {
+    std::printf("wrong camera model refused: %s\n", e.what());
   }
-  EXPECT_LT(spread[1], 0.7 * spread[0]);
+}
+
+// Every 4th frame of a calibration that the scanner refused (0.76 px, 2026-12-25): the poses the tracker had from the
+// CAD table led the fit to a wrong answer, although the same dots fit to 0.34 px.
+TEST(TurntableCalib, ARecordedTurnDoesNotDependOnTheTrackersStartingPoses) {
+  const std::string dir = SCANNER_TEST_DATA "/turntable/";
+  const StereoModel m = load_calib(dir + "calib.json").model;
+  const DotTable nominal = nominal_table({});
+  std::vector<Rigid> start;
+  std::ifstream pf(dir + "start_poses.txt");
+  for (double r[6]; pf >> r[0] >> r[1] >> r[2] >> r[3] >> r[4] >> r[5];) start.push_back({rot_exp({r[0], r[1], r[2]}), {r[3], r[4], r[5]}});
+  ASSERT_GT(start.size(), 60u);
+  std::vector<std::vector<DotMeas>> frames(start.size());
+  std::ifstream df(dir + "dots.csv");
+  std::string line;
+  std::getline(df, line);
+  while (std::getline(df, line)) {
+    int f, cam, dot; double u, v;
+    ASSERT_EQ(std::sscanf(line.c_str(), "%d,%d,%d,%lf,%lf", &f, &cam, &dot, &u, &v), 5);
+    const double w = std::clamp(dot_view_cos(m, cam, nominal.dots[size_t(dot)], start[size_t(f)]) / TrackParams{}.full_weight_cos, 0.05, 1.0);
+    frames[size_t(f)].push_back({cam, dot, u, v, 1, w * w});
+  }
+  TurntableCalibrator cal(m);
+  for (size_t k = 0; k < start.size(); ++k) cal.add_record(start[k], frames[k]);
+  const TurntableCalib c = cal.finish(0, 40);
+  EXPECT_LT(c.rms_px, 0.4);
+  EXPECT_NEAR(c.ring_radius_mm, 87.08, 0.2);
+
+  // Slanted dots must count enough: the pose from the left half of a frame's dots and the pose from the right half
+  // describe the same disc, so they have to agree.
+  double sum2 = 0; long n = 0;
+  for (size_t k = 0; k < start.size(); ++k) {
+    std::vector<double> u[2];
+    for (const DotMeas& d : frames[k]) u[d.cam].push_back(d.u);
+    for (auto& x : u) std::sort(x.begin(), x.end());
+    std::vector<DotMeas> left, right;
+    for (const DotMeas& d : frames[k]) (d.u < u[d.cam][u[d.cam].size() / 2] ? left : right).push_back(d);
+    const PoseSolution all = solve_pose(m, c.table, frames[k], start[k], SolveParams{});
+    const Rigid init = all.ok ? all.pose : start[k];
+    const PoseSolution a = solve_pose(m, c.table, left, init, SolveParams{}), b = solve_pose(m, c.table, right, init, SolveParams{});
+    if (!a.ok || !b.ok) continue;
+    for (double r : {0.0, 50.0})
+      for (int j = 0; j < 8; ++j)
+        for (double z : {0.0, 40.0, 80.0}) {   // where an object sits
+          const cv::Vec3d p(r * std::cos(j * CV_PI / 4), r * std::sin(j * CV_PI / 4), z), e = a.pose * p - b.pose * p;
+          sum2 += e.dot(e); ++n;
+        }
+  }
+  ASSERT_GT(n, 0);
+  const double apart_mm = std::sqrt(sum2 / double(n));
+  std::printf("left half against right half: %.3f mm\n", apart_mm);
+  EXPECT_LT(apart_mm, 0.28);   // 0.30 mm with full_weight_cos 0.7, 0.25 with 0.4
 }

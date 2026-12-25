@@ -28,3 +28,6 @@ recordings/
 captures/
 scans/
 *.raw
+
+# Recorded scans and analysis data
+.diag/

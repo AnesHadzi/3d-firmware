@@ -1,7 +1,6 @@
 #pragma once
 #include <string>
 #include <vector>
-#include "turntable/residual_field.hpp"
 #include "turntable/dot_table.hpp"
 #include "turntable/rigid.hpp"
 namespace scanner {
@@ -15,8 +14,6 @@ struct TurntableCalib {
   double turn_deg = 0;        // angle covered
   double tilt_std_deg = 0;    // wobble of the turntable's axis around its mean over the turn
   double shift_std_mm = 0;    // sideways wobble of the turntable's origin
-  double rms_raw_px = 0;      // the same without the residual field (what the camera model alone leaves)
-  ResidualField field[2];     // per camera: subtracted from every measured dot center
   std::vector<int> dot_sights;   // how many frames saw each dot (kept for the report)
   std::string date;
 };

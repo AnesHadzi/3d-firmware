@@ -87,8 +87,7 @@
           </div>
           <button id="scanBtn" class="btn big-btn primary">Scan</button>
           <div class="row gap6">
-            <button id="poseBtn" class="btn" title="Stops the scan and measures where the disc stands (laser off, disc still). Move or tilt the disc first.">Pose</button>
-            <button id="resumeBtn" class="btn" title="Continues the stopped scan with the new pose" disabled>Resume</button>
+            <button id="poseBtn" class="btn" title="Turns the disc one step (debug)">Pose</button>
           </div>
           <div id="poseText" class="muted small" role="status"></div>
           <div class="bar"><div id="scanBar" class="bar-fill"></div></div>
@@ -287,7 +286,7 @@
         </section>
         <section class="panel pad col gap12">
           <div class="row between"><h2>3 · Turntable</h2><span id="ttStep" class="small">Not done</span></div>
-          <div class="muted small">Empty disc, laser off. Press the button, then turn the disc once by hand, slowly (about 10° per second). Needs step 1. Measures every white dot of the disc and the axis.</div>
+          <div class="muted small" id="ttHint"></div>
           <div class="row gap8 wrap"><button id="btnTurntable" class="btn big-btn primary">Calibrate turntable</button></div>
           <div class="kv"><span>Dot error · wobble</span><span id="ttText" class="mono">–</span></div>
           <div id="ttDetail" class="muted small"></div>

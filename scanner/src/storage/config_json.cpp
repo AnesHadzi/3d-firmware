@@ -23,7 +23,9 @@ nlohmann::json config_to_json(const Config& c) {
              {"servo_gpio", io.servo_gpio}, {"servo_pulse_min_us", io.servo_pulse_min_us},
              {"servo_pulse_max_us", io.servo_pulse_max_us}, {"servo_range_deg", io.servo_range_deg},
              {"servo_sweep", io.servo_sweep}, {"servo_center_deg", io.servo_center_deg},
-             {"servo_sweep_amp_deg", io.servo_sweep_amp_deg}, {"servo_sweep_period_s", io.servo_sweep_period_s}};
+             {"servo_sweep_amp_deg", io.servo_sweep_amp_deg}, {"servo_sweep_period_s", io.servo_sweep_period_s},
+             {"servo_probe_exposure_us", io.servo_probe_exposure_us},
+             {"servo_scan_cycles", io.servo_scan_cycles}};
   j["board"] = {{"cols", b.cols}, {"rows", b.rows}, {"square_x_mm", b.square_x_mm}, {"square_y_mm", b.square_y_mm},
                 {"marker_ratio", b.marker_ratio}, {"dictionary", b.dictionary}, {"legacy_pattern", b.legacy_pattern}};
   j["limits"] = {{"max_cam_rms_px", l.max_cam_rms_px}, {"max_stereo_rms_px", l.max_stereo_rms_px},
@@ -44,7 +46,7 @@ nlohmann::json config_to_json(const Config& c) {
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
-                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"pose_min_arc_deg", t.pose_min_arc_deg}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
                     {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds},
                     {"pose_frames", t.pose_frames}, {"pose_still_deg", t.pose_still_deg}, {"pose_still_mm", t.pose_still_mm}, {"pose_timeout_s", t.pose_timeout_s}};
   return j;

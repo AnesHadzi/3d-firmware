@@ -1,0 +1,191 @@
+# SKR Pico V1.0 turntable firmware (MicroPython). Line protocol over USB serial, one reply per command:
+#   PING          -> OK scanner-pico <version>
+#   STATUS        -> OK turn: drv=0x21 pos=<microsteps> en=0|1 [flags]; tilt: ...
+#   MOVE <deg> [deg/s] -> OK <deg moved>  relative turn of the disc (default 90 deg/s); replies after the move ends
+#   TILT <deg>    -> OK <deg moved>     relative tilt (through the 50:1 worm); no homing, no end limits yet
+#   CURRENT <mA>  -> OK <mA>            run current of both motors, RMS
+#   OFF           -> OK                 both motors released
+#   STOP          -> ends a running move (that command replies "ERR stopped")
+# Turntable on the X driver, tilt on the Y driver. Pins: BTT SKR Pico V1.0 schematic.
+import sys, select, time, math
+from machine import Pin, UART
+
+VERSION = "0.4"   # the Pi installs this file on the board when the version differs: raise it with every change
+
+uart = UART(1, 115200, tx=Pin(8), rx=Pin(9), timeout=20)
+
+MICROSTEPS = 16
+HOLD_FRACTION = 0.5
+MAX_MA = 800                            # motor is rated 1 A
+
+run_ma = 600
+
+
+class Axis:
+    def __init__(self, step, dir, en, addr, steps_per_rev, max_sps, accel):
+        self.step = Pin(step, Pin.OUT, value=0)
+        self.dir = Pin(dir, Pin.OUT, value=0)
+        self.en = Pin(en, Pin.OUT, value=1)     # active low: 1 = driver off
+        self.addr = addr                        # driver UART address
+        self.steps_per_rev = steps_per_rev      # of the output (disc or tilt)
+        self.max_sps = max_sps                  # microsteps/s
+        self.accel = accel                      # microsteps/s^2
+        self.pos = 0
+
+
+# direct drive, 90 deg/s
+turn = Axis(11, 10, 12, 0, 200 * MICROSTEPS, 800, 1600)
+# 50:1 worm: motor at 1 rev/s = 7 deg/s of tilt
+tilt = Axis(6, 5, 7, 2, 200 * MICROSTEPS * 50, 3200, 6400)
+AXES = (turn, tilt)
+START_SPS = 80
+
+poller = select.poll()
+poller.register(sys.stdin, select.POLLIN)
+rx_line = ""
+
+
+def crc8(data):
+    crc = 0
+    for byte in data:
+        for _ in range(8):
+            if (crc >> 7) ^ (byte & 1):
+                crc = ((crc << 1) ^ 0x07) & 0xFF
+            else:
+                crc = (crc << 1) & 0xFF
+            byte >>= 1
+    return crc
+
+
+def send(frame):
+    frame = bytes(frame) + bytes([crc8(frame)])
+    uart.read()                         # drop old bytes
+    uart.write(frame)
+    uart.flush()
+    time.sleep_ms(3)
+
+
+def write_reg(axis, reg, val):
+    send([0x05, axis.addr, reg | 0x80, (val >> 24) & 0xFF, (val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF])
+
+
+def read_reg(axis, reg):
+    send([0x05, axis.addr, reg])
+    time.sleep_ms(5)
+    data = uart.read() or b""
+    i = data.find(b"\x05\xff")          # reply header; our own echo comes first
+    if i < 0 or len(data) < i + 8 or crc8(data[i:i + 7]) != data[i + 7]:
+        raise OSError("no answer from the TMC2209 (is motor power on?)")
+    return int.from_bytes(data[i + 3:i + 7], "big")
+
+
+def current_bits(ma):
+    # TMC2209 datasheet: I_rms = (CS+1)/32 * Vfs/(Rsense+20 mOhm) / sqrt(2); Rsense = 0.11, Vfs = 0.325 V (vsense=0)
+    return max(0, min(31, round(ma / 1000 * 32 * math.sqrt(2) * 0.13 / 0.325) - 1))
+
+
+def configure(axis):
+    write_reg(axis, 0x00, 0x000001C0)         # GCONF: UART controls, microsteps from register, StealthChop
+    mres = 8 - int(math.log(MICROSTEPS, 2))
+    write_reg(axis, 0x6C, 0x10000053 | (mres << 24))   # CHOPCONF: interpolate to 256, toff 3
+    irun = current_bits(run_ma)
+    ihold = current_bits(run_ma * HOLD_FRACTION)
+    write_reg(axis, 0x10, (8 << 16) | (irun << 8) | ihold)   # IHOLD_IRUN
+    write_reg(axis, 0x11, 20)                 # TPOWERDOWN
+    write_reg(axis, 0x70, 0xC10D0024)         # PWMCONF: datasheet default, autoscale
+
+
+def stop_requested():
+    global rx_line
+    while poller.poll(0):
+        c = sys.stdin.read(1)
+        if c == "\n":
+            line, rx_line = rx_line, ""
+            if line.strip().upper() == "STOP":
+                return True
+        else:
+            rx_line += c
+    return False
+
+
+def move(axis, deg, speed=None):
+    max_sps = axis.max_sps if speed is None else min(axis.max_sps, speed * axis.steps_per_rev / 360)
+    steps = round(deg * axis.steps_per_rev / 360)
+    configure(axis)                     # again each move: motor power may have been cycled
+    read_reg(axis, 0x6F)                # fail loudly if the driver is not there
+    axis.en.value(0)
+    time.sleep_ms(100)                  # StealthChop measures at standstill
+    axis.dir.value(1 if steps >= 0 else 0)
+    n = abs(steps)
+    sign = 1 if steps >= 0 else -1
+    due = time.ticks_us()
+    for i in range(n):
+        ramp = min(i, n - 1 - i)        # trapezoid speed profile
+        sps = min(max_sps, math.sqrt(START_SPS * START_SPS + 2 * axis.accel * ramp))
+        due = time.ticks_add(due, int(1000000 / sps))
+        while time.ticks_diff(due, time.ticks_us()) > 0:
+            pass
+        axis.step.value(1)
+        axis.step.value(0)
+        axis.pos += sign
+        if i % 32 == 0 and stop_requested():
+            raise OSError("stopped")
+    return steps * 360 / axis.steps_per_rev
+
+
+def status(name, axis):
+    try:
+        drv = read_reg(axis, 0x6F)
+        version = read_reg(axis, 0x06) >> 24
+    except OSError as e:
+        return "%s: %s" % (name, e)
+    flags = [n for bit, n in ((0, "OVERTEMP_WARN"), (1, "OVERTEMP"), (2, "SHORT_A"), (3, "SHORT_B")) if drv >> bit & 1]
+    return " ".join(["%s: drv=0x%02x pos=%d en=%d" % (name, version, axis.pos, 1 - axis.en.value())] + flags)
+
+
+def handle(line):
+    global run_ma
+    parts = line.split()
+    cmd = parts[0].upper()
+    if cmd == "PING":
+        return "scanner-pico " + VERSION
+    if cmd == "STATUS":
+        return "; ".join(status(n, a) for n, a in (("turn", turn), ("tilt", tilt)))
+    if cmd in ("MOVE", "TILT"):
+        axis, limit = (turn, 3600) if cmd == "MOVE" else (tilt, 90)
+        deg = float(parts[1])
+        if not -limit <= deg <= limit:
+            raise ValueError("angle out of range")
+        speed = float(parts[2]) if len(parts) > 2 else None
+        if speed is not None and not 1 <= speed <= 90:
+            raise ValueError("speed must be 1..90 deg/s")
+        return "%.3f" % move(axis, deg, speed)
+    if cmd == "CURRENT":
+        ma = int(parts[1])
+        if not 100 <= ma <= MAX_MA:
+            raise ValueError("current must be 100..%d mA" % MAX_MA)
+        run_ma = ma
+        for axis in AXES:
+            configure(axis)
+        return str(run_ma)
+    if cmd == "OFF":
+        for axis in AXES:
+            axis.en.value(1)
+        return ""
+    if cmd == "STOP":
+        return ""                       # nothing is moving
+    raise ValueError("unknown command")
+
+
+while True:
+    c = sys.stdin.read(1)
+    if c != "\n":
+        rx_line += c
+        continue
+    line, rx_line = rx_line.strip(), ""
+    if not line:
+        continue
+    try:
+        print(("OK " + handle(line)).strip())
+    except Exception as e:
+        print("ERR", e)

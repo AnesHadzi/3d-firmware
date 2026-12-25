@@ -159,6 +159,12 @@ void write_png16(const fs::path& file, const Image16& img) {
   if (!ok) throw CaptureError("cannot write " + file.string());
 }
 
+void write_stereo_png16(const fs::path& dir, const std::string& stem, const StereoPair& p) {
+  fs::create_directories(dir);
+  write_png16(dir / (stem + "_cam0.png"), p.f0.img);
+  write_png16(dir / (stem + "_cam1.png"), p.f1.img);
+}
+
 Image16 read_png16(const fs::path& file) {
   cv::Mat m = cv::imread(file.string(), cv::IMREAD_UNCHANGED);
   if (m.empty()) throw CaptureError("cannot read image " + file.string());

@@ -370,6 +370,7 @@ void Server::routes() {
     if (const auto sf = scan_file_info(o_.scan_dir / "scan.ply")) j["scan"] = {{"points", sf->points}, {"id", scan_id_.load()}, {"record_bytes", kPlyVertexBytes}};   // record: x y z float first, rgb last 3 bytes
     else j["scan"] = nullptr;
     j["can_resume"] = can_resume();
+    j["motor"] = fs::exists(o_.cfg.motor.device);
     if (auto pj = read_json_file(pose_file())) { pj->erase("rig_from_turntable"); j["pose"] = *pj; }   // turn, tilt, shift, quality and how far the disc moved since the last pose
     else j["pose"] = nullptr;
     const auto c = try_load_calib(o_.cfg);
@@ -384,8 +385,8 @@ void Server::routes() {
     send_json(res, j);
   });
 
-  // A scan is a pose measurement (laser off, disc still) and then the scan with that fixed pose. Pose stops a running scan
-  // and measures again (the scan files stay); Resume continues the scan with the new pose.
+  // Scan: with the motor board `scan` (a full turn: pose, scan-pose and move at every station), without it one pose
+  // measurement and then scan-pose until Stop. The resume route continues such a scan (debugging from a terminal).
   s.Post("/api/scan", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
@@ -394,20 +395,16 @@ void Server::routes() {
     fs::remove_all(o_.scan_dir, ec);
     fs::create_directories(o_.scan_dir, ec);
     ++scan_id_;
-    start_job(res, "scan", {cli({"pose", "--out", pose_file().string()}),
-                            cli({"scan", "--out", o_.scan_dir.string(), "--pose", pose_file().string()})}, true);   // runs until Stop
+    const std::string out = o_.scan_dir.string(), pose = pose_file().string();
+    if (fs::exists(o_.cfg.motor.device)) start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true);   // a full turn
+    else start_job(res, "scan", {cli({"pose", "--out", pose}), cli({"scan-pose", "--out", out, "--pose", pose})}, true);   // no motor: until Stop
   }));
+  // Turns the disc one step (debug). The job is named "pose" after its button.
   s.Post("/api/pose", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
-    if (jobs_.running()) {
-      if (jobs_.status().name != "scan") throw ProjectError(409, "a job is running");
-      jobs_.cancel();   // the scan stops (its points are kept) and the hardware is switched off
-    }
     require_no_job();
-    std::error_code ec;
-    fs::create_directories(o_.scan_dir, ec);
-    // Measures until Resume (or Stop): the pose file follows the disc, ok while it stands still.
-    start_job(res, "pose", {cli({"pose", "--hold", "--out", pose_file().string()})}, true);
+    if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
+    start_job(res, "pose", {cli({"move", num(o_.cfg.motor.step_deg)})});
   }));
   s.Post("/api/scan/resume", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
@@ -415,7 +412,7 @@ void Server::routes() {
     if (jobs_.running()) jobs_.cancel();   // the pose measurement ends; its file holds the last stable pose
     require_no_job();
     if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and measure the pose first");
-    start_job(res, "scan", {cli({"scan", "--out", o_.scan_dir.string(), "--pose", pose_file().string(), "--append"})}, true);
+    start_job(res, "scan", {cli({"scan-pose", "--out", o_.scan_dir.string(), "--pose", pose_file().string(), "--append"})}, true);
   }));
   // Read-only, like /files: the live cloud for the viewer (a snapshot, valid at any moment) ...
   s.Get("/files/scan.ply", [this](const Request&, Response& res) {
@@ -548,7 +545,6 @@ void Server::routes() {
       tt = {{"date", c->turntable->date}, {"rms_px", c->turntable->rms_px}, {"turn_deg", c->turntable->turn_deg},
             {"frames", c->turntable->frames}, {"ring_radius_mm", c->turntable->ring_radius_mm},
             {"tilt_std_deg", c->turntable->tilt_std_deg}, {"shift_std_mm", c->turntable->shift_std_mm},
-            {"rms_raw_px", c->turntable->rms_raw_px}, {"field0", c->turntable->field[0].valid}, {"field1", c->turntable->field[1].valid},
             {"dot_sights", c->turntable->dot_sights}};
     send_json(res, {{"turntable_ok", c && c->turntable.has_value()}, {"turntable", tt},
                     {"poses", cp.empty() ? 0 : projects_.calib_pairs(cp)},

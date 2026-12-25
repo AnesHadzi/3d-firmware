@@ -36,7 +36,7 @@ nlohmann::json pose_to_json(const PoseMeasurement& m) {
           {"shift_mm", {m.axis.shift_mm[0], m.axis.shift_mm[1], m.axis.shift_mm[2]}},
           {"rig_from_turntable", {{"R", R}, {"t", {m.pose.t[0], m.pose.t[1], m.pose.t[2]}}}},
           {"drift_deg", m.drift_deg}, {"drift_mm", m.drift_mm}, {"spread_deg", m.spread_deg}, {"spread_mm", m.spread_mm},
-          {"rms_px", m.rms_px}, {"dots", {m.dots[0], m.dots[1]}}};
+          {"rms_px", m.rms_px}, {"dots", {m.dots[0], m.dots[1]}}, {"dot_count", m.dot_count}, {"arc_deg", m.arc_deg}};
 }
 
 std::optional<Rigid> pose_from_json(const nlohmann::json& j) {
@@ -64,6 +64,13 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f) {
 PoseMove pose_move(const Rigid& from, const Rigid& to) {
   const Rigid d = from.inverse() * to;   // the new pose in the old turntable frame
   return {cv::norm(rot_log(d.R)) * kDeg, cv::norm(d.t)};
+}
+
+PoseChange pose_change(const Rigid& axis_from_rig, const Rigid& before, const Rigid& after) {
+  const PoseMove mv = pose_move(before, after);
+  const AxisPose a = axis_pose(axis_from_rig, before), b = axis_pose(axis_from_rig, after);
+  return {mv.deg, mv.mm, b.tilt_x_deg - a.tilt_x_deg, b.tilt_y_deg - a.tilt_y_deg, std::remainder(b.theta_deg - a.theta_deg, 360.0),
+          b.shift_mm[0] - a.shift_mm[0], b.shift_mm[1] - a.shift_mm[1], b.shift_mm[2] - a.shift_mm[2]};
 }
 
 void PoseCollector::add(const PoseEstimate& e) {
@@ -95,7 +102,11 @@ PoseMeasurement PoseCollector::state() const {
   m.spread_mm = std::sqrt(st / m.frames);
   m.rms_px = rms / m.frames;
   m.dots[0] = int(std::lround(d0 / m.frames)); m.dots[1] = int(std::lround(d1 / m.frames));
-  m.ok = m.frames >= p_.frames && m.drift_deg <= p_.still_deg && m.drift_mm <= p_.still_mm;
+  std::vector<double> count, arc;
+  for (const PoseEstimate& e : win_) { count.push_back(e.dots); arc.push_back(e.arc_deg); }
+  m.dot_count = int(std::lround(median(count)));
+  m.arc_deg = median(arc);
+  m.ok = m.frames >= p_.frames && m.drift_deg <= p_.still_deg && m.drift_mm <= p_.still_mm && m.arc_deg >= p_.min_arc_deg;
   return m;
 }
 }  // namespace scanner

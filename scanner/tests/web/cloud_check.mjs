@@ -1,6 +1,6 @@
 // Run: node tests/web/cloud_check.mjs   (no framework: the web UI has no JS test runner)
 import assert from 'node:assert/strict';
-import { PointCloud } from '../../web/cloud.js';
+import { PointCloud, RecordStream } from '../../web/cloud.js';
 
 const c = new PointCloud();
 assert.equal(c.add(1, 2, 3, 0.5, 10, 20, 30, 2, 77), 0);
@@ -25,3 +25,15 @@ assert.equal(d.n, N);
 // -0 and 0 are different bit patterns but the same place
 assert.equal(new PointCloud().add(0, 0, 0, 1, 0, 0, 0), 0);
 console.log('cloud ok');
+
+// A stream that breaks in the middle of a record: the next one starts on a whole record again (the server is asked
+// "from record N"), so the cut-off bytes must not be put in front of it (that read NaN and 3e38 for every later point).
+const rec = new RecordStream(4);
+const bytes = (...v) => new Uint8Array(v);
+rec.start();
+assert.deepEqual([...new Uint8Array(rec.push(bytes(1, 2, 3, 4, 5, 6)))], [1, 2, 3, 4], 'whole records only');
+assert.deepEqual([...new Uint8Array(rec.push(bytes(7, 8, 9)))], [5, 6, 7, 8], 'a record split over two chunks');
+rec.start();   // the stream broke with one byte of record 3 received
+assert.deepEqual([...new Uint8Array(rec.push(bytes(9, 10, 11, 12)))], [9, 10, 11, 12]);
+assert.equal(rec.push(bytes(13)), null, 'nothing whole yet');
+console.log('record stream ok');

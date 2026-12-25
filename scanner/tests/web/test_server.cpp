@@ -42,7 +42,7 @@ struct Fixture {
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
-                          "if [ \"$3\" = stop-set ] || [ \"$3\" = scan ]; then\n"
+                          "if [ \"$3\" = stop-set ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; then\n"
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
@@ -53,8 +53,9 @@ struct Fixture {
                           "  case \"$out\" in *.json) echo '{\"ok\": true, \"turn_deg\": 1.5, \"rig_from_turntable\": {}}' > \"$out\";; esac\n"
                           "  if [ \"$4\" = --hold ]; then trap 'echo terminated; exit 143' TERM; while true; do sleep 0.05; done; fi\n"
                           "fi\n"
+                          "if [ \"$3\" = move ] && [ -f '" << (dir / "fail_move").string() << "' ]; then exit 1; fi\n"
                           "if [ \"$3\" = calibrate ]; then echo 'calib failed' >&2; exit 4; fi\n"
-                          "if { [ \"$3\" = stop-set ] || [ \"$3\" = scan ]; } && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
+                          "if { [ \"$3\" = stop-set ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; } && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
                           "exit 0\n";
     fs::permissions(cli, fs::perms::owner_all);
     ServerOptions o;
@@ -76,6 +77,7 @@ struct Fixture {
     o.net.systemctl = cli.string();
     o.settings_path = dir / "settings.json";
     o.preview_dir = dir / "preview";
+    o.cfg.motor.device = (dir / "motor").string();   // absent: no motor board, unless a test creates it
     o.scan_dir = dir / "scan";
     o.preview_save_dir = dir / "frames";
     // Fake updater: verify accepts files containing GOOD; install is only logged by the fake launcher.
@@ -230,11 +232,11 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   f.wait_idle();
   const std::string cfg = (f.dir / "scanner.json").string();
   const std::string scan_dir = (f.dir / "scan").string(), pose = scan_dir + "/pose.json";
-  EXPECT_EQ(f.calls(), "--config " + cfg + " pose --out " + pose + "\n--config " + cfg + " scan --out " + scan_dir + " --pose " + pose + "\n");
+  EXPECT_EQ(f.calls(), "--config " + cfg + " pose --out " + pose + "\n--config " + cfg + " scan-pose --out " + scan_dir + " --pose " + pose + "\n");
   const json st = J(a.Get("/api/status"));
   EXPECT_EQ(st["job"]["name"], "scan");
   EXPECT_EQ(st["job"]["state"], "done");
-  EXPECT_EQ(st["job"]["log"], (json{"fake pose", "fake scan"}));
+  EXPECT_EQ(st["job"]["log"], (json{"fake pose", "fake scan-pose"}));
   EXPECT_TRUE(st["scan"].is_null());   // the fake CLI wrote nothing
 
   // What the real scan leaves: a PLY with 2 points. The next scan removes it.
@@ -255,8 +257,8 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
 }
 
-// Scan measures the pose first; Pose stops the running scan and measures again; Resume continues with the new pose.
-TEST(WebServer, PoseStopsTheScanAndResumeContinuesIt) {
+// Without the motor board Scan measures the pose, then scans until Stop. The resume route stays for debugging.
+TEST(WebServer, ResumeContinuesAStoppedScan) {
   Fixture f;
   auto a = f.client();
   const std::string cfg = (f.dir / "scanner.json").string(), scan_dir = (f.dir / "scan").string(), pose = scan_dir + "/pose.json";
@@ -269,36 +271,52 @@ TEST(WebServer, PoseStopsTheScanAndResumeContinuesIt) {
     p.append({{{1, 2, 3}, 0.5f, 2, 0, 1.f, 2.f}});
   }
   EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);   // a scan is running
-  ASSERT_EQ(post(a, "/api/pose")->status, 200);           // stops the scan, measures until Resume
+  ASSERT_EQ(post(a, "/api/job/cancel")->status, 200);
+  f.wait_idle();
+  const int id = J(a.Get("/api/status"))["scan"]["id"];
+  std::ofstream(pose) << R"({"ok": true, "turn_deg": 1.5, "rig_from_turntable": {}})";
   fs::remove(f.dir / "slow");
-  json st;
-  for (int i = 0; i < 100; ++i) {
-    st = J(a.Get("/api/status"));
-    if (st["job"]["name"] == "pose" && st["can_resume"].get<bool>()) break;
-    std::this_thread::sleep_for(50ms);
-  }
-  EXPECT_EQ(st["job"]["name"], "pose");
-  EXPECT_EQ(st["job"]["state"], "running");                // still measuring
-  EXPECT_EQ(st["scan"]["points"], 1);                      // the scan is kept
+  const json st = J(a.Get("/api/status"));
   EXPECT_EQ(st["pose"]["turn_deg"], 1.5);
   EXPECT_FALSE(st["pose"].contains("rig_from_turntable"));
-  EXPECT_TRUE(st["can_resume"].get<bool>());               // stable
-  const int id = st["scan"]["id"];
-  ASSERT_EQ(post(a, "/api/scan/resume")->status, 200);     // ends the measurement, scans on
+  ASSERT_EQ(post(a, "/api/scan/resume")->status, 200);
   f.wait_idle();
-  st = J(a.Get("/api/status"));
-  EXPECT_EQ(st["job"]["name"], "scan");
-  EXPECT_EQ(st["scan"]["id"], id);                         // the same scan: the viewer keeps its cloud
-  EXPECT_EQ(st["scan"]["points"], 1);
-  EXPECT_NE(f.calls().find(" scan --out " + scan_dir + " --pose " + pose + " --append\n"), std::string::npos);
-  EXPECT_NE(f.calls().find(" pose --hold --out " + pose + "\n"), std::string::npos);
-  // A pose that failed says not ok: no resume.
-  std::ofstream(f.dir / "fail_pose") << "1";
+  EXPECT_EQ(J(a.Get("/api/status"))["scan"]["id"], id);   // the same scan: the viewer keeps its cloud
+  EXPECT_NE(f.calls().find(" scan-pose --out " + scan_dir + " --pose " + pose + " --append\n"), std::string::npos);
+}
+
+TEST(WebServer, ScanRunsTheFullScanWhenTheMotorIsThere) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_FALSE(J(a.Get("/api/status"))["motor"].get<bool>());
+  std::ofstream(f.dir / "motor") << "";
+  EXPECT_TRUE(J(a.Get("/api/status"))["motor"].get<bool>());
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
+  f.wait_idle();
+  const std::string dir = (f.dir / "scan").string();
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " scan --out " + dir + " --pose " + dir + "/pose.json\n");
+}
+
+// A failed turn uses no laser or PWM: no `off` run, whose log lines would hide why the turn failed.
+TEST(WebServer, FailedTurnDoesNotRunOff) {
+  Fixture f;
+  auto a = f.client();
+  std::ofstream(f.dir / "motor") << "";
+  std::ofstream(f.dir / "fail_move") << "";
   ASSERT_EQ(post(a, "/api/pose")->status, 200);
   f.wait_idle();
   EXPECT_EQ(J(a.Get("/api/status"))["job"]["state"], "failed");
-  EXPECT_FALSE(J(a.Get("/api/status"))["can_resume"].get<bool>());
-  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " move 30\n");
+}
+
+TEST(WebServer, PoseTurnsOneStep) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(post(a, "/api/pose")->status, 409);   // no motor board
+  std::ofstream(f.dir / "motor") << "";
+  ASSERT_EQ(post(a, "/api/pose")->status, 200);
+  f.wait_idle();
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " move 30\n");
 }
 
 TEST(WebServer, ScanPosesAndRigForTheMesh) {

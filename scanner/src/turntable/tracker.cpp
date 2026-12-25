@@ -4,6 +4,7 @@
 #include <random>
 #include <opencv2/calib3d.hpp>
 #include "geometry/rays.hpp"
+#include "turntable/circle.hpp"
 namespace scanner {
 namespace {
 double wrap180(double d) { while (d > 180) d -= 360; while (d <= -180) d += 360; return d; }
@@ -28,7 +29,6 @@ bool dot_blob_prediction(const StereoModel& m, int cam, const TableDot& d, const
   return true;
 }
 
-struct Circle3 { cv::Vec3d c, n; double r = 0; };
 bool circle_from3(const cv::Vec3d& p0, const cv::Vec3d& p1, const cv::Vec3d& p2, Circle3& out) {
   const cv::Vec3d a = p1 - p0, b = p2 - p0, ab = a.cross(b);
   const double n2 = ab.dot(ab);
@@ -42,33 +42,6 @@ double circle_dist(const Circle3& C, const cv::Vec3d& p) {
   const double h = C.n.dot(v);
   const cv::Vec3d in = v - h * C.n;
   return std::hypot(h, cv::norm(in) - C.r);
-}
-// Least-squares circle through the points (plane by SVD, circle by the algebraic fit in the plane).
-bool fit_circle(const std::vector<cv::Vec3d>& P, Circle3& out) {
-  const int n = int(P.size());
-  if (n < 4) return false;
-  cv::Vec3d mean(0, 0, 0);
-  for (const auto& p : P) mean += p;
-  mean *= 1.0 / n;
-  cv::Mat A(n, 3, CV_64F);
-  for (int i = 0; i < n; ++i) for (int k = 0; k < 3; ++k) A.at<double>(i, k) = P[size_t(i)][k] - mean[k];
-  cv::SVD svd(A, cv::SVD::FULL_UV);
-  const cv::Vec3d e1(svd.vt.at<double>(0, 0), svd.vt.at<double>(0, 1), svd.vt.at<double>(0, 2)),
-                  e2(svd.vt.at<double>(1, 0), svd.vt.at<double>(1, 1), svd.vt.at<double>(1, 2)),
-                  nrm(svd.vt.at<double>(2, 0), svd.vt.at<double>(2, 1), svd.vt.at<double>(2, 2));
-  cv::Mat M(n, 3, CV_64F), b(n, 1, CV_64F);
-  for (int i = 0; i < n; ++i) {
-    const cv::Vec3d d = P[size_t(i)] - mean;
-    const double x = d.dot(e1), y = d.dot(e2);
-    M.at<double>(i, 0) = 2 * x; M.at<double>(i, 1) = 2 * y; M.at<double>(i, 2) = 1; b.at<double>(i) = x * x + y * y;
-  }
-  cv::Mat sol;
-  if (!cv::solve(M, b, sol, cv::DECOMP_SVD)) return false;
-  const double cx = sol.at<double>(0), cy = sol.at<double>(1);
-  out.c = mean + cx * e1 + cy * e2;
-  out.r = std::sqrt(std::max(0.0, sol.at<double>(2) + cx * cx + cy * cy));
-  out.n = nrm;
-  return true;
 }
 }  // namespace
 
@@ -128,9 +101,7 @@ CamObs TurntableTracker::observe(int cam, const Image16& img, const Rigid& pred,
       if (std::hypot(b.u - cx, b.v - cy) > 0.75 * half) continue;   // another dot's blob, or a cut one
       const double ratio = b.area / area;
       if (ratio < p_.area_lo || ratio > p_.area_hi) continue;
-      double fu, fv;
-      field_[cam].eval(b.u, b.v, fu, fv);
-      out.meas.push_back({cam, int(i), b.u - fu, b.v - fv, ratio, pr[i].wv});
+      out.meas.push_back({cam, int(i), b.u, b.v, ratio, pr[i].wv});
     }
   };
   pass(true, o);
@@ -247,9 +218,7 @@ bool TurntableTracker::acquire(const CamObs& c0, const CamObs& c1, PoseSolution&
       score += size_ok ? (h.large ? 3.0 : 1.0) : -1.0;
       if (!score_only) {
         const auto& b = (h.cam == 0 ? c0.blobs : c1.blobs)[size_t(h.j)];
-        double fu, fv;
-        field_[h.cam].eval(b.u, b.v, fu, fv);
-        meas.push_back({h.cam, h.i, b.u - fu, b.v - fv});
+        meas.push_back({h.cam, h.i, b.u, b.v});
       }
     }
   };
@@ -317,64 +286,21 @@ bool TurntableTracker::label_shifted(const std::vector<DotMeas>& meas, const std
   return bad_large >= 1 && bad_small >= 1;
 }
 
-// The disc is rigid: how it is tilted and where its center sits (against the calibrated axis) changes slowly, only the
-// turn is fast. Fitting all six values to the 15 to 40 dots in view every frame gives each of them the noise of that
-// fit (0.1 deg and 0.2 mm with 16 dots), and every laser point inherits it. So tilt and shift (taken in the disc's own
-// frame, where a disc that is mounted a little crooked stands still) are smoothed over smooth_s, and only the turn is
-// fitted again with them held. A frame that does not fit with the smoothed values (rms above twice the free fit) is a
-// real move: the smoothing restarts from the free fit.
-void TurntableTracker::smooth_pose_(int64_t ts_ns, bool acq, const std::vector<DotMeas>& meas, PoseSolution& sol) {
-  constexpr double kDeg = CV_PI / 180;
-  const AxisPose a = axis_pose(axis_from_rig_, sol.pose);
-  const double th = a.theta_deg * kDeg, c = std::cos(th), s = std::sin(th);
-  const double tx = c * a.tilt_x_deg + s * a.tilt_y_deg, ty = -s * a.tilt_x_deg + c * a.tilt_y_deg;   // Rz(-theta)
-  const double sx = c * a.shift_mm[0] + s * a.shift_mm[1], sy = -s * a.shift_mm[0] + c * a.shift_mm[1];
-  const double dt = double(ts_ns - wob_.ts) * 1e-9;
-  auto restart = [&] { wob_ = {true, ts_ns, tx, ty, sx, sy, a.shift_mm[2]}; };
-  if (acq || !wob_.valid || dt <= 0 || dt > 1.0) return restart();
-  const double k = 1 - std::exp(-dt / p_.smooth_s);
-  wob_.ts = ts_ns;
-  wob_.tx += k * (tx - wob_.tx); wob_.ty += k * (ty - wob_.ty);
-  wob_.sx += k * (sx - wob_.sx); wob_.sy += k * (sy - wob_.sy); wob_.sz += k * (a.shift_mm[2] - wob_.sz);
-  // The pose for a turn angle with the smoothed tilt and shift.
-  const Rigid rig_from_axis = axis_from_rig_.inverse();
-  auto pose_at = [&](double theta) {
-    const double ct = std::cos(theta), st = std::sin(theta);
-    const cv::Vec3d tilt(ct * wob_.tx - st * wob_.ty, st * wob_.tx + ct * wob_.ty, 0);   // Rz(+theta), degrees
-    const cv::Vec3d shift(ct * wob_.sx - st * wob_.sy, st * wob_.sx + ct * wob_.sy, wob_.sz);
-    return rig_from_axis * Rigid{rot_exp(tilt * kDeg) * rot_exp({0, 0, theta}), shift};
-  };
-  // Sum of squared pixel errors over the measurements the free fit kept (weighted as in the fit) and the count.
-  auto cost = [&](double theta, int& n) {
-    const Rigid T = pose_at(theta);
-    double sum = 0; n = 0;
-    for (size_t i = 0; i < meas.size() && i < sol.kept.size(); ++i) {
-      if (!sol.kept[i]) continue;
-      cv::Vec2d q;
-      if (!predict_dot_pixel(m_, meas[i].cam, table_.dots[size_t(meas[i].idx)], T, p_.solve.rim_samples, q)) return 1e30;
-      const double r2 = (meas[i].u - q[0]) * (meas[i].u - q[0]) + (meas[i].v - q[1]) * (meas[i].v - q[1]);
-      sum += meas[i].wv * r2; ++n;
-    }
-    return sum;
-  };
-  // Gauss-Newton on the one value left (finite differences), starting from the free fit's turn.
-  double theta = th;
-  int cnt = 0;
-  const double h = 0.01 * kDeg;
-  for (int it = 0; it < 4; ++it) {
-    const double c0 = cost(theta, cnt), cp = cost(theta + h, cnt), cm = cost(theta - h, cnt);
-    const double d1 = (cp - cm) / (2 * h), d2 = (cp - 2 * c0 + cm) / (h * h);
-    if (!(d2 > 1e-9) || !std::isfinite(d1)) break;
-    const double step = std::clamp(-d1 / d2, -0.5 * kDeg, 0.5 * kDeg);
-    theta += step;
-    if (std::abs(step) < 1e-6) break;
-  }
-  int kept = 0;
-  const double sum = cost(theta, kept);
-  const double rms = kept > 0 ? std::sqrt(sum / kept) : 1e30;
-  if (!(rms <= 2 * sol.rms_px + 0.15)) { restart(); return; }   // it moved: believe the free fit
-  sol.pose = pose_at(theta);
-  sol.rms_px = rms;
+DotCoverage dot_coverage(const DotTable& table, const std::vector<DotMeas>& meas) {
+  std::vector<int> idx;
+  for (const DotMeas& m : meas) idx.push_back(m.idx);
+  std::sort(idx.begin(), idx.end());
+  idx.erase(std::unique(idx.begin(), idx.end()), idx.end());
+  std::vector<double> a;
+  for (int i : idx) { const cv::Vec3d& X = table.dots[size_t(i)].X; a.push_back(std::atan2(X[1], X[0]) * 180 / CV_PI); }
+  DotCoverage c;
+  c.dots = int(a.size());
+  if (a.size() < 2) return c;
+  std::sort(a.begin(), a.end());
+  double gap = a.front() + 360 - a.back();
+  for (size_t i = 1; i < a.size(); ++i) gap = std::max(gap, a[i] - a[i - 1]);
+  c.arc_deg = 360 - gap;
+  return c;
 }
 
 PoseEstimate TurntableTracker::update(int64_t ts_ns, const Rigid& predicted, bool acq, const CamObs& c0, const CamObs& c1) {
@@ -401,7 +327,6 @@ PoseEstimate TurntableTracker::update(int64_t ts_ns, const Rigid& predicted, boo
     locked_ = false; lost_ = 0;
     return e;
   }
-  if (p_.smooth_s > 0) smooth_pose_(ts_ns, acq, meas, sol);
   e.valid = true;
   e.pose = sol.pose;
   e.rms_px = sol.rms_px;
@@ -438,6 +363,8 @@ PoseEstimate TurntableTracker::update(int64_t ts_ns, const Rigid& predicted, boo
   e.sigma_deg = std::sqrt(s2) * 180 / CV_PI;
   for (size_t i = 0; i < meas.size() && i < sol.kept.size(); ++i) if (sol.kept[i]) e.kept.push_back(meas[i]);
   e.found = meas;
+  const DotCoverage cover = dot_coverage(table_, e.kept);
+  e.dots = cover.dots; e.arc_deg = cover.arc_deg;
   locked_ = true; lost_ = 0;
   prev2_ = prev_; prev2_ts_ = prev_ts_; have_prev2_ = have_prev_;
   prev_ = sol.pose; prev_ts_ = ts_ns; have_prev_ = true;

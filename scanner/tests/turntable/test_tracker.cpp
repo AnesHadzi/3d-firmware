@@ -10,10 +10,7 @@ struct Rig {
   StereoModel m = testrig::stereo();
   DotTable table = nominal_table({});
   Rigid axis_from_rig = testrig::tt_pose(0).inverse();   // axis frame = the rig's nominal turntable frame
-  TurntableTracker make(double smooth_s = 0) const {
-    TrackParams p; p.smooth_s = smooth_s;
-    return TurntableTracker(m, table, axis_from_rig, p);
-  }
+  TurntableTracker make() const { return TurntableTracker(m, table, axis_from_rig); }
   Image16 img(int cam, const Rigid& T, uint64_t seed = 1) const {
     DotRender r; r.seed = seed;
     return testrig::render(m, cam, T, table, r);
@@ -217,84 +214,30 @@ TEST(Tracker, ExpectedTurnPicksTheQuarterTurnOfTheLastPose) {
   }
 }
 
-namespace {
-// A disc that stands still, seen with image noise: sd of the turn (deg) and the shift (mm) over the frames, and the valid count.
-struct Still { double turn_sd = 0, shift_sd = 0; int valid = 0; };
-Still still_noise(double smooth_s, int frames = 60) {
-  Rig r;
-  TurntableTracker tr = r.make(smooth_s);
-  const Rigid truth = testrig::tt_pose(31.3);
-  std::vector<double> turn, sz, sx;
-  int64_t ts = 0;
-  for (int i = 0; i < frames; ++i) {
-    DotRender dr; dr.dot_level = 25; dr.noise = 2.5; dr.seed = uint64_t(100 + i);
-    ts += 16'666'667;
-    const bool acq = !tr.locked();
-    const Rigid pred = tr.predict(ts);
-    const PoseEstimate e = tr.update(ts, pred, acq, tr.observe(0, testrig::render(r.m, 0, truth, r.table, dr), pred, acq),
-                                     tr.observe(1, testrig::render(r.m, 1, truth, r.table, dr), pred, acq));
-    if (!e.valid || i < 5) continue;   // the first frames: the search, the restart of the turn counter
-    turn.push_back(e.turn_deg); sz.push_back(e.axis.shift_mm[2]); sx.push_back(e.axis.shift_mm[0]);
-  }
-  auto sd = [](const std::vector<double>& v) {
-    double m = 0, q = 0;
-    for (double x : v) m += x;
-    m /= double(v.size());
-    for (double x : v) q += (x - m) * (x - m);
-    return std::sqrt(q / double(v.size()));
-  };
-  Still s;
-  s.valid = int(turn.size());
-  s.turn_sd = sd(turn);
-  s.shift_sd = std::max(sd(sz), sd(sx));
-  return s;
-}
-}  // namespace
-
-TEST(Tracker, SmoothingTiltAndShiftCutsTheNoiseOfAStillDisc) {
-  const Still free = still_noise(0), smooth = still_noise(0.4);
-  std::printf("still disc: free turn sd %.4f deg shift sd %.4f mm; smoothed turn sd %.4f deg shift sd %.4f mm\n", free.turn_sd, free.shift_sd, smooth.turn_sd, smooth.shift_sd);
-  EXPECT_GT(smooth.valid, 40);
-  EXPECT_LT(smooth.shift_sd, 0.6 * free.shift_sd);
-  EXPECT_LE(smooth.turn_sd, free.turn_sd * 1.05);
+// How much of the ring the dots of a pose cover: many dots bunched on one side fix the tilt badly.
+TEST(DotCoverage, CountsEachDotOnceAndMeasuresTheArcItCovers) {
+  const DotTable t = nominal_table({});   // 72 dots, 5 deg apart
+  std::vector<DotMeas> m;
+  for (int i = 0; i <= 18; ++i) { m.push_back({0, i, 0, 0}); m.push_back({1, i, 0, 0}); }   // both cameras see a quarter
+  EXPECT_EQ(dot_coverage(t, m).dots, 19);
+  EXPECT_NEAR(dot_coverage(t, m).arc_deg, 90, 1e-6);
+  m = {{0, 70, 0, 0}, {0, 71, 0, 0}, {0, 0, 0, 0}, {1, 2, 0, 0}};   // across the 0 deg seam: 350 .. 10 deg
+  EXPECT_NEAR(dot_coverage(t, m).arc_deg, 20, 1e-6);
+  m.clear();
+  EXPECT_EQ(dot_coverage(t, m).dots, 0);
+  EXPECT_DOUBLE_EQ(dot_coverage(t, m).arc_deg, 0);
 }
 
-TEST(Tracker, SmoothedTrackerStillFollowsTheTurn) {
+TEST(Tracker, APoseSaysHowManyDotsItRestsOnAndTheirArc) {
   Rig r;
-  TurntableTracker tr = r.make(0.4);
-  int64_t ts = 0;
-  double first = 0, last_turn = 0;
-  for (double th = 0; th <= 200; th += 2.0) {
-    const Rigid truth = testrig::tt_pose(th);
-    ts += 16'666'667;
-    const bool acq = !tr.locked();
-    const Rigid pred = tr.predict(ts);
-    const PoseEstimate e = tr.update(ts, pred, acq, tr.observe(0, r.img(0, truth), pred, acq), tr.observe(1, r.img(1, truth), pred, acq));
-    ASSERT_TRUE(e.valid) << "theta " << th;
-    if (th == 2) first = e.turn_deg;
-    last_turn = e.turn_deg - first;
-    if (th > 20) {   // the pose is the true one, not a lagging one
-      const Rigid d = truth.inverse() * e.pose;
-      EXPECT_LT(cv::norm(d.t), 0.1) << "theta " << th;
-    }
-  }
-  EXPECT_NEAR(last_turn, 198.0, 0.05);
-}
-
-TEST(Tracker, ARealTiltOrShiftJumpIsFollowedNotSmoothedAway) {
-  Rig r;
-  TurntableTracker tr = r.make(0.4);
-  int64_t ts = 0;
-  Rigid truth = testrig::tt_pose(20);
-  double err_after = 1e9;
-  for (int i = 0; i < 40; ++i) {
-    if (i == 20) truth = Rigid{truth.R, truth.t + cv::Vec3d(0, 0, 1.5)};   // the disc is lifted 1.5 mm
-    ts += 16'666'667;
-    const bool acq = !tr.locked();
-    const Rigid pred = tr.predict(ts);
-    const PoseEstimate e = tr.update(ts, pred, acq, tr.observe(0, r.img(0, truth), pred, acq), tr.observe(1, r.img(1, truth), pred, acq));
-    ASSERT_TRUE(e.valid) << i;
-    if (i == 22) err_after = cv::norm((truth.inverse() * e.pose).t);
-  }
-  EXPECT_LT(err_after, 0.3);
+  TurntableTracker tr = r.make();
+  const Rigid truth = testrig::tt_pose(20);
+  const Image16 a = r.img(0, truth, 1), b = r.img(1, truth, 2);
+  const Rigid pred = tr.predict(1);
+  const PoseEstimate e = tr.update(1, pred, true, tr.observe(0, a, pred, true), tr.observe(1, b, pred, true));
+  ASSERT_TRUE(e.valid);
+  EXPECT_EQ(e.dots, dot_coverage(r.table, e.kept).dots);
+  EXPECT_GE(e.dots, 8);
+  EXPECT_DOUBLE_EQ(e.arc_deg, dot_coverage(r.table, e.kept).arc_deg);
+  EXPECT_GT(e.arc_deg, 90);
 }

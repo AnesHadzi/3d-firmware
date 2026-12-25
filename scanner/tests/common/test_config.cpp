@@ -53,3 +53,18 @@ TEST(Config, LegacyRotateDegIsIgnored) {   // removed in 0.2.20; config files fr
   EXPECT_NO_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":0}})")));
 }
 
+TEST(Config, ServoProbeExposureDefaultsTo16msAndZeroTurnsItOff) {
+  EXPECT_DOUBLE_EQ(load_config(write_tmp("{}")).io.servo_probe_exposure_us, 16000);
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"io":{"servo_probe_exposure_us":0}})")).io.servo_probe_exposure_us, 0);
+  EXPECT_THROW(load_config(write_tmp(R"({"io":{"servo_probe_exposure_us":-1}})")), ConfigError);
+}
+TEST(Config, ServoScanCyclesDefaultsToThreeAndNeedsAtLeastOne) {
+  EXPECT_EQ(load_config(write_tmp("{}")).io.servo_scan_cycles, 3);
+  EXPECT_EQ(load_config(write_tmp(R"({"io":{"servo_scan_cycles":1}})")).io.servo_scan_cycles, 1);
+  EXPECT_THROW(load_config(write_tmp(R"({"io":{"servo_scan_cycles":0}})")), ConfigError);
+}
+TEST(Config, PoseMinArcDefaultsTo90DegAndStaysInsideACircle) {
+  EXPECT_DOUBLE_EQ(load_config(write_tmp("{}")).turntable.pose_min_arc_deg, 90);
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"turntable":{"pose_min_arc_deg":0}})")).turntable.pose_min_arc_deg, 0);
+  EXPECT_THROW(load_config(write_tmp(R"({"turntable":{"pose_min_arc_deg":360}})")), ConfigError);
+}

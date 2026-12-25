@@ -1,4 +1,5 @@
 import * as api from './api.js';
+import { RecordStream } from './cloud.js';
 
 const $ = (id) => document.getElementById(id);
 const MODES = {
@@ -12,7 +13,7 @@ const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="
 const S = {
   view: 'scan', calMode: 'manual', mode: 'auto',
   status: null, calib: null, viewer: null, meshViewer: null, poller: null,
-  scanView: { id: null, n: 0, rest: new Uint8Array(0), busy: false, meshed: null },
+  scanView: { id: null, n: 0, busy: false, meshed: null },
   savedStops: {}, lastJobState: '', net: null, updating: false,
 };
 if (!MODES[S.mode]) S.mode = 'auto';
@@ -224,16 +225,19 @@ function renderScan() {
 
   let text;
   const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  const measuring = (scanRun && /^pose:/.test(lastLine)) || (scanRun && !job.log.some((l) => /^scan:/.test(l)));
-  if (poseRun && st.pose && st.pose.ok) text = 'Pose stable · press Resume to continue the scan (or move the disc again)';
-  else if (poseRun) text = 'Measuring the pose · laser off · move the disc, then hold it still · ' + (lastLine || 'starting…');
-  else if (measuring) text = 'Measuring the pose · laser off · hold the disc still · ' + (lastLine || 'starting…');
-  else if (scanRun) text = 'Scanning · laser on · ' + (lastLine || 'starting…');
+  // The full scan alternates pose, scan-pose and move: the last line with one of their prefixes says which is running.
+  const phase = [...(job.log || [])].reverse().find((l) => /^(pose|scan|move):/.test(l)) || '';
+  const why = [...(job.log || [])].reverse().find((l) => /^scanner:/.test(l)) || lastLine;   // `scanner off` logs after the error
+  const station = (job.log || []).map((l) => (l.match(/^station: (\d+\/\d+)/) || [])[1]).filter(Boolean).pop();
+  const at = station ? ' · station ' + station : '';
+  if (poseRun) text = 'Turning the disc…';
+  else if (scanRun && phase.startsWith('move:')) text = 'Turning' + at;
+  else if (scanRun && !phase.startsWith('scan:')) text = 'Measuring the pose · laser off' + at + ' · ' + (lastLine || 'starting…');
+  else if (scanRun) text = 'Scanning · laser on' + at + ' · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
-  else if (st.can_resume && job.name === 'pose') text = 'Pose stable · press Resume to continue the scan';
-  else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Pose stopped' : 'Pose failed') + (lastLine ? ' · ' + lastLine : '') + ' · press Pose to try again';
+  else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Turn stopped' : 'Turn failed') + (why ? ' · ' + why : '');
   else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
-  else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (lastLine ? ' · ' + lastLine : '');
+  else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (why ? ' · ' + why : '');
   else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
   $('scanText').textContent = text;
 
@@ -244,9 +248,8 @@ function renderScan() {
 
   $('viewerEmpty').hidden = !!(st.scan && st.scan.points > 0) || run;
 
-  // Pose and Resume: Pose stops a running scan and measures again; Resume continues the stopped scan.
-  $('poseBtn').disabled = run && !scanRun;
-  $('resumeBtn').disabled = (run && !poseRun) || !st.can_resume;
+  // Pose turns the disc one step (debug).
+  $('poseBtn').disabled = run || !st.motor;
   const po = st.pose && st.pose.ok ? st.pose : null;
   $('poseText').textContent = po
     ? 'Pose: turn ' + po.turn_deg.toFixed(2) + '° · tilt ' + po.tilt_deg.toFixed(2) + '° · shift ' + po.shift_mm.map((v) => v.toFixed(1)).join(' / ') + ' mm' +
@@ -266,10 +269,6 @@ $('scanBtn').addEventListener('click', async () => {
 $('poseBtn').addEventListener('click', async () => {
   $('poseBtn').disabled = true;
   await act(() => api.post('/api/pose'));
-});
-$('resumeBtn').addEventListener('click', async () => {
-  $('resumeBtn').disabled = true;
-  await act(() => api.post('/api/scan/resume'));
 });
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
@@ -328,7 +327,7 @@ async function syncViewer() {
   if (!sc || sc.id !== sv.id) {
     if (sv.n || sv.id !== null) S.viewer.scanReset();
     S.meshViewer.meshClear(); sv.meshed = null; $('meshEmpty').hidden = false; $('meshInfo').textContent = '';
-    sv.id = sc ? sc.id : null; sv.n = 0; sv.rest = new Uint8Array(0);
+    sv.id = sc ? sc.id : null; sv.n = 0;
     $('viewInfo').textContent = '';
   }
   if (!sc || sv.busy) return;
@@ -341,16 +340,14 @@ async function syncViewer() {
   try {
     const rec = sc.record_bytes, fx = (S.status.calib && S.status.calib.fx) || 0;
     const res = await api.stream('/api/scan/stream?from=' + sv.n);
+    const records = new RecordStream(rec); // one per stream: a broken stream's cut-off bytes are not carried over
     const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const all = new Uint8Array(sv.rest.length + value.length);
-      all.set(sv.rest); all.set(value, sv.rest.length);
-      const whole = all.length - (all.length % rec);
-      sv.rest = all.slice(whole);
+      const whole = records.push(value);
       if (whole) {
-        sv.n = S.viewer.scanAppend(all.buffer.slice(all.byteOffset, all.byteOffset + whole), rec, fx);
+        sv.n = S.viewer.scanAppend(whole, rec, fx);
         const s = S.viewer.scanSize();
         $('viewInfo').textContent = 'Size ' + s.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + S.viewer.scanPoints().toLocaleString() + ' points';
       }
@@ -877,8 +874,12 @@ function renderCalib() {
   stepBadge($('camStep'), c.cameras_ok);
   stepBadge($('planeStep'), c.plane_ok);
   stepBadge($('ttStep'), c.turntable_ok);
-  $('btnTurntable').disabled = busy || !c.cameras_ok;
-  $('btnTurntable').className = 'btn big-btn' + (c.cameras_ok && !c.turntable_ok ? ' ok' : '');
+  const ttRun = busy && jobOf().name === 'calib-turntable';
+  $('btnTurntable').disabled = !ttRun && (busy || !c.cameras_ok);
+  $('btnTurntable').textContent = ttRun ? 'Stop' : 'Calibrate turntable';
+  $('btnTurntable').className = 'btn big-btn' + (ttRun ? ' danger' : (c.cameras_ok && !c.turntable_ok ? ' ok' : ''));
+  $('ttHint').textContent = 'Empty disc, laser off. ' + (S.status && S.status.motor ? 'Press the button: the motor turns the disc once (about 40 seconds).'
+    : 'Press the button, then turn the disc once by hand, slowly (about 10° per second).') + ' Needs step 1. Measures every white dot of the disc and the axis.';
   const tt = c.turntable || {};
   $('ttText').textContent = c.turntable_ok ? num(tt.rms_px, 2) + ' px · ' + num(tt.tilt_std_deg, 2) + '° · ' + num(tt.shift_std_mm, 2) + ' mm' : '–';
   renderTurntableDetail();
@@ -972,7 +973,7 @@ function renderTurntableDetail() {
   const mx = Math.max(1, ...s);
   const weak = s.filter((v) => v < 0.3 * mx).length;
   const lines = ['Frames ' + t.frames + ' over ' + f(t.turn_deg, 0) + '°, ring radius ' + f(t.ring_radius_mm, 2) + ' mm (CAD 87.5)'];
-  if (t.rms_raw_px > 0) lines.push('Dot error ' + f(t.rms_raw_px, 2) + ' px with the camera model alone, ' + f(t.rms_px, 2) + ' px after the learned correction' + (t.field0 && t.field1 ? '' : ' (not applied: too large or too few dots)'));
+  if (t.rms_px > 0) lines.push('Dot error ' + f(t.rms_px, 2) + ' px');
   if (s.length) lines.push('Dot sightings (one bar per dot, yellow = seen rarely): ' + weak + ' of ' + s.length + ' dots weak. Weak dots mean part of the ring was hidden or out of view.');
   det.textContent = lines.join(' · ');
   box.hidden = !s.length;
@@ -991,7 +992,8 @@ function setCalMode(m) {
 $('calManual').addEventListener('click', () => setCalMode('manual'));
 $('calAuto').addEventListener('click', () => setCalMode('auto'));
 for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnPlanePos', '/api/plane/position'], ['btnFit', '/api/plane/fit'], ['btnTurntable', '/api/turntable/calib']]) {
-  $(id).addEventListener('click', () => act(() => api.post(path)));
+  // The turntable button reads Stop while its job runs.
+  $(id).addEventListener('click', () => act(() => api.post(id === 'btnTurntable' && running() && jobOf().name === 'calib-turntable' ? '/api/job/cancel' : path)));
 }
 
 for (const [id, kind, label] of [['btnNewCalib', 'calib', 'camera calibration poses'], ['btnNewPlane', 'plane', 'laser plane positions']]) {

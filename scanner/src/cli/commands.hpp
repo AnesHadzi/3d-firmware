@@ -42,8 +42,8 @@ int run_stop_set(const Config& cfg, int step, int n, const std::optional<std::fi
 // Continuous scan: streams stereo pairs, triangulates each (rig frame, no filtering) and appends the points to
 // <out_dir>/scan.ply (+ scan.json stats) until SIGTERM/SIGINT (Stop). out_dir is RAM (/run/scanner), never the SD card.
 // Laser/LED are not controlled.
-inline constexpr size_t kDefaultMaxScanPoints = 4'000'000;   // 128 MB of RAM in scan.ply; the scan then ends by itself
-int run_scan(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints, double line_test_s = 0, const std::filesystem::path& pose_file = {}, bool append = false);   // line_test_s > 0: line test of that many seconds (no turntable, laser peak noise written to line_test.json)   // bench: grab and pair only, print fps
+inline constexpr size_t kDefaultMaxScanPoints = 8'000'000;   // 256 MB of RAM in scan.ply; the scan then ends by itself
+int run_scan_pose(const Config& cfg, const std::filesystem::path& out_dir, bool bench = false, size_t max_points = kDefaultMaxScanPoints, double line_test_s = 0, const std::filesystem::path& pose_file = {}, bool append = false);   // line_test_s > 0: line test of that many seconds (no turntable, laser peak noise written to line_test.json)   // bench: grab and pair only, print fps
 // pose_file: the disc's fixed pose (`scanner pose --out`): points go into the turntable frame, none = rig frame. append: continue the scan in out_dir (scan.ply, poses.csv) instead of starting a new one.
 // One hand-turned revolution of the empty turntable -> dot table and axis in calib.json (laser off, calib exposure).
 int run_turntable_calib(const Config& cfg);
@@ -52,6 +52,10 @@ int run_turntable_calib(const Config& cfg);
 int run_pose(const Config& cfg, const std::filesystem::path& out_json = {}, bool hold = false);   // hold: keeps measuring after the disc is still (the file follows the disc) until stopped
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.
 int run_off(const Config& cfg);
+// Turns the disc by deg (motor board on USB; its firmware is updated first if needed).
+int run_move(const Config& cfg, double deg);
+// The full scan (the web UI's Scan): pose, scan-pose and move at every station of a turn; the cameras open once.
+int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std::filesystem::path& pose_file);
 // Servo (laser sweep) on hardware PWM: angle in degrees (0..servo_range_deg), or off = stop the pulses (servo goes limp).
 // The pulses keep running after the command exits, so the servo holds its position.
 int run_servo(const Config& cfg, bool off, double angle_deg);

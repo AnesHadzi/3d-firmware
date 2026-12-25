@@ -332,3 +332,20 @@ TEST(CaptureController, StreamReportsStalledCamera) {
   }
   r.expect_all_off();
 }
+
+// The probe hands the lit laser to the scan that follows it: no off and on again in between.
+TEST(CaptureController, StreamCanLeaveTheLaserOnForTheNextStream) {
+  Rig r;
+  r.ctl.stream([](StereoPair&&) { return false; }, /*laser=*/true, 0, /*keep_laser=*/true);
+  EXPECT_TRUE(r.laser.get());
+  EXPECT_FALSE(r.pulses.running());
+  r.ctl.stream([&](StereoPair&&) { EXPECT_TRUE(r.laser.get()); return false; }, /*laser=*/true);
+  r.expect_all_off();
+}
+
+TEST(CaptureController, StreamThatFailsSwitchesTheLaserOffEvenWhenAskedToKeepIt) {
+  Rig r;
+  EXPECT_THROW(r.ctl.stream([](StereoPair&&) -> bool { throw CaptureError("boom"); }, /*laser=*/true, 0, /*keep_laser=*/true),
+               CaptureError);
+  r.expect_all_off();
+}

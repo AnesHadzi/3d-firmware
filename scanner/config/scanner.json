@@ -1,4 +1,9 @@
 {
+  "motor": {
+    "device": "/dev/scanner-motor",
+    "step_deg": 30,
+    "firmware": "/usr/share/scanner/pico/main.py"
+  },
   "web": {
     "bench": true
   },
@@ -36,7 +41,9 @@
     "servo_sweep": true,
     "servo_center_deg": 30,
     "servo_sweep_amp_deg": 10,
-    "servo_sweep_period_s": 4
+    "servo_sweep_period_s": 4,
+    "servo_probe_exposure_us": 16000,
+    "servo_scan_cycles": 3
   },
   "board": {
     "cols": 8,
@@ -115,6 +122,7 @@
     "pose_frames": 30,
     "pose_still_deg": 0.1,
     "pose_still_mm": 0.2,
+    "pose_min_arc_deg": 90,
     "pose_timeout_s": 60.0
   }
 }

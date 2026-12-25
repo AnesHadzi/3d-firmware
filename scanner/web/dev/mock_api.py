@@ -326,6 +326,11 @@ class Handler(BaseHTTPRequestHandler):
                     S.projects[name]['modified'] = now_iso()
             S.start_job('scan', lines, 0.8, done)
             return self.send_json(200, {'ok': True})
+        if path == '/api/pose' and method == 'POST':
+            if not need_idle():
+                return
+            S.start_job('pose', ['move: turning 30.0 deg'], 1.0)
+            return self.send_json(200, {'ok': True})
         if path == '/api/job/cancel' and method == 'POST':
             S.cancel_job()
             return self.send_json(200, {'ok': True})
@@ -628,7 +633,7 @@ class Handler(BaseHTTPRequestHandler):
         job = dict(S.job)
         if owner:
             return self.send_json(200, dict(owner=True, in_use=None, job=job,
-                                            calib=dict(cameras=S.cameras_ok, plane=S.plane_ok), project=S.project_json(), bench=True))
+                                            calib=dict(cameras=S.cameras_ok, plane=S.plane_ok), project=S.project_json(), bench=True, motor=True))
         o = S.owner
         self.send_json(200, dict(owner=False, in_use=dict(ip=o['ip'], agent=o['agent'], since=o['since']),
                                  job=job, calib=None, project=None))

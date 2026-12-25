@@ -71,6 +71,14 @@ void CaptureController::start_cameras() {
   catch (...) { c0_.stop(); throw; }
 }
 
+void CaptureController::use_gain(double gain) {
+  if (gain == cfg_.gain) return;
+  cfg_.gain = gain;
+  c0_.stop();
+  c1_.stop();
+  start_cameras();
+}
+
 GrabResult CaptureController::grab(int n, double exposure_us) {
   if (n <= 0) throw CaptureError("grab: number of pairs must be > 0");
   if (!(cfg_.fps > 0)) throw CaptureError("grab: fps must be > 0");
@@ -135,7 +143,7 @@ GrabResult CaptureController::grab(int n, double exposure_us) {
   return res;
 }
 
-PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& on_pair, bool laser, double exposure_us) {
+PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& on_pair, bool laser, double exposure_us, bool keep_laser) {
   if (!(cfg_.fps > 0)) throw CaptureError("stream: fps must be > 0");
   Camera* cams[2] = {&c0_, &c1_};
   c0_.flush();
@@ -169,7 +177,10 @@ PairerStats CaptureController::stream(const std::function<bool(StereoPair&&)>& o
     }
     while (auto p = pairer.pop()) {
       last_pair = clock::now();
-      if (!on_pair(std::move(*p))) return pairer.stats();
+      if (!on_pair(std::move(*p))) {
+        if (keep_laser) off.f = &CaptureController::stop_pulses;
+        return pairer.stats();
+      }
     }
     if (clock::now() - last_pair >= frame_timeout) {
       std::string which = got[0] == 0 && got[1] == 0 ? "cam0 and cam1" : got[0] == 0 ? "cam0" : got[1] == 0 ? "cam1" : "a camera";

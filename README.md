@@ -7,7 +7,7 @@ Everything that runs on the scanner's Raspberry Pi 5.
 |---|---|---|
 | `os/` | Pi 5 SD image (pi-gen in Docker): IMX296 cameras, PWM trigger, the `scanner` .deb preinstalled. See `os/README.md` | Built, not yet booted on hardware |
 | `scanner/` | The `scanner` device program (C++20): capture, stereo calibration, laser plane, profiles. See `scanner/README.md` | Tests pass, hardware code not yet run on a Pi |
-| `pico/` | SKR Pico motion and trigger firmware | Later |
+| `pico/` | SKR Pico wiring and setup (the firmware is in `scanner/pico/`) | Motors run; trigger later |
 | `docs/` | Design spec: `docs/superpowers/specs/2026-12-07-rpi5-firmware-design.md` (open items in section 8) | Current |
 
 ## Quick start

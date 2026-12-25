@@ -4,6 +4,7 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include <vector>
+#include "turntable/dot_log.hpp"
 #include "turntable/tracker.hpp"
 namespace scanner {
 // The pose of a disc that stands still, from the frames of the tracker: waits until the disc has stopped moving, then
@@ -12,6 +13,7 @@ struct PoseMeasureParams {
   int frames = 30;          // poses in the window
   double still_deg = 0.1;   // still: the first and the second half of the window agree within this turn ...
   double still_mm = 0.2;    // ... and this shift
+  double min_arc_deg = 90;  // the dots must cover at least this much of the ring (dot_coverage), or there is no pose
 };
 struct PoseMeasurement {
   bool ok = false;          // window full and still
@@ -22,6 +24,8 @@ struct PoseMeasurement {
   double spread_deg = 0, spread_mm = 0;   // rms distance of a single frame from the median
   double rms_px = 0;        // mean dot error of the frames
   int dots[2] = {0, 0};     // mean dots used, per camera
+  int dot_count = 0;        // median number of different dots
+  double arc_deg = 0;       // median arc of the ring they cover
 };
 // Median of poses: translation per component, rotation as the median rotation vector about the first pose.
 Rigid median_pose(const std::vector<Rigid>& poses);
@@ -32,6 +36,10 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f);
 // How far the disc moved between two poses: the total rotation in degrees and the shift of the turntable origin in mm.
 struct PoseMove { double deg = 0, mm = 0; };
 PoseMove pose_move(const Rigid& from, const Rigid& to);
+// The same with its parts, for two measurements of one station (before and after the sweep): tilt, turn and shift are
+// differences against the calibrated axis (after - before), so they stay in a frame that does not turn with the disc.
+struct PoseChange { double deg = 0, mm = 0, tilt_x_deg = 0, tilt_y_deg = 0, turn_deg = 0, dx_mm = 0, dy_mm = 0, dz_mm = 0; };
+PoseChange pose_change(const Rigid& axis_from_rig, const Rigid& before, const Rigid& after);
 class PoseCollector {
 public:
   PoseCollector(const PoseMeasureParams& p, const Rigid& axis_from_rig) : p_(p), axis_from_rig_(axis_from_rig) {}
@@ -39,6 +47,11 @@ public:
   void add(const PoseEstimate& e);
   PoseMeasurement state() const;   // of the window as it is now
   int size() const { return int(win_.size()); }
+  std::vector<DotFrame> sightings() const {   // the dots of the frames in the window (for the dot record)
+    std::vector<DotFrame> f;
+    for (const PoseEstimate& e : win_) f.push_back({e.found, e.kept});
+    return f;
+  }
   void reset() { win_.clear(); }
 private:
   PoseMeasureParams p_;

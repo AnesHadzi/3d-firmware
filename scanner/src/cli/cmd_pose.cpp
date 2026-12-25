@@ -8,37 +8,26 @@
 #include "capture/capture_controller.hpp"
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
+#include "cli/pose_scan.hpp"
 #include "cli/hardware.hpp"
 #include "common/errors.hpp"
 #include "turntable/pose_measure.hpp"
+#include "storage/session.hpp"
 #include "turntable/track_config.hpp"
 #include "turntable/tracker.hpp"
 namespace fs = std::filesystem;
 namespace scanner {
-// The pose of the disc standing still: laser off, the dots at the turntable exposure and gain, all six values from the tracker
-// (no smoothing), the median of the last frames once the disc has stopped moving.
-int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
+// The pose of the disc standing still: laser off, the dots at the turntable exposure and gain, all six values from the tracker,
+// the median of the last frames once the disc has stopped moving.
+int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log) {
   using clock = std::chrono::steady_clock;
-  const fs::path cf = calib_file(cfg);
-  if (!fs::exists(cf)) {
-    std::cerr << "scanner: pose: " << cf.string() << " not found: run calibrate first\n";
-    return kExitNoCalib;
-  }
-  const CalibFile calib = load_calib(cf);
-  if (!calib.turntable) {
-    std::cerr << "scanner: pose: no turntable calibration in " << cf.string() << " (run turntable-calib)\n";
-    return kExitNoCalib;
-  }
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
-  TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));   // smooth_s = 0: every value from every frame
-  tt.set_field(calib.turntable->field[0], calib.turntable->field[1]);
+  TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));
   // The table is known up to a quarter turn (four alike index dots): the last pose says which one (the disc is turned by less than 45 deg between two poses).
   const std::optional<Rigid> last_pose = out_json.empty() ? std::nullopt : read_pose_file(out_json);
   if (last_pose) tt.expect_turn(axis_pose(axis_from_rig, *last_pose).theta_deg);
-  PoseCollector col(PoseMeasureParams{tc.pose_frames, tc.pose_still_deg, tc.pose_still_mm}, axis_from_rig);
-  CaptureConfig cap = cfg.capture;
-  cap.gain = tc.gain;
+  PoseCollector col(PoseMeasureParams{tc.pose_frames, tc.pose_still_deg, tc.pose_still_mm, tc.pose_min_arc_deg}, axis_from_rig);
   PoseMeasurement result;
   bool done = false;
   // The file always says what the disc is doing now: ok = still, with the pose; otherwise just not ok (a reader must never
@@ -56,10 +45,12 @@ int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
   };
   write(PoseMeasurement{});
   bool was_ok = false;
+  std::optional<StereoPair> still_frame;   // the last frame of the still window, for the picture record of a scan
   const auto t0 = clock::now();
   auto last = t0, last_write = t0;
   auto secs = [&] { return std::chrono::duration<double>(clock::now() - t0).count(); };
-  with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) {
+  ctl.use_gain(tc.gain);
+  {
     const StereoPair snap = ctl.snapshot(false, false);   // laser and LED off; also proves both cameras deliver
     require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
     std::printf("pose: laser off, waiting for the disc to stand still\n");
@@ -73,7 +64,7 @@ int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
       const PoseMeasurement m = col.state();
       if (m.ok) {
         result = m; done = true;
-        if (!hold) return false;
+        if (!hold) { if (log) still_frame = std::move(p); return false; }
         // Keeps measuring until it is stopped: the file follows the window, the user's Resume ends this command.
         if (!was_ok) { std::printf("pose: STABLE, the scan can resume\n"); std::fflush(stdout); }
         if (!was_ok || std::chrono::duration<double>(clock::now() - last_write).count() >= 0.5) { write(m); last_write = clock::now(); }
@@ -84,8 +75,9 @@ int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
       if (std::chrono::duration<double>(clock::now() - last).count() >= 1.0) {
         last = clock::now();
         if (e.valid)
-          std::printf("pose: %d of %d frames, dots %d+%d, rms %.2f px, drift %.3f deg %.2f mm (still: %.2f deg %.2f mm)\n", m.frames,
-                      tc.pose_frames, e.n_used[0], e.n_used[1], e.rms_px, m.drift_deg, m.drift_mm, tc.pose_still_deg, tc.pose_still_mm);
+          std::printf("pose: %d of %d frames, dots %d+%d (%d different over %.0f deg of the ring, need %.0f), rms %.2f px, drift %.3f deg %.2f mm (still: %.2f deg %.2f mm)\n",
+                      m.frames, tc.pose_frames, e.n_used[0], e.n_used[1], e.dots, e.arc_deg, tc.pose_min_arc_deg, e.rms_px, m.drift_deg, m.drift_mm,
+                      tc.pose_still_deg, tc.pose_still_mm);
         else {
           const auto a = tt.acquire_info();
           std::printf("pose: dots not found (blobs %d/%d, paired %d, ring %d, matched %d): both cameras must see the bevel dots\n", a.blobs0, a.blobs1,
@@ -95,21 +87,46 @@ int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
       }
       return hold || secs() <= tc.pose_timeout_s;
     }, /*laser=*/false, tc.exposure_us);
-  });
+  }
   if (!done) {
-    std::cerr << "scanner: pose: the disc did not stand still with its dots found within " << tc.pose_timeout_s << " s\n";
+    std::cerr << "scanner: pose: the disc did not stand still with its dots found, over at least " << tc.pose_min_arc_deg << " deg of the ring, within " << tc.pose_timeout_s << " s\n";
     return kExitFail;
   }
-  std::printf("pose: turn %.3f deg, tilt %.3f deg (x %.3f, y %.3f), shift %.3f %.3f %.3f mm; %d frames, drift %.3f deg %.3f mm, spread %.3f deg %.3f mm, rms %.2f px, dots %d+%d\n",
+  std::printf("pose: turn %.3f deg, tilt %.3f deg (x %.3f, y %.3f), shift %.3f %.3f %.3f mm; %d frames, drift %.3f deg %.3f mm, spread %.3f deg %.3f mm, rms %.2f px, dots %d+%d (%d different over %.0f deg of the ring)\n",
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,
-              result.spread_mm, result.rms_px, result.dots[0], result.dots[1]);
+              result.spread_mm, result.rms_px, result.dots[0], result.dots[1], result.dot_count, result.arc_deg);
   if (before) {
     const PoseMove mv = pose_move(*before, result.pose);
     std::printf("pose: moved since the last pose %.3f deg, %.3f mm\n", mv.deg, mv.mm);
     if (mv.deg > 40) std::printf("pose: WARNING the disc moved more than 40 deg: the table can be taken for a quarter turn (90 deg) off; turn it less between poses\n");
   }
+  if (log) write_dot_log(log->file, log->run, log->append, dot_sights(calib.model, calib.turntable->table, result.pose, col.sightings(), track_params_from(tc).solve.rim_samples));
+  if (log && still_frame) {   // test record: the picture pair of this station, next to the dot record
+    char name[32];
+    std::snprintf(name, sizeof name, "station_%02d", log->run);
+    try { write_stereo_png16(log->file.parent_path() / "dot_images", name, *still_frame); }
+    catch (const std::exception& e) { std::fprintf(stderr, "pose: warning: pictures not saved: %s\n", e.what()); }
+  }
   write(result);
   return kExitOk;
+}
+
+int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
+  const fs::path cf = calib_file(cfg);
+  if (!fs::exists(cf)) {
+    std::cerr << "scanner: pose: " << cf.string() << " not found: run calibrate first\n";
+    return kExitNoCalib;
+  }
+  const CalibFile calib = load_calib(cf);
+  if (!calib.turntable) {
+    std::cerr << "scanner: pose: no turntable calibration in " << cf.string() << " (run turntable-calib)\n";
+    return kExitNoCalib;
+  }
+  CaptureConfig cap = cfg.capture;
+  cap.gain = cfg.turntable.gain;
+  int r = kExitFail;
+  with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) { r = measure_pose(cfg, calib, ctl, out_json, hold); });
+  return r;
 }
 }  // namespace scanner

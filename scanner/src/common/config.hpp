@@ -24,6 +24,10 @@ struct IoConfig {
   // scan: sweep the laser with the servo (needs the servo; also turns profile.swept_laser on). Triangle wave
   // center +- amp, one full cycle (center-amp -> center+amp -> center-amp) in period seconds; on Stop the servo goes to center.
   bool servo_sweep = true; double servo_center_deg = 30.0, servo_sweep_amp_deg = 10.0, servo_sweep_period_s = 4.0;
+  // scan with a pose: first one pass over the full sweep at this exposure (no points saved) finds where the object is,
+  // and the sweep is limited to it. 0: no probe, always the full sweep.
+  double servo_probe_exposure_us = 16000.0;
+  int servo_scan_cycles = 3;   // scan: sweep cycles at every station (more cycles: more points, longer scan)
 };
 struct BoardConfig {
   int cols = 11, rows = 8; double square_x_mm = 22.0, square_y_mm = 22.0; double marker_ratio = 0.75;
@@ -66,10 +70,17 @@ struct TurntableConfig {
   int pose_frames = 30;               // pose: this many frames are averaged once the disc stands still
   double pose_still_deg = 0.1, pose_still_mm = 0.2;   // pose: the disc counts as still when the first and the second half of those frames agree this well (turn, shift)
   double pose_timeout_s = 60;         // pose: gives up after this long without a still disc
+  double pose_min_arc_deg = 90;       // pose: the dots must cover at least this much of the ring (dots on one side fix the tilt badly)
+};
+// The turntable motor board (SKR Pico on USB, pico/main.py).
+struct MotorConfig {
+  std::string device = "/dev/scanner-motor";
+  double step_deg = 30;   // scan: the disc turns this much between stations (below 45: the pose tells quarter turns apart)
+  std::string firmware = "/usr/share/scanner/pico/main.py";   // installed on the board when its version differs
 };
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;
-  WebConfig web; TurntableConfig turntable;
+  WebConfig web; TurntableConfig turntable; MotorConfig motor;
 };
 // Throws ConfigError naming the file and the key. Missing keys keep defaults; unknown keys are errors.
 Config load_config(const std::filesystem::path& file);

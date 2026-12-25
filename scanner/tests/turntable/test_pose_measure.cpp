@@ -9,7 +9,7 @@ Rigid pose_of(double turn_deg, double tx_deg, double ty_deg, cv::Vec3d shift) {
 }
 PoseEstimate est(const Rigid& p, bool valid = true, bool acquired = false) {
   PoseEstimate e;
-  e.valid = valid; e.acquired = acquired; e.pose = p; e.rms_px = 0.4; e.n_used[0] = 24; e.n_used[1] = 22;
+  e.valid = valid; e.acquired = acquired; e.pose = p; e.rms_px = 0.4; e.n_used[0] = 24; e.n_used[1] = 22; e.dots = 30; e.arc_deg = 200;
   return e;
 }
 // A repeatable, zero-mean wiggle of size 1 (no random numbers in tests).
@@ -112,4 +112,49 @@ TEST(PoseFile, RoundTripsThePoseAndMeasuresTheMove) {
   const PoseMove slid = pose_move(a, pose_of(10, 0, 0, {1, 2, 3.5}));
   EXPECT_NEAR(slid.deg, 0, 1e-9);
   EXPECT_NEAR(slid.mm, 0.5, 1e-9);
+}
+
+TEST(PoseCheck, SaysHowTheDiscMovedBetweenTwoMeasurementsOfOneStation) {
+  const Rigid a = pose_of(10, 0, 0, {1, 2, 3}), b = pose_of(10, 0, 0, {1, 2, 3.5});
+  const PoseChange same = pose_change(Rigid{}, a, a), slid = pose_change(Rigid{}, a, b);
+  EXPECT_NEAR(same.deg, 0, 1e-9);
+  EXPECT_NEAR(same.mm, 0, 1e-9);
+  EXPECT_NEAR(slid.mm, 0.5, 1e-9);
+  EXPECT_NEAR(slid.dz_mm, 0.5, 1e-9);
+  const PoseChange tipped = pose_change(Rigid{}, a, pose_of(10, 0.3, 0, {1, 2, 3}));
+  EXPECT_NEAR(tipped.deg, 0.3, 1e-3);
+  EXPECT_NEAR(std::hypot(tipped.tilt_x_deg, tipped.tilt_y_deg), 0.3, 1e-3);
+  EXPECT_NEAR(tipped.turn_deg, 0, 1e-2);
+}
+
+TEST(PoseCollector, GivesTheDotsOfTheFramesInItsWindow) {
+  PoseCollector c(PoseMeasureParams{3, 0.1, 0.2, 90}, Rigid{});
+  for (int i = 0; i < 5; ++i) {
+    PoseEstimate e = est(pose_of(5, 0, 0, {0, 0, 0}));
+    e.found = {{0, i, 10, 20}, {1, i, 30, 40}};
+    e.kept = {{0, i, 10, 20}};
+    c.add(e);
+  }
+  const auto f = c.sightings();
+  ASSERT_EQ(f.size(), 3u);   // the last three
+  EXPECT_EQ(f[0].found.size(), 2u);
+  EXPECT_EQ(f[0].kept.size(), 1u);
+  EXPECT_EQ(f[2].found[0].idx, 4);
+}
+
+TEST(PoseCollector, DotsBunchedOnOneSideGiveNoPose) {
+  const Rigid p = pose_of(5, 0.2, 0.1, {0, 0, 0.1});
+  PoseCollector narrow(PoseMeasureParams{10, 0.1, 0.2, 90}, Rigid{}), wide(PoseMeasureParams{10, 0.1, 0.2, 90}, Rigid{});
+  for (int i = 0; i < 10; ++i) {
+    PoseEstimate e = est(p);
+    wide.add(e);
+    e.arc_deg = 60;
+    narrow.add(e);
+  }
+  EXPECT_FALSE(narrow.state().ok);
+  EXPECT_DOUBLE_EQ(narrow.state().arc_deg, 60);
+  ASSERT_TRUE(wide.state().ok);
+  EXPECT_EQ(wide.state().dot_count, 30);
+  EXPECT_DOUBLE_EQ(pose_to_json(wide.state()).at("arc_deg").get<double>(), 200);
+  EXPECT_EQ(pose_to_json(wide.state()).at("dot_count").get<int>(), 30);
 }

@@ -24,6 +24,8 @@ private:
   std::filesystem::path dir_;
 };
 void write_png16(const std::filesystem::path& file, const Image16& img);   // values unchanged (0..1023)
+// <dir>/<stem>_cam0.png and _cam1.png (dir is made if needed). Test record: the pictures the dots were found in.
+void write_stereo_png16(const std::filesystem::path& dir, const std::string& stem, const StereoPair& p);
 Image16 read_png16(const std::filesystem::path& file);
 double free_space_gb(const std::filesystem::path& p);
 }
