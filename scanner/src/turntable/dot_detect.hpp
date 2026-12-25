@@ -11,9 +11,9 @@ struct DotParams {
 // One white dot found in an image. u, v: pixel coordinates (integer = pixel center, as in OpenCV).
 struct DotObs { double u = 0, v = 0, area = 0, contrast = 0, elong = 1; };
 
-// Centroid of the single blob in the window (center u0,v0, half-width `half` px): background = median of the
-// window border, blob = pixels connected to the brightest spot above half its height, centroid weighted by height
-// over the background. false when the window is not inside the image, the contrast is too low, the blob touches the
+// Center of the single blob in the window (center u0,v0, half-width `half` px): background = median of the window
+// border, blob = pixels connected to the brightest spot above half its height (its size and shape are judged on these);
+// the center is the middle of the outline at a quarter of the height. false when the window is not inside the image, the contrast is too low, the blob touches the
 // window border (cut off), is saturated, or its size or shape is not a dot. About 1/50 px on a clean dot.
 bool refine_blob(const Image16& img, double u0, double v0, int half, const DotParams& p, DotObs& out);
 

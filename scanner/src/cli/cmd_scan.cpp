@@ -85,6 +85,15 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       board.command("MOVE " + std::to_string(step), 60s);
       return int(kExitOk);
     };
+    // The last move left the disc one step past the last pose: measured once more, so that the saved position (which says
+    // the quarter turn of the next scan) is where the disc stands. A failure only keeps the older position.
+    s.finish = [&] {
+      std::printf("finish: measuring where the disc stands\n");
+      std::fflush(stdout);
+      try {
+        if (measure_pose(cfg, calib, ctl, pose_file, false) != kExitOk) std::printf("finish: warning: not measured\n");
+      } catch (const std::exception& e) { std::printf("finish: warning: not measured: %s\n", e.what()); }
+    };
     result = scan_loop(stations, s);
   }, [&] {
     try { board.send("STOP"); board.send("OFF"); } catch (...) {}   // held between stations, free afterwards

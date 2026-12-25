@@ -2,7 +2,32 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <opencv2/imgproc.hpp>
 namespace scanner {
+namespace {
+constexpr double kOutlineLevel = 0.25;   // of the contrast: where the dot's outline is taken for its center
+constexpr int kOutlineScale = 6;
+
+// The middle of the dot's outline: the area above kOutlineLevel around the peak (px, py), on an enlarged copy of `roi`
+// (cubic), every pixel counting the same. A dot brighter on one side keeps its center, unlike with a brightness-weighted
+// centroid. false when the outline leaves the roi (something bright beside the dot).
+bool outline_center(const Image16& img, const cv::Rect& roi, int px, int py, double level, double& u, double& v) {
+  cv::Mat small(roi.height, roi.width, CV_32F), big;
+  for (int y = 0; y < roi.height; ++y)
+    for (int x = 0; x < roi.width; ++x) small.at<float>(y, x) = float(img.data[size_t(roi.y + y) * img.width + roi.x + x]);
+  cv::resize(small, big, cv::Size(), kOutlineScale, kOutlineScale, cv::INTER_CUBIC);
+  cv::Mat labels, stats, centers;
+  cv::connectedComponentsWithStats(big >= level, labels, stats, centers);
+  const int l = labels.at<int>(int((py - roi.y + 0.5) * kOutlineScale), int((px - roi.x + 0.5) * kOutlineScale));
+  if (l == 0) return false;
+  const int left = stats.at<int>(l, cv::CC_STAT_LEFT), top = stats.at<int>(l, cv::CC_STAT_TOP);
+  if (left == 0 || top == 0 || left + stats.at<int>(l, cv::CC_STAT_WIDTH) == big.cols || top + stats.at<int>(l, cv::CC_STAT_HEIGHT) == big.rows) return false;
+  u = roi.x + (centers.at<double>(l, 0) + 0.5) / kOutlineScale - 0.5;   // pixel center = integer
+  v = roi.y + (centers.at<double>(l, 1) + 0.5) / kOutlineScale - 0.5;
+  return true;
+}
+}  // namespace
+
 bool refine_blob(const Image16& img, double u0, double v0, int half, const DotParams& p, DotObs& out) {
   const int cx = int(std::lround(u0)), cy = int(std::lround(v0));
   const int x0 = cx - half, x1 = cx + half, y0 = cy - half, y1 = cy + half;
@@ -61,6 +86,7 @@ bool refine_blob(const Image16& img, double u0, double v0, int half, const DotPa
   push(bx, by);
   double sw = 0, swx = 0, swy = 0, sxx = 0, syy = 0, sxy = 0;
   int area = 0;
+  int xa = bx, xb = bx, ya = by, yb = by;   // the blob's bounding box
   while (!stack.empty()) {
     const int idx = stack.back();
     stack.pop_back();
@@ -71,6 +97,7 @@ bool refine_blob(const Image16& img, double u0, double v0, int half, const DotPa
     const double w = v - bg;   // raw weights: smoothing only decides which pixels belong to the dot
     sw += w; swx += w * x; swy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     ++area;
+    xa = std::min(xa, x); xb = std::max(xb, x); ya = std::min(ya, y); yb = std::max(yb, y);
     push(x + 1, y); push(x - 1, y); push(x, y + 1); push(x, y - 1);
   }
   if (area < p.min_area_px || area > p.max_area_px || sw <= 0) return false;
@@ -81,7 +108,14 @@ bool refine_blob(const Image16& img, double u0, double v0, int half, const DotPa
   const double l1 = tr / 2 + disc, l2 = std::max(tr / 2 - disc, 1e-6);
   const double elong = std::sqrt(l1 / l2);
   if (elong > p.max_elong) return false;
-  out = DotObs{x0 + mx, y0 + my, double(area), contrast, elong};
+  // Size and shape are judged at half height (above); the center comes from the lower outline, or from the weighted
+  // centroid when that outline runs into something else.
+  double u = x0 + mx, v = y0 + my;
+  const int margin = std::max(6, std::max(xb - xa, yb - ya) / 2);
+  const cv::Rect roi = cv::Rect(x0 + xa - margin, y0 + ya - margin, xb - xa + 1 + 2 * margin, yb - ya + 1 + 2 * margin) & cv::Rect(x0, y0, W, H);
+  double ou, ov;
+  if (outline_center(img, roi, x0 + bx, y0 + by, bg + kOutlineLevel * contrast, ou, ov)) { u = ou; v = ov; }
+  out = DotObs{u, v, double(area), contrast, elong};
   return true;
 }
 

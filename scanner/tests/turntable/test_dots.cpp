@@ -50,3 +50,23 @@ TEST(Dots, RefineRejectsCutOffAndFlatWindows) {
   Image16 flat(200, 200, 70);
   EXPECT_FALSE(refine_blob(flat, 100, 100, 20, {}, o));
 }
+
+// A dot lit from one side is brighter there. Its center is where its outline says, not where most of the light is.
+TEST(Dots, ADotBrighterOnOneSideKeepsItsCenter) {
+  const double cu = 60.3, cv_ = 58.7, R = 9;
+  Image16 img(120, 120, 60);
+  for (int y = 0; y < 120; ++y)
+    for (int x = 0; x < 120; ++x) {
+      double sum = 0;
+      for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {   // area sampling: a pixel on the rim is partly lit
+          const double dx = x - 0.5 + (i + 0.5) / 8 - cu, dy = y - 0.5 + (j + 0.5) / 8 - cv_;
+          if (dx * dx + dy * dy <= R * R) sum += 200 * (1 + 0.3 * dx / R);
+        }
+      img.data[size_t(y) * 120 + x] = uint16_t(std::lround(60 + sum / 64));
+    }
+  DotObs o;
+  ASSERT_TRUE(refine_blob(img, 60, 59, 24, {}, o));
+  EXPECT_NEAR(o.u, cu, 0.15);
+  EXPECT_NEAR(o.v, cv_, 0.15);
+}
