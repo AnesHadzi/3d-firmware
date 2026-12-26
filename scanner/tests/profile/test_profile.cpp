@@ -395,3 +395,43 @@ TEST(Profile, DimPeaksKeepTheirPointsWithLessWeight) {
   const auto off = build_profile(rig.model, std::nullopt, p0, p1, c);
   for (size_t i = 0; i < off.points.size(); ++i) EXPECT_NEAR(off.points[i].weight, bright.points[i].weight, 1e-9);
 }
+
+// One laser line's points: a floating point (a pixel that mixes two surfaces at an edge) has no others close on the line.
+TEST(ProfileStray, APointWithoutOthersCloseOnItsLineIsDropped) {
+  auto at = [](float x, float z) { ProfilePoint p{}; p.X = {x, 0, z}; return p; };
+  std::vector<ProfilePoint> line;
+  for (int i = 0; i < 20; ++i) line.push_back(at(0.2f * float(i), 10));   // a surface, 0.2 mm apart
+  line.push_back(at(2.0f, 13));                                          // alone in the air
+  line.push_back(at(3.0f, 12));                                          // a pair in the air
+  line.push_back(at(3.2f, 12));
+  for (int i = 0; i < 3; ++i) line.push_back(at(10 + 0.3f * float(i), 10));   // a short real piece, 3 points
+  auto kept = line;
+  EXPECT_EQ(drop_stray(kept, 0.8, 2), 3);
+  ASSERT_EQ(kept.size(), 23u);
+  for (const auto& p : kept) EXPECT_EQ(p.X[2], 10) << p.X[0];   // the ends of the surface stay
+  auto off = line;
+  EXPECT_EQ(drop_stray(off, 0.8, 0), 0);
+  EXPECT_EQ(off.size(), line.size());
+}
+
+TEST(ProfileTrim, ThePointsAtTheEndsOfEveryLinePieceAreDropped) {
+  auto at = [](float row, float x, uint8_t source = 2) { ProfilePoint p{}; p.X = {x, 0, 10}; p.v = row; p.source = source; return p; };
+  std::vector<ProfilePoint> line;
+  // Given out of row order: the pieces are found along the image rows. A missing row or two does not end a piece.
+  for (int i = 9; i >= 0; --i) if (i != 4) line.push_back(at(float(100 + i), 0.1f * float(i)));
+  for (int i = 0; i < 8; ++i) line.push_back(at(float(130 + i), 3 + 0.1f * float(i)));    // rows missing before it: its own piece
+  for (int i = 0; i < 8; ++i) line.push_back(at(float(138 + i), 20 + 0.1f * float(i)));   // the next rows, but a jump in 3D
+  for (int i = 0; i < 4; ++i) line.push_back(at(float(200 + i), 30 + 0.1f * float(i)));   // too short to have a middle
+  for (int i = 0; i < 6; ++i) line.push_back(at(float(100 + i), 40 + 0.1f * float(i), 1));   // cam1's own rows: not mixed in
+  auto kept = line;
+  EXPECT_EQ(trim_line_ends(kept, LineAxis::Rows, 2, 0.8), 4 + 4 + 4 + 4 + 4);
+  std::vector<float> x;
+  for (const auto& p : kept) x.push_back(p.X[0]);
+  std::sort(x.begin(), x.end());
+  const std::vector<float> want{0.2f, 0.3f, 0.5f, 0.6f, 0.7f, 3.2f, 3.3f, 3.4f, 3.5f, 20.2f, 20.3f, 20.4f, 20.5f, 40.2f, 40.3f};
+  ASSERT_EQ(x.size(), want.size());
+  for (size_t i = 0; i < x.size(); ++i) EXPECT_NEAR(x[i], want[i], 1e-4) << i;
+  auto off = line;
+  EXPECT_EQ(trim_line_ends(off, LineAxis::Rows, 0, 0.8), 0);
+  EXPECT_EQ(off.size(), line.size());
+}

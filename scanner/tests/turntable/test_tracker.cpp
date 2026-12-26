@@ -241,3 +241,39 @@ TEST(Tracker, APoseSaysHowManyDotsItRestsOnAndTheirArc) {
   EXPECT_DOUBLE_EQ(e.arc_deg, dot_coverage(r.table, e.kept).arc_deg);
   EXPECT_GT(e.arc_deg, 90);
 }
+
+TEST(Tracker, AnOffCenterDiscSaysWhichQuarterTurnItIsAt) {
+  // The disc sits 2.6 mm off the motor axis: the direction of that offset turns with the disc, so it gives the absolute
+  // angle although the four index dots are alike. A fresh search, with nothing known from before, must find it.
+  Rig r;
+  const cv::Vec3d o(1.5, -2.1, 0);
+  for (double th : {10.0, 100.0, 190.0, 280.0}) {
+    TurntableTracker tr = r.make();
+    // the stored direction is 30 deg wrong: anything under 45 deg must do
+    const cv::Vec3d stored = rot_exp({0, 0, 30 * CV_PI / 180}) * o;
+    tr.set_center_offset({stored[0], stored[1]});
+    const Rigid truth = testrig::tt_pose(th) * Rigid{cv::Matx33d::eye(), o};
+    const Rigid pred;
+    const PoseEstimate e = tr.update(1, pred, true, tr.observe(0, r.img(0, truth), pred, true), tr.observe(1, r.img(1, truth), pred, true));
+    ASSERT_TRUE(e.valid) << th;
+    EXPECT_NEAR(std::remainder(e.axis.theta_deg - th, 360.0), 0, 0.1) << th;
+  }
+}
+
+TEST(Tracker, TheExpectedTurnWinsOverABetterScoringQuarterTurn) {
+  // A calibrated table is not exactly the same after a quarter turn, so one quarter turn can score clearly higher than the
+  // others (here: three dots placed off the ring make the dots' own numbering fit best). The motor knows where the disc
+  // is, the dots do not: the quarter turn nearest the expected angle is taken whatever the scores say.
+  Rig r;
+  for (int i : {2, 3, 4}) { r.table.dots[size_t(i)].X[0] *= 1.06; r.table.dots[size_t(i)].X[1] *= 1.06; }
+  const Rigid truth = testrig::tt_pose(20);
+  const Image16 a = r.img(0, truth, 7), b = r.img(1, truth, 8);
+  for (double quarter : {90.0, 180.0, -90.0}) {
+    TurntableTracker tr = r.make();
+    tr.expect_turn(20 + quarter + 8);
+    const Rigid pred;
+    const PoseEstimate e = tr.update(1, pred, true, tr.observe(0, a, pred, true), tr.observe(1, b, pred, true));
+    ASSERT_TRUE(e.valid) << quarter;
+    EXPECT_NEAR(std::remainder(e.axis.theta_deg - (20 + quarter), 360.0), 0, 0.5) << quarter;
+  }
+}

@@ -12,6 +12,8 @@ struct ProfileStats {
   std::array<int, 6> reasons_cam0{}, reasons_cam1{};   // count per Reason
   int two_cam = 0, one_cam0 = 0, one_cam1 = 0, rejected_plane = 0, unmatched = 0;
   int unmatched_none = 0, unmatched_multi = 0;   // epipolar: no cam1 peak near the line / several segments
+  int stray = 0;   // points dropped by drop_stray
+  int trimmed = 0;   // points dropped by trim_line_ends
   double plane_drift_mm = 0;   // mean signed distance of two-camera points to the plane; 0 if none or no plane
   double gap_mean_mm = 0;      // mean midpoint gap of two-camera points; 0 if none
   // Distance of every triangulated pair (accepted or not) from the laser plane, per camera, split by how steeply that
@@ -26,6 +28,13 @@ struct ProfileResult { std::vector<ProfilePoint> points; ProfileStats stats; };
 // Weight of a two-camera point = 1 / max(0.5*(fwhm0+fwhm1), 1)^2; one-camera = 1 / max(fwhm,1)^2 / 1.96.
 ProfileResult build_profile(const StereoModel& m, const std::optional<Plane>& plane,
                             const Peaks& p0, const Peaks& p1, const ProfileConfig& cfg);
+// Drops the points of one laser line that have fewer than `neighbors` others within radius_mm (0 = off): floating
+// points, mostly at edges. Returns how many were dropped.
+int drop_stray(std::vector<ProfilePoint>& line, double radius_mm, int neighbors);
+// Drops the `trim` points at each end of every piece of one laser line (0 = off): where the line falls off an edge its
+// stripe lands half on the object, half behind it, and the point is off the surface. A piece ends where image rows are
+// missing or the next point is further than jump_mm. Returns how many were dropped.
+int trim_line_ends(std::vector<ProfilePoint>& line, LineAxis axis, int trim, double jump_mm);
 // Writes <dir>/stepKKK.ply and <dir>/stepKKK.json (stats; finite numbers only).
 void write_profile(const std::filesystem::path& dir, int step, const ProfileResult& r, double elapsed_ms);
 // Only the stats file (a scan writes the points itself while it runs).

@@ -1,6 +1,6 @@
 // Run: node tests/web/mesh_check.mjs
 import assert from 'node:assert/strict';
-import { axisCameras, frameCameras, buildMesh } from '../../web/mesh.js';
+import { axisCameras, frameCameras, buildMesh, smooth } from '../../web/mesh.js';
 
 // cameras in the disc's frame
 const rig = { stereo: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [-190, 0, 0] }, axis: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } };
@@ -58,4 +58,18 @@ for (let i = 0; i < m.tris.length; i += 3) {
   total++; if (nrm[0] * mid[0] + nrm[1] * mid[1] + nrm[2] * mid[2] > 0) outward++;
 }
 assert.ok(outward / total > 0.99, 'outward share ' + outward / total);
+// smoothing takes bumps out of a flat face and does not shrink the shape
+{
+  const S = 21, verts = new Float32Array(S * S * 3), tris = [];
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) verts.set([i * 0.4, j * 0.4, (rnd() - 0.5) * 0.3], (j * S + i) * 3);
+  for (let j = 0; j < S - 1; j++) for (let i = 0; i < S - 1; i++) { const q = j * S + i; tris.push(q, q + 1, q + S + 1, q, q + S + 1, q + S); }
+  const rough = (v) => { let sum = 0, k = 0; for (let j = 3; j < S - 3; j++) for (let i = 3; i < S - 3; i++) { sum += v[(j * S + i) * 3 + 2] ** 2; k++; } return Math.sqrt(sum / k); };
+  const out = smooth(verts, Uint32Array.from(tris), 5);
+  assert.ok(rough(out) < rough(verts) / 2, 'bumps ' + rough(verts).toFixed(3) + ' -> ' + rough(out).toFixed(3));
+  const radius = (v) => { let sum = 0; for (let i = 0; i < v.length; i += 3) sum += Math.hypot(v[i], v[i + 1], v[i + 2] - 30); return sum / (v.length / 3); };
+  const soft = buildMesh({ pos, w, src, frame, n: N }, camsS, { voxel: 0.5, smooth: 5 });
+  assert.equal(soft.tris.length, m.tris.length);
+  assert.notDeepEqual(soft.verts, m.verts, 'the smooth option moves the vertices');
+  assert.ok(Math.abs(radius(soft.verts) - radius(m.verts)) < 0.02, 'radius ' + radius(m.verts) + ' -> ' + radius(soft.verts));
+}
 console.log('mesh ok:', m.tris.length / 3, 'triangles, median radius error', err[err.length >> 1].toFixed(3), 'mm');

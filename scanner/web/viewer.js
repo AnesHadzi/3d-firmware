@@ -130,7 +130,40 @@ export function createViewer(container) {
   // large as one camera pixel at the scan's mean depth: depth / focal length in pixels.
   let scan = null; // { obj, cloud, bound, received, box, zsum }
   let focalPx = 1808; // from calib.json fx (status), this is only the default
+  // ---- the processed cloud: what the mesh is built from; shown instead of the raw one when asked ----
+  let proc = null, wantProc = true;
+  function processedClear() {
+    if (proc) { scene.remove(proc); proc.geometry.dispose(); proc.material.dispose(); proc = null; }
+    if (scan) scan.obj.visible = true;
+    schedule();
+  }
+  function showProcessed(on) {
+    wantProc = on;
+    if (proc) proc.visible = on;
+    if (scan) scan.obj.visible = !(on && proc);
+    schedule();
+  }
+  function processedSet(pos, col) {
+    processedClear();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+    g.computeBoundingBox();
+    proc = new THREE.Points(g, new THREE.PointsMaterial({ size: scan ? scan.obj.material.size : 0.25, sizeAttenuation: true, vertexColors: true }));
+    proc.frustumCulled = false;
+    scene.add(proc);
+    showProcessed(wantProc);
+  }
+  // What is on screen: the number of points and the size of their box, or null.
+  function shown() {
+    if (proc && proc.visible) {
+      const s = proc.geometry.boundingBox.getSize(new THREE.Vector3()), points = proc.geometry.attributes.position.count;
+      return points ? { points, size: [s.x, s.y, s.z] } : null;
+    }
+    return scan && scan.cloud.n ? { points: scan.cloud.n, size: scanSize() } : null;
+  }
   function scanReset() {
+    processedClear();
     if (scan) { scene.remove(scan.obj); scan.obj.geometry.dispose(); scan.obj.material.dispose(); }
     scan = null;
     schedule();
@@ -197,7 +230,7 @@ export function createViewer(container) {
   function scanCloud() {
     if (!scan || !scan.cloud.n) return null;
     const c = scan.cloud, n = c.n;
-    return { pos: c.pos.slice(0, n * 3), w: c.w.slice(0, n), src: c.src.slice(0, n), frame: c.frame.slice(0, n), n };
+    return { pos: c.pos.slice(0, n * 3), col: c.col.slice(0, n * 3), w: c.w.slice(0, n), src: c.src.slice(0, n), frame: c.frame.slice(0, n), n };
   }
   // ---- the mesh ----
   let meshObj = null;
@@ -220,5 +253,5 @@ export function createViewer(container) {
     schedule();
     return [s.x, s.y, s.z];
   }
-  return { setStops, scanReset, scanAppend, fitScan, scanSize, scanPoints, scanCloud, meshSet, meshClear, rotate, resetView: goHome, resize };
+  return { setStops, scanReset, scanAppend, fitScan, scanSize, scanPoints, scanCloud, processedSet, processedClear, showProcessed, shown, meshSet, meshClear, rotate, resetView: goHome, resize };
 }

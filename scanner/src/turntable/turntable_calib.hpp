@@ -22,8 +22,6 @@ public:
   void add_record(const Rigid& pose, std::vector<DotMeas> meas) { rec_.push_back({pose, std::move(meas)}); }
   int frames() const { return int(rec_.size()); }
   double turn_deg() const { return turn_max_ - turn_min_; }
-  // Where the disc was at the end of the turn, in the calibrated table's numbering. Filled by finish().
-  const Rigid& last_pose() const { return last_pose_; }
   bool tracking() const { return tracker_.locked(); }
   // Throws CalibError when fewer than min_frames frames or less than min_turn_deg were seen, or the result is not usable.
   TurntableCalib finish(double min_turn_deg = 330, int min_frames = 40);
@@ -34,7 +32,6 @@ private:
   StereoModel m_; TurntableGeometry g_; TrackParams p_;
   TurntableTracker tracker_;
   std::vector<Rec> rec_;
-  Rigid last_pose_;
   std::vector<std::vector<DotSight>> log_;
   bool axis_set_ = false; double turn_min_ = 0, turn_max_ = 0, last_stored_turn_ = -1e9; int since_lock_ = 0;   // frames since the lock: the first ones have no velocity yet, their matches are less reliable
 };

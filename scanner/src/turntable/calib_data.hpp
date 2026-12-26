@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <opencv2/core.hpp>
 #include "turntable/dot_table.hpp"
 #include "turntable/rigid.hpp"
 namespace scanner {
@@ -14,6 +15,7 @@ struct TurntableCalib {
   double turn_deg = 0;        // angle covered
   double tilt_std_deg = 0;    // wobble of the turntable's axis around its mean over the turn
   double shift_std_mm = 0;    // sideways wobble of the turntable's origin
+  cv::Vec2d center_offset_mm{0, 0};   // the disc center from the axis, disc frame: says which quarter turn (center_offset.hpp)
   std::vector<int> dot_sights;   // how many frames saw each dot (kept for the report)
   std::string date;
 };

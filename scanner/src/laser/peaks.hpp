@@ -18,6 +18,12 @@ struct PeakParams {
   bool reject_saturated = false;   // true: a thin line that reaches sat_level is dropped (Saturated); false: kept, its center
                                    // is the middle of the two half-height edges (a clipped top does not move them)
   bool keep_doubtful = false;      // scan: a Split or Lopsided line keeps its position (reason stays Split/Lopsided) for the caller to weigh down; false: no position
+  // Where the line is (the checks above are not affected). tail_level > 0: the centroid of everything above background +
+  // tail_level * (peak - background), instead of the method above. The line is only about 4 px wide, and its faint sides carry
+  // much of the position: on a flat plate the noise of a 3D point fell from 0.092 to 0.054 mm with 0.15 (run1-0278).
+  double tail_level = 0.15;
+  // Gaussian sigma of a smoothing over neighboring lines before that (0 = none): 0.054 -> 0.036 mm, mixes about 0.15 mm of surface.
+  double smooth_px = 0.7;
   double roi_margin_px = 100;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
   double roi_z_min_mm = 250, roi_z_max_mm = 520;   // depth (camera 0 z) the laser plane is taken from
 };

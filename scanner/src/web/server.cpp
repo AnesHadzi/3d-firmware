@@ -437,7 +437,8 @@ void Server::routes() {
     try {
       const json c = json::parse(read_file(f));
       send_json(res, {{"stereo", {{"R", c.at("stereo").at("R")}, {"T", c.at("stereo").at("T")}}},
-                      {"axis", {{"R", c.at("turntable").at("axis_R")}, {"t", c.at("turntable").at("axis_t")}}}});
+                      {"axis", {{"R", c.at("turntable").at("axis_R")}, {"t", c.at("turntable").at("axis_t")}}},
+                      {"step_deg", o_.cfg.motor.step_deg}});
     } catch (const std::exception&) {
       send_error(res, 404, "no turntable calibration");
     }

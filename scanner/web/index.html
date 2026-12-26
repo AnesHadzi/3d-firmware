@@ -50,6 +50,12 @@
           <button id="rotL" class="btn icon" aria-label="Rotate left"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
           <button id="rotR" class="btn icon" aria-label="Rotate right"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
           <button id="rotReset" class="btn">Reset view</button>
+          <select id="pointsShown" aria-label="Which points are shown" title="Raw: the points as scanned. Processed: filtered (during the scan), then also after Dots, ICP and the second scan; the mesh is built from these.">
+            <option value="processed">Processed</option><option value="raw">Raw</option>
+          </select>
+          <button id="openScan" class="btn" title="Show a scan saved on this computer">Open scan</button>
+          <button id="saveScan" class="btn" title="Save the scan on this computer" disabled>Save scan</button>
+          <input id="openScanFile" type="file" accept=".ply" hidden>
           <span id="viewInfo" class="muted small push"></span>
         </div>
         <div id="viewer" class="viewer" role="group" aria-label="3D view of the scan. Drag to rotate, wheel to zoom, right-drag to move.">
@@ -66,7 +72,22 @@
         <div class="viewer-bar mesh-bar">
           <strong>Mesh</strong>
           <button id="meshReset" class="btn">Reset view</button>
+          <button id="stlBtn" class="btn" disabled>Download STL</button>
+          <button id="addScan" class="btn" title="Add a saved scan of the same object turned upside down" disabled>Add scan</button>
+          <input id="addScanFile" type="file" accept=".ply" hidden>
+          <label class="row gap6" title="Points lower than this are the disc and are left out.">Disc cut <input id="cutMm" type="number" min="0" max="20" step="0.5" value="1.5"> mm</label>
+          <label class="row gap6" title="Place each station by the dots on the disc. Off: by the motor angle alone."><input id="useDots" type="checkbox" checked> Dots</label>
+          <label class="row gap6" title="Fit the stations to each other by the shape of the object. Corrects an object that moved on the disc. Takes about half a minute."><input id="useIcp" type="checkbox"> ICP</label>
+          <select id="meshStyle" aria-label="Mesh surface" title="Smooth: flat faces come out flat; detail under about 0.8 mm and sharp corners are a little rounder. Fine: all the detail, with the grain.">
+            <option value="smooth" selected>Smooth</option>
+            <option value="fine">Fine</option>
+          </select>
           <span id="meshInfo" class="muted small push" role="status"></span>
+        </div>
+        <div id="mergeBar" class="viewer-bar mesh-bar" hidden>
+          <span id="mergeInfo" class="small" role="status"></span>
+          <button id="nextMatch" class="btn" title="The scans fit more than one way: show the next one" disabled>Next match</button>
+          <button id="removeScan" class="btn">Remove second scan</button>
         </div>
         <div id="meshViewer" class="viewer mesh-viewer" role="group" aria-label="3D view of the mesh made from the scan. Drag to rotate, wheel to zoom, right-drag to move.">
           <div id="meshEmpty" class="viewer-empty">
@@ -74,6 +95,11 @@
             <div class="muted">The mesh is built from the points when the scan ends.</div>
           </div>
         </div>
+        <details id="stationBox" class="log-box station-box" hidden>
+          <summary id="stationSum">Stations</summary>
+          <div class="muted small">How far each station is from where the motor angle puts it, against station 1.</div>
+          <table class="table"><thead><tr><th>Station</th><th>Turn</th><th>Move</th><th></th></tr></thead><tbody id="stationBody"></tbody></table>
+        </details>
       </section>
       <aside class="col gap16">
         <section class="panel pad col gap12">

@@ -25,3 +25,8 @@ TEST(MotorBoard, SendDoesNotWaitForAReply) {
   std::this_thread::sleep_for(100ms);
   EXPECT_NE(b.got().find("STOP\n"), std::string::npos);
 }
+TEST(MotorBoard, AScanTurnsTheDiscSlowly) {
+  // A light object crept on the disc at the board's full 90 deg/s (run1-0278: 3.7 deg over one scan).
+  EXPECT_EQ(scan_move_command(30), "MOVE 30.000000 20.000000");
+  EXPECT_EQ(scan_move_command(-117.5), "MOVE -117.500000 20.000000");
+}

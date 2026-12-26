@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <cmath>
-#include <filesystem>
 #include "turntable/pose_measure.hpp"
 using namespace scanner;
 namespace {
@@ -160,16 +159,3 @@ TEST(PoseCollector, DotsBunchedOnOneSideGiveNoPose) {
   EXPECT_EQ(pose_to_json(wide.state()).at("dot_count").get<int>(), 30);
 }
 
-TEST(DiscPose, RemembersWhereTheDiscWasLeft) {
-  const auto dir = std::filesystem::path(testing::TempDir()) / "disc_pose_test" / "calib";   // does not exist yet
-  std::filesystem::remove_all(dir.parent_path());
-  EXPECT_FALSE(recall_disc_pose(dir).has_value());
-  remember_disc_pose(dir, pose_of(10, 0, 0, {1, 2, 3}));
-  const Rigid left = pose_of(137.5, 0.2, -0.1, {3.5, -4.9, 0.4});
-  remember_disc_pose(dir, left);   // the newest one counts
-  const auto back = recall_disc_pose(dir);
-  ASSERT_TRUE(back.has_value());
-  EXPECT_LT(cv::norm(back->R - left.R), 1e-12);
-  EXPECT_LT(cv::norm(back->t - left.t), 1e-12);
-  EXPECT_TRUE(std::filesystem::exists(dir / "disc_pose.json"));
-}

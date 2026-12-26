@@ -66,7 +66,10 @@ export const getBuffer = async (path) => (await send('GET', path)).arrayBuffer()
 
 // Downloads need the X-Client-Id header, so fetch the file and save the blob.
 export async function download(path, filename) {
-  const blob = await (await send('GET', path)).blob();
+  saveBlob(await (await send('GET', path)).blob(), filename);
+}
+// Saves a blob as a file on the user's computer.
+export function saveBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -1,4 +1,5 @@
 #include "turntable/turntable_calib.hpp"
+#include "turntable/center_offset.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -188,7 +189,6 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     log_[k] = dot_sights(m_, table, s.pose, {frame}, sp.rim_samples);
     sum2 += s.rms_px * s.rms_px * (s.n_used[0] + s.n_used[1]); n += s.n_used[0] + s.n_used[1];
   }
-  last_pose_ = poses[K - 1];
   TurntableCalib c;
   c.table = table;
   c.frames = int(K);
@@ -220,6 +220,7 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
   c.turn_deg = th_max - th_min;
   c.tilt_std_deg = std::sqrt(tilt2 / double(K));
   c.shift_std_mm = std::sqrt(shift2 / double(K));
+  c.center_offset_mm = center_offset(poses, axis_from_rig);
   c.date = now_iso();
   if (c.rms_px > 0.6) throw CalibError("turntable-calib: dots fit only to " + std::to_string(c.rms_px) + " px rms: blurred (turn slower, or focus), the camera calibration is off, or the table does not match the disc");
   return c;

@@ -92,6 +92,9 @@
     "snr_ref": 400,
     "swept_laser": false,
     "max_gap_mm": 0.15,
+    "line_neighbors": 2,
+    "line_radius_mm": 0.8,
+    "line_trim": 2,
     "ransac_inlier_mm": 0.1,
     "ransac_iters": 500
   },

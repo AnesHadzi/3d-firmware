@@ -1,4 +1,5 @@
 #include "turntable/tracker.hpp"
+#include "turntable/center_offset.hpp"
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -224,42 +225,45 @@ bool TurntableTracker::acquire(const CamObs& c0, const CamObs& c1, PoseSolution&
   };
   double best_score = -1e9; int best_h = 0;
   std::vector<DotMeas> scratch;
-  std::vector<double> hyp(size_t(N), -1e9);
   for (int h = 0; h < N; ++h) {
     const Rigid Th = T0 * Rigid{rot_exp({0, 0, 2 * CV_PI * h / N}), {0, 0, 0}};
     double sc;
     blob_assign(Th, gate, scratch, true, sc);
-    hyp[size_t(h)] = sc;
     if (sc > best_score) { best_score = sc; best_h = h; }
-  }
-  // The index dots are all the same size: with the table seen in part, up to four turns (90 deg apart) fit about equally.
-  // After a lost lock the one nearest to where the angle should be is the right one (the disc turned less than 45 deg
-  // meanwhile); picking any of them would put the rest of the scan in a table frame turned by 90 deg.
-  if (have_expect && best_score > 0) {
-    double best_d = 1e9;
-    for (int h = 0; h < N; ++h) {
-      if (hyp[size_t(h)] < best_score - 1.5) continue;   // the quarter turns score alike (an index dot counts 3, any other dot 1)
-      const Rigid Th = T0 * Rigid{rot_exp({0, 0, 2 * CV_PI * h / N}), {0, 0, 0}};
-      double d = axis_pose(axis_from_rig_, Th).theta_deg - expect_deg;
-      while (d > 180) d -= 360;
-      while (d <= -180) d += 360;
-      if (std::abs(d) < best_d) { best_d = std::abs(d); best_h = h; }
-    }
   }
   Rigid T = T0 * Rigid{rot_exp({0, 0, 2 * CV_PI * best_h / N}), {0, 0, 0}};
   // 4. Refine: assign blobs within the gate, solve, tighten the gate, repeat (the dots are 5 deg = 59 px apart, so a
   //    gate far below that cannot take a neighbor).
   SolveParams sp = p_.solve;
   double sc;
-  for (double g : {gate, 9.0, 4.5, 2.5}) {
-    blob_assign(T, g, meas, false, sc);
-    info_.matched = int(meas.size());
-    if (meas.size() < size_t(p_.min_dots)) return false;
-    sp.reject_px = std::max(p_.solve.reject_px, g * 0.9);
-    PoseSolution s = solve_pose(m_, table_, meas, T, sp);
-    if (!s.ok) return false;
-    T = s.pose;
-    out = std::move(s);   // out.kept / out.resid are aligned with `meas`
+  auto refine = [&] {
+    for (double g : {gate, 9.0, 4.5, 2.5}) {
+      blob_assign(T, g, meas, false, sc);
+      info_.matched = int(meas.size());
+      if (meas.size() < size_t(p_.min_dots)) return false;
+      sp.reject_px = std::max(p_.solve.reject_px, g * 0.9);
+      PoseSolution s = solve_pose(m_, table_, meas, T, sp);
+      if (!s.ok) return false;
+      T = s.pose;
+      out = std::move(s);   // out.kept / out.resid are aligned with `meas`
+    }
+    return true;
+  };
+  if (!refine()) return false;
+  // The index dots are all the same size, so the dots alone give the table only up to a quarter turn. Which one: from the
+  // disc's offset when it is set (the direction in which the disc center is off the axis, minus the same direction in
+  // the disc frame, is the turn), otherwise the one nearest the expected angle (the motor's step, or after a lost lock the
+  // last angle moved on at the last speed). Either has the last word over how well a quarter turn's dots score.
+  const bool by_offset = cv::norm(offset_) >= kMinCenterOffsetMm;
+  if (by_offset || have_expect) {
+    const AxisPose a = axis_pose(axis_from_rig_, T);
+    const double turn = by_offset ? (std::atan2(a.shift_mm[1], a.shift_mm[0]) - std::atan2(offset_[1], offset_[0])) * 180 / CV_PI
+                                  : expect_deg;
+    const int q = int(std::lround(std::remainder(turn - a.theta_deg, 360.0) / 90));
+    if (q != 0) {
+      T = T * Rigid{rot_exp({0, 0, q * CV_PI / 2}), {0, 0, 0}};
+      if (!refine()) return false;
+    }
   }
   return true;
 }

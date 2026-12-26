@@ -33,10 +33,6 @@ Rigid median_pose(const std::vector<Rigid>& poses);
 nlohmann::json pose_to_json(const PoseMeasurement& m);
 std::optional<Rigid> pose_from_json(const nlohmann::json& j);   // nullopt if it has no usable pose (not ok, or malformed)
 std::optional<Rigid> read_pose_file(const std::filesystem::path& f);
-// Where the disc was last seen, kept next to the calibration (it survives a restart). The four index dots look alike, so the
-// table is known only up to a quarter turn: the last pose says which one. Written by turntable-calib and every pose.
-void remember_disc_pose(const std::filesystem::path& calib_dir, const Rigid& pose);   // a failure is only a warning
-std::optional<Rigid> recall_disc_pose(const std::filesystem::path& calib_dir);
 // How far the disc moved between two poses: the total rotation in degrees and the shift of the turntable origin in mm.
 struct PoseMove { double deg = 0, mm = 0; };
 PoseMove pose_move(const Rigid& from, const Rigid& to);

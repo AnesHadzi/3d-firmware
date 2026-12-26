@@ -74,6 +74,7 @@ void save_calib(const fs::path& file, const CalibFile& c) {
                       {"axis_t", {t.rig_from_axis.t[0], t.rig_from_axis.t[1], t.rig_from_axis.t[2]}},
                       {"ring_radius_mm", t.ring_radius_mm}, {"rms_px", t.rms_px}, {"frames", t.frames},
                       {"turn_deg", t.turn_deg}, {"tilt_std_deg", t.tilt_std_deg}, {"shift_std_mm", t.shift_std_mm},
+                      {"center_offset_mm", {t.center_offset_mm[0], t.center_offset_mm[1]}},
                       {"dot_sights", t.dot_sights}, {"date", t.date}};
   }
   std::error_code ec;
@@ -153,6 +154,10 @@ CalibFile load_calib(const fs::path& file) {
       tc.frames = t.value("frames", 0); tc.turn_deg = t.value("turn_deg", 0.0);
       tc.tilt_std_deg = t.value("tilt_std_deg", 0.0); tc.shift_std_mm = t.value("shift_std_mm", 0.0);
       tc.date = t.value("date", "");
+      if (t.contains("center_offset_mm")) {
+        const auto& o = t.at("center_offset_mm");
+        tc.center_offset_mm = cv::Vec2d(o.at(0).get<double>(), o.at(1).get<double>());
+      }
       if (t.contains("dot_sights")) tc.dot_sights = t.at("dot_sights").get<std::vector<int>>();
       c.turntable = tc;
     }

@@ -11,6 +11,7 @@
 #include "cli/pose_scan.hpp"
 #include "cli/hardware.hpp"
 #include "common/errors.hpp"
+#include "turntable/center_offset.hpp"
 #include "turntable/pose_measure.hpp"
 #include "storage/session.hpp"
 #include "turntable/track_config.hpp"
@@ -19,21 +20,20 @@ namespace fs = std::filesystem;
 namespace scanner {
 // The pose of the disc standing still: laser off, the dots at the turntable exposure and gain, all six values from the tracker,
 // the median of the last frames once the disc has stopped moving.
-int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log) {
+int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log, std::optional<double> expect_deg) {
   using clock = std::chrono::steady_clock;
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
   TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));
-  // The table is known up to a quarter turn (four alike index dots): the last pose says which one (the disc is turned by less than 45 deg between two poses).
-  // The disc's own record survives a restart and is renewed by turntable-calib; out_json is the fallback before the first one.
-  std::optional<Rigid> last_pose = recall_disc_pose(cfg.capture.calib_dir);
-  if (!last_pose && !out_json.empty()) last_pose = read_pose_file(out_json);
-  if (last_pose) {
-    const double turn = axis_pose(axis_from_rig, *last_pose).theta_deg;
-    tt.expect_turn(turn);
-    std::printf("pose: the disc was last at turn %.1f deg\n", turn);
-  } else
-    std::printf("pose: WARNING the last disc position is not known: the dots can be numbered a quarter turn (90 deg) off; run turntable-calib\n");
+  // The table is known up to a quarter turn (four alike index dots): the disc's offset from the motor axis says which one.
+  const cv::Vec2d offset = calib.turntable->center_offset_mm;
+  if (expect_deg) {
+    tt.expect_turn(*expect_deg);
+  } else if (tt.set_center_offset(offset); cv::norm(offset) < kMinCenterOffsetMm) {   // then only the previous pose can (the disc turned less than 45 deg since)
+    std::printf("pose: WARNING the calibration has no usable disc offset (%.2f mm): the dots can be numbered a quarter turn (90 deg) off; run turntable-calib\n",
+                cv::norm(offset));
+    if (const auto last = out_json.empty() ? std::nullopt : read_pose_file(out_json)) tt.expect_turn(axis_pose(axis_from_rig, *last).theta_deg);
+  }
   PoseCollector col(PoseMeasureParams{tc.pose_frames, tc.pose_still_deg, tc.pose_still_mm, tc.pose_min_arc_deg}, axis_from_rig);
   PoseMeasurement result;
   bool done = false;
@@ -41,7 +41,6 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   // take an old pose). Written whole (rename), so a Stop in the middle leaves a complete file.
   const std::optional<Rigid> before = out_json.empty() ? std::nullopt : read_pose_file(out_json);   // the pose of the last measurement
   auto write = [&](const PoseMeasurement& m) {
-    if (m.ok) remember_disc_pose(cfg.capture.calib_dir, m.pose);
     if (out_json.empty()) return;
     nlohmann::json j = m.ok ? pose_to_json(m) : nlohmann::json{{"ok", false}, {"frames", m.frames}};
     if (m.ok && before) { const PoseMove mv = pose_move(*before, m.pose); j["moved_deg"] = mv.deg; j["moved_mm"] = mv.mm; }
@@ -104,10 +103,12 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,
               result.spread_mm, result.rms_px, result.dots[0], result.dots[1], result.dot_count, result.arc_deg);
+  if (!expect_deg && disc_off_its_axis(offset, result.axis.shift_mm))
+    std::printf("pose: WARNING the turntable has moved since its calibration (disc center %.1f mm from the axis, calibrated %.1f mm): run the turntable calibration again\n",
+                std::hypot(result.axis.shift_mm[0], result.axis.shift_mm[1]), cv::norm(offset));
   if (before) {
     const PoseMove mv = pose_move(*before, result.pose);
     std::printf("pose: moved since the last pose %.3f deg, %.3f mm\n", mv.deg, mv.mm);
-    if (mv.deg > 40) std::printf("pose: WARNING the disc moved more than 40 deg: the table can be taken for a quarter turn (90 deg) off; turn it less between poses\n");
   }
   if (log) write_dot_log(log->file, log->run, log->append, dot_sights(calib.model, calib.turntable->table, result.pose, col.sightings(), track_params_from(tc).solve.rim_samples));
   if (log && still_frame) {   // test record: the picture pair of this station, next to the dot record

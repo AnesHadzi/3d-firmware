@@ -31,6 +31,7 @@ PeakParams params_from(const json& j) {
   p.asym_slack = j["asym_slack"]; p.max_run = j["max_run"]; p.auto_fwhm = j["auto_fwhm"];
   p.sat_level = j["sat_level"];
   p.reject_saturated = true;   // what the Python reference does
+  p.tail_level = 0; p.smooth_px = 0;   // the reference takes the center from the part above half height
   p.sat_max_fwhm = j["sat_max_fwhm"].is_null() ? NAN : j["sat_max_fwhm"].get<double>();
   const std::string m = j["method"];
   p.method = m == "gauss3" ? PeakMethod::Gauss3 : m == "auto" ? PeakMethod::Auto : PeakMethod::Centroid;
@@ -215,4 +216,45 @@ TEST(Peaks, DoubtfulLineKeepsItsPositionOnlyWhenAsked) {
     EXPECT_EQ(kept.reason[i], Reason::Split);   // still counted as split
     EXPECT_NEAR(kept.pos[i], 100.0, 0.5);       // but it has a position
   }
+}
+
+namespace {
+// A thin laser line as the cameras see it (about 4 px wide at half height, on a background of 90 counts), slanted across the
+// rows, with pixel noise and speckle. Returns the rms of the found position against the true one.
+double line_error_px(const PeakParams& p, double noise_counts, double speckle) {
+  std::mt19937 rng(11);
+  std::normal_distribution<double> n(0, 1);
+  Image16 im(200, 600, 0);
+  auto center = [](int y) { return 90.0 + 0.05 * y; };
+  for (int y = 0; y < 600; ++y)
+    for (int x = 0; x < 200; ++x) {
+      const double d = x - center(y);
+      const double v = 90 + 750 * std::exp(-0.5 * d * d / (1.7 * 1.7)) * (1 + speckle * n(rng)) + noise_counts * n(rng);
+      im.at(x, y) = uint16_t(std::clamp(v, 0.0, 1023.0));
+    }
+  const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+  double s = 0; int count = 0;
+  for (int y = 5; y < 595; ++y) {
+    if (pk.reason[size_t(y)] != Reason::Ok) continue;
+    const double e = pk.pos[size_t(y)] - center(y);
+    s += e * e; ++count;
+  }
+  EXPECT_GT(count, 580);
+  return std::sqrt(s / count);
+}
+}  // namespace
+
+TEST(Peaks, TheFaintSidesAndTheNeighborRowsCutTheNoise) {
+  PeakParams half;   // the earlier way: the part above half height, one row at a time
+  half.threshold = 300; half.method = PeakMethod::Auto; half.tail_level = 0; half.smooth_px = 0;
+  PeakParams now;
+  now.threshold = 300; now.method = PeakMethod::Auto;
+  const double before = line_error_px(half, 12, 0.12), after = line_error_px(now, 12, 0.12);
+  std::printf("line position error: %.3f px before, %.3f px now\n", before, after);
+  EXPECT_LT(after, 0.6 * before);
+}
+
+TEST(Peaks, ASlantedCleanLineStaysWhereItIs) {
+  PeakParams p; p.threshold = 300; p.method = PeakMethod::Auto;
+  EXPECT_LT(line_error_px(p, 0, 0), 0.03);
 }

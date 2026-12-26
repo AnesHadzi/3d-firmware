@@ -45,6 +45,9 @@ struct ProfileConfig {
   double max_gap_mm = 0.15;       // swept laser: the largest distance between the two camera rays of a pair (measured with the plane: 0.006 mm on average)
   double snr_ref = 400;           // scan: a peak dimmer than this many counts (10-bit) counts with (peak / this)^2 of its weight: dark surfaces keep their points but weigh less (0 = all peaks equal)
   double doubtful_weight = 0.25;  // scan: a Split or Lopsided peak is kept at this share of its weight instead of being dropped (0 = drop)
+  int line_neighbors = 2;         // scan: a point needs this many others of its laser line within line_radius_mm, else it floats and is dropped (0 = off)
+  double line_radius_mm = 0.8;
+  int line_trim = 2;              // scan: points dropped at each end of every piece of a laser line (a gap of rows or a jump over line_radius_mm), where edge noise sits (0 = off)
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
 // Web UI. bench: the Preview page (live views, focusing) and its API; on for prototypes, off in shipped scanners.

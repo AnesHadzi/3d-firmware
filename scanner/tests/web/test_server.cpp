@@ -335,6 +335,7 @@ TEST(WebServer, ScanPosesAndRigForTheMesh) {
   const json rig = J(a.Get("/api/scan/rig"));
   EXPECT_EQ(rig["stereo"]["T"], (json{-190, 0, 0}));
   EXPECT_EQ(rig["axis"]["t"], (json{1, 2, 3}));
+  EXPECT_EQ(rig["step_deg"], 30);   // a saved scan needs the motor's step
   EXPECT_FALSE(rig.contains("turntable"));   // only what the mesh needs
   std::ofstream(f.dir / "calib/calib.json") << R"({"stereo": {"R": [1,0,0,0,1,0,0,0,1], "T": [-190,0,0]}})";
   EXPECT_EQ(a.Get("/api/scan/rig")->status, 404);   // a calibration without the turntable

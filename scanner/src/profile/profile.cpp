@@ -1,4 +1,5 @@
 #include "profile/profile.hpp"
+#include <numeric>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -200,6 +201,50 @@ ProfileResult build_profile(const StereoModel& m, const std::optional<Plane>& pl
   return a.r;
 }
 
+int drop_stray(std::vector<ProfilePoint>& line, double radius_mm, int neighbors) {
+  if (neighbors <= 0) return 0;
+  const float r2 = float(radius_mm * radius_mm);
+  std::vector<ProfilePoint> kept;   // decided on the whole line, so a dropped point still counts for its neighbors
+  kept.reserve(line.size());
+  for (size_t i = 0; i < line.size(); ++i) {
+    int near = 0;
+    for (size_t k = 0; k < line.size() && near < neighbors; ++k) {
+      const cv::Vec3f d = line[k].X - line[i].X;
+      if (k != i && d.dot(d) <= r2) ++near;
+    }
+    if (near >= neighbors) kept.push_back(line[i]);
+  }
+  const int dropped = int(line.size() - kept.size());
+  line = std::move(kept);
+  return dropped;
+}
+
+int trim_line_ends(std::vector<ProfilePoint>& line, LineAxis axis, int trim, double jump_mm) {
+  if (trim <= 0) return 0;
+  constexpr float kRowGap = 3;   // a row or two without a point (a weak or dropped peak) does not end a piece
+  auto row = [&](size_t i) { return axis == LineAxis::Rows ? line[i].v : line[i].u; };
+  auto cam1 = [&](size_t i) { return line[i].source == 1; };   // its u, v are pixels of the other camera
+  std::vector<size_t> order(line.size());
+  std::iota(order.begin(), order.end(), size_t(0));
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cam1(a) != cam1(b) ? cam1(b) : row(a) < row(b); });
+  std::vector<char> keep(line.size(), 0);
+  size_t first = 0;
+  for (size_t k = 1; k <= order.size(); ++k) {
+    if (k < order.size() && cam1(order[k]) == cam1(order[k - 1]) && row(order[k]) - row(order[k - 1]) <= kRowGap &&
+        cv::norm(line[order[k]].X - line[order[k - 1]].X) <= jump_mm)
+      continue;
+    for (size_t j = first + size_t(trim); j + size_t(trim) < k; ++j) keep[order[j]] = 1;
+    first = k;
+  }
+  std::vector<ProfilePoint> kept;
+  kept.reserve(line.size());
+  for (size_t i = 0; i < line.size(); ++i)
+    if (keep[i]) kept.push_back(line[i]);
+  const int dropped = int(line.size() - kept.size());
+  line = std::move(kept);
+  return dropped;
+}
+
 void merge_stats(ProfileStats& a, const ProfileStats& b) {
   const int n = a.two_cam + b.two_cam;
   if (n > 0) {   // drift and gap are means over two-camera points: weight them by two_cam
@@ -219,6 +264,8 @@ void merge_stats(ProfileStats& a, const ProfileStats& b) {
   a.one_cam0 += b.one_cam0;
   a.one_cam1 += b.one_cam1;
   a.rejected_plane += b.rejected_plane;
+  a.stray += b.stray;
+  a.trimmed += b.trimmed;
   a.unmatched += b.unmatched;
   a.unmatched_none += b.unmatched_none;
   a.unmatched_multi += b.unmatched_multi;
@@ -245,6 +292,8 @@ void write_profile_stats(const std::filesystem::path& file, int step, size_t poi
     << "  \"one_cam1\": " << s.one_cam1 << ",\n"
     << "  \"rejected_plane\": " << s.rejected_plane << ",\n"
     << "  \"unmatched\": " << s.unmatched << ",\n"
+    << "  \"stray\": " << s.stray << ",\n"
+    << "  \"trimmed\": " << s.trimmed << ",\n"
     << "  \"unmatched_none\": " << s.unmatched_none << ",\n"
     << "  \"unmatched_multi\": " << s.unmatched_multi << ",\n"
     << "  \"plane_drift_mm\": " << num(s.plane_drift_mm) << ",\n"

@@ -194,9 +194,28 @@ export function dropSmallParts(mesh, minTriangles) {
   return { verts: new Float32Array(verts), tris: new Uint32Array(tris) };
 }
 
+// Taubin smoothing: every round pulls each vertex toward the middle of its neighbors and then pushes it back a little
+// further, which takes out small bumps without shrinking the shape. -> new vertex positions.
+export function smooth(verts, tris, rounds) {
+  const n = verts.length, sum = new Float32Array(n), count = new Uint32Array(n / 3);
+  let v = Float32Array.from(verts);
+  for (let step = 0; step < rounds * 2; step++) {
+    const k = step % 2 ? -0.53 : 0.5;
+    sum.fill(0); count.fill(0);
+    for (let t = 0; t < tris.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const a = tris[t + e], b = tris[t + (e + 1) % 3];
+        for (let c = 0; c < 3; c++) { sum[a * 3 + c] += v[b * 3 + c]; sum[b * 3 + c] += v[a * 3 + c]; }
+        count[a]++; count[b]++;
+      }
+    for (let i = 0; i < n; i++) if (count[(i / 3) | 0]) v[i] += k * (sum[i] / count[(i / 3) | 0] - v[i]);
+  }
+  return v;
+}
+
 // pos (x y z per point), weight, source (2 = both cameras), frame -> mesh. Points seen by one camera are left out.
 export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
-  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true } = opts;
+  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true, smooth: rounds = 0 } = opts;
   // maxStd: a voxel whose distances spread more than this is left out. 0.5 dropped about half of the surface of a 1.4 M point
   // scan (91% of the object's points are within 0.55 mm of the mesh with 0.75, 78% with 0.5; vertices stay within 0.3 mm of a point).
   const org = new Float32Array(n * 3), keep = new Float32Array(n);
@@ -214,5 +233,6 @@ export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
   ts.integrate(pos, org, keep, n);
   const raw = surfaceNets(ts, minHits, maxStd);
   const mesh = dropSmallParts(raw, minTriangles);
+  if (rounds) mesh.verts = smooth(mesh.verts, mesh.tris, rounds);
   return { ...mesh, points: used };
 }

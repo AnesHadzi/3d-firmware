@@ -56,9 +56,11 @@ public:
   AcquireInfo acquire_info() const { return info_; }
   void reset() { locked_ = false; rebase_ = false; have_theta_ = false; rate_deg_s_ = 0; have_prev_ = false; have_prev2_ = false; lost_ = 0; }
   // Calibration: measure the turn about this axis frame (axis <- rig) from now on; the turn counter restarts at 0.
-  // Where the disc probably is (axis turn, deg) before the first search: the four index dots are alike, so a search alone
-  // finds the table up to a quarter turn; with an expected angle it takes the quarter turn nearest to it (the disc turned
-  // less than 45 deg since). For a new process that measures the disc again after it was turned by hand.
+  // The disc center's offset from the axis (disc frame, from the turntable calibration): a search uses it to pick the
+  // quarter turn, see center_offset.hpp.
+  void set_center_offset(const cv::Vec2d& mm) { offset_ = mm; }
+  // Where the disc probably is (axis turn, deg) before the first search, for a disc without a usable offset: the search
+  // takes the quarter turn nearest to it (the disc turned less than 45 deg since).
   void expect_turn(double theta_deg) { have_theta_ = true; theta_last_ = theta_deg; theta_ts_ = 0; rate_deg_s_ = 0; }
   void set_axis(const Rigid& axis_from_rig) { axis_from_rig_ = axis_from_rig; theta_unwrapped_ = theta_start_ = theta_last_ = turn_last_ = 0; }
   const StereoModel& model() const { return m_; }
@@ -71,6 +73,7 @@ private:
   bool acquire(const CamObs& c0, const CamObs& c1, PoseSolution& sol, std::vector<DotMeas>& meas, bool have_expect, double expect_deg) const;
   StereoModel m_; DotTable table_; Rigid axis_from_rig_; TrackParams p_;
   double ring_r_ = 87.5, ring_dz_ = -2.5;
+  cv::Vec2d offset_{0, 0};
   mutable AcquireInfo info_;
   bool locked_ = false, have_prev_ = false, have_prev2_ = false, rebase_ = false, have_theta_ = false;
   int64_t theta_ts_ = 0; double rate_deg_s_ = 0;   // time of theta_last_ and the turn speed there

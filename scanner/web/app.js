@@ -1,5 +1,6 @@
 import * as api from './api.js';
-import { RecordStream } from './cloud.js';
+import { RecordStream, PointCloud } from './cloud.js';
+import { stationsFromPoses, posesCsv, buildScanFile, parseScanFile, binaryStl } from './scanfile.js';
 
 const $ = (id) => document.getElementById(id);
 const MODES = {
@@ -13,7 +14,7 @@ const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="
 const S = {
   view: 'scan', calMode: 'manual', mode: 'auto',
   status: null, calib: null, viewer: null, meshViewer: null, poller: null,
-  scanView: { id: null, n: 0, busy: false, meshed: null },
+  scanView: { id: null, n: 0, busy: false, meshed: null, file: null, mesh: null, inputs: null, build: 0, worker: null, add: null },
   savedStops: {}, lastJobState: '', net: null, updating: false,
 };
 if (!MODES[S.mode]) S.mode = 'auto';
@@ -246,7 +247,7 @@ function renderScan() {
   logBox.hidden = !showLog;
   if (showLog) $('scanLog').textContent = job.log.join('\n');
 
-  $('viewerEmpty').hidden = !!(st.scan && st.scan.points > 0) || run;
+  $('viewerEmpty').hidden = !!S.scanView.file || !!(st.scan && st.scan.points > 0) || run;
 
   // Pose turns the disc one step (debug).
   $('poseBtn').disabled = run || !st.motor;
@@ -289,34 +290,230 @@ async function initViewer() {
   }
 }
 
+// The Mesh choice -> what buildMesh takes.
+const MESH_STYLES = { smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
+
+const scannerInputs = () => Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
+
 // When a scan has ended: the mesh is built in a worker from the cloud (two-camera points) and the poses of its frames.
-async function buildMeshView(id) {
+async function buildMeshView(id, inputs = scannerInputs) {
   const sv = S.scanView;
   if (sv.meshed === id) return;
   const cloud = S.viewer.scanCloud();
   if (!cloud) return;
+  stopMesh();
+  const run = sv.build;
   sv.meshed = id;
+  sv.inputs = inputs;
   const info = $('meshInfo');
   info.textContent = 'Building the mesh…';
   try {
-    const [poses, rig] = await Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
-    const worker = new Worker('./mesh_worker.js', { type: 'module' });
+    const [poses, rig] = await inputs();
+    if (run !== sv.build) return;
+    const worker = sv.worker = new Worker('./mesh_worker.js', { type: 'module' });
+    const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
     const m = await new Promise((resolve, reject) => {
-      worker.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data));
+      worker.onmessage = (e) => {
+        if (e.data.progress) info.textContent = e.data.progress;
+        else if (e.data.processed && !e.data.verts) {
+          if (run === sv.build) { S.viewer.processedSet(e.data.processed.pos, e.data.processed.col); showScanSize(); }
+        }
+        else if (e.data.error) reject(new Error(e.data.error));
+        else resolve(e.data);
+      };
       worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
-      worker.postMessage({ cloud, poses, rig, opts: {} }, [cloud.pos.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+      const add = sv.add && { cloud: sv.add.cloud, poses: sv.add.poses, rig: sv.add.rig, matches: sv.add.matches, index: sv.add.index };
+    const cut = Number($('cutMm').value) || 0;
+      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
     });
     worker.terminate();
-    if (sv.meshed !== id) return; // a new scan has started meanwhile
+    if (run !== sv.build) return; // a newer build or a new scan has started meanwhile
+    showStations(m.table);
+    if (sv.add && m.matches) { sv.add.matches = m.matches; showMatch(); }
     if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; return; }
     const size = S.meshViewer.meshSet(m.verts, m.tris);
+    sv.mesh = m;
+    renderFileButtons();
     $('meshEmpty').hidden = true;
     info.textContent = 'Size ' + size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + (m.tris.length / 3).toLocaleString() + ' triangles · ' + (m.ms / 1000).toFixed(1) + ' s';
   } catch (e) {
     console.error(e);
-    info.textContent = 'Mesh failed: ' + e.message;
+    if (run === sv.build) info.textContent = 'Mesh failed: ' + e.message;
   }
 }
+
+// Stops a mesh being built and drops the one on screen.
+function stopMesh() {
+  const sv = S.scanView;
+  sv.build++;
+  if (sv.worker) { sv.worker.terminate(); sv.worker = null; }
+  sv.mesh = null;
+  renderFileButtons();
+}
+
+function showStations(table) {
+  const off = table.filter((r) => r.marked).length;
+  $('stationBox').hidden = false;
+  $('stationSum').textContent = 'Stations' + (off ? ' · ' + off + ' where dots and motor differ by more than 0.5°' : '');
+  $('stationBody').replaceChildren(...table.map((r, k) => el('tr', {},
+    ...[String(k + 1), r.deg.toFixed(2) + '°', r.mm.toFixed(2) + ' mm', r.marked ? 'dots ≠ motor' : ''].map((t) => el('td', { textContent: t })))));
+}
+
+function clearMesh() {
+  stopMesh();
+  const sv = S.scanView;
+  sv.meshed = null; sv.inputs = null; sv.add = null; $('mergeBar').hidden = true;
+  S.meshViewer.meshClear(); if (S.viewer) S.viewer.processedClear(); $('meshEmpty').hidden = false; $('meshInfo').textContent = ''; $('stationBox').hidden = true;
+}
+
+// The same scan again, placed differently.
+function rebuildMesh() {
+  const sv = S.scanView;
+  if (!sv.inputs) return;
+  const key = sv.meshed;
+  sv.meshed = null;
+  buildMeshView(key, sv.inputs);
+}
+$('meshStyle').addEventListener('change', rebuildMesh);
+for (const id of ['useDots', 'useIcp']) {
+  $(id).addEventListener('change', () => {
+    if (S.scanView.add) S.scanView.add.matches = null;   // the points moved: match again
+    rebuildMesh();
+  });
+}
+
+// ---------- the second scan, of the object turned over ----------
+function showMatch() {
+  const { name, matches, index } = S.scanView.add, m = matches[index];
+  const weak = m.score < 0.5 || m.gap > 0.2;
+  $('mergeInfo').textContent = name + ' · match ' + (index + 1) + ' of ' + matches.length + ' · gap ' + m.gap.toFixed(2) + ' mm' +
+    (weak ? ' · weak match, check the mesh' : '');
+  $('nextMatch').disabled = matches.length < 2;
+}
+$('addScan').addEventListener('click', () => $('addScanFile').click());
+$('addScanFile').addEventListener('change', async () => {
+  const f = $('addScanFile').files[0];
+  $('addScanFile').value = '';
+  if (!f || !S.scanView.inputs) return;
+  try {
+    const scan = parseScanFile(await f.arrayBuffer());
+    const sv = S.scanView, points = new PointCloud(), dv = new DataView(scan.records), rec = scan.recordBytes;
+    for (let o = 0; o + rec <= scan.records.byteLength; o += rec) {
+      points.add(dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true), dv.getFloat32(o + 12, true),
+        0, 0, 0, dv.getUint8(o + 16), dv.getUint32(o + 17, true));
+    }
+    const n = points.n;
+    sv.add = {
+      name: f.name, poses: posesCsv(scan.meta.stations), rig: { ...scan.meta.rig, step_deg: scan.meta.step_deg }, matches: null, index: 0,
+      cloud: { pos: points.pos.slice(0, n * 3), w: points.w.slice(0, n), src: points.src.slice(0, n), frame: points.frame.slice(0, n), n },
+    };
+    $('mergeBar').hidden = false;
+    $('mergeInfo').textContent = f.name + ' · matching…';
+    $('nextMatch').disabled = true;
+    rebuildMesh();
+  } catch (e) {
+    toast(e.message);
+  }
+});
+$('nextMatch').addEventListener('click', () => {
+  const add = S.scanView.add;
+  if (!add || !add.matches) return;
+  add.index = (add.index + 1) % add.matches.length;
+  showMatch();
+  rebuildMesh();
+});
+$('cutMm').addEventListener('change', rebuildMesh);
+$('removeScan').addEventListener('click', () => { S.scanView.add = null; $('mergeBar').hidden = true; rebuildMesh(); });
+
+// While a scan runs, the processed cloud is made anew every few seconds from the points so far (filters only: Dots,
+// ICP and the mesh wait for the end). The last one stays on screen until the next is ready.
+const live = { worker: null, busy: false, n: 0, at: 0 };
+function liveProcess() {
+  const sv = S.scanView;
+  if (!S.viewer || sv.file || !running() || jobOf().name !== 'scan' || $('pointsShown').value !== 'processed') return;
+  if (live.busy || sv.n === live.n || Date.now() - live.at < 3000) return;
+  const cloud = S.viewer.scanCloud();
+  if (!cloud) return;
+  if (!live.worker) live.worker = new Worker('./filter_worker.js', { type: 'module' });
+  live.busy = true;
+  live.n = sv.n;
+  live.at = Date.now();
+  const id = sv.id;
+  live.worker.onmessage = (e) => {
+    live.busy = false;
+    if (e.data.error) { console.error(e.data.error); return; }
+    if (sv.id !== id || !running()) return;   // another scan, or it has ended: the mesh build has its own
+    S.viewer.processedSet(e.data.pos, e.data.col);
+    showScanSize();
+  };
+  live.worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0 }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+}
+
+function showScanSize() {
+  const s = S.viewer.shown();
+  if (s) $('viewInfo').textContent = 'Size ' + s.size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + s.points.toLocaleString() + ' points';
+}
+$('pointsShown').addEventListener('change', () => {
+  if (!S.viewer) return;
+  S.viewer.showProcessed($('pointsShown').value === 'processed');
+  showScanSize();
+  liveProcess();
+});
+
+// ---------- the scan as a file on the user's computer ----------
+function renderFileButtons() {
+  const sv = S.scanView, sc = S.status && S.status.scan;
+  $('saveScan').disabled = running() || !!sv.file || !(sc && sc.points > 0);
+  $('openScan').disabled = running() || !S.viewer;
+  $('stlBtn').disabled = !sv.mesh;
+  $('addScan').disabled = running() || !sv.inputs;
+}
+const stamp = () => {
+  const d = new Date(), p = (v) => String(v).padStart(2, '0');
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+};
+
+$('saveScan').addEventListener('click', async () => {
+  $('saveScan').disabled = true;
+  try {
+    const [ply, [csv, rig]] = await Promise.all([api.getBuffer('/files/scan.ply'), scannerInputs()]);
+    const parts = buildScanFile(new Uint8Array(ply), { rig: { stereo: rig.stereo, axis: rig.axis }, step_deg: rig.step_deg, stations: stationsFromPoses(csv) });
+    api.saveBlob(new Blob(parts, { type: 'application/octet-stream' }), 'scan-' + stamp() + '.ply');
+  } catch (e) {
+    toast('Saving the scan failed: ' + e.message);
+  }
+  renderFileButtons();
+});
+
+$('openScan').addEventListener('click', () => $('openScanFile').click());
+$('openScanFile').addEventListener('change', async () => {
+  const f = $('openScanFile').files[0];
+  $('openScanFile').value = '';   // the same file can be opened again
+  if (!f || !S.viewer) return;
+  const sv = S.scanView;
+  try {
+    const scan = parseScanFile(await f.arrayBuffer());
+    const sc = S.status && S.status.scan;
+    sv.file = { liveId: sc ? sc.id : null };
+    sv.id = 'file';
+    S.viewer.scanReset();
+    clearMesh();
+    sv.n = S.viewer.scanAppend(scan.records, scan.recordBytes, (S.status && S.status.calib && S.status.calib.fx) || 0);
+    $('viewerEmpty').hidden = true;
+    showScanSize();
+    S.viewer.fitScan();
+    const csv = posesCsv(scan.meta.stations);
+    buildMeshView('file:' + f.name + ':' + Date.now(), async () => [csv, { ...scan.meta.rig, step_deg: scan.meta.step_deg }]);
+  } catch (e) {
+    toast(e.message);
+  }
+  renderFileButtons();
+});
+
+$('stlBtn').addEventListener('click', () => {
+  const m = S.scanView.mesh;
+  if (m) api.saveBlob(new Blob([binaryStl(m.verts, m.tris)], { type: 'model/stl' }), 'scan-' + stamp() + '.stl');
+});
 
 // The scan cloud lives in RAM on the scanner and grows while a scan runs. The viewer receives it as raw records from
 // /api/scan/stream and appends them: only new points cross the network. A new scan (id) starts the cloud over.
@@ -324,9 +521,15 @@ async function syncViewer() {
   if (!S.viewer) return;
   const sc = S.status && S.status.scan;
   const sv = S.scanView;
+  renderFileButtons();
+  liveProcess();
+  if (sv.file) {
+    if (!sc || sc.id === sv.file.liveId) return;
+    sv.file = null;   // a new scan replaces the opened one
+  }
   if (!sc || sc.id !== sv.id) {
     if (sv.n || sv.id !== null) S.viewer.scanReset();
-    S.meshViewer.meshClear(); sv.meshed = null; $('meshEmpty').hidden = false; $('meshInfo').textContent = '';
+    clearMesh();
     sv.id = sc ? sc.id : null; sv.n = 0;
     $('viewInfo').textContent = '';
   }
@@ -344,15 +547,16 @@ async function syncViewer() {
     const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done || sv.file) break;   // a file was opened meanwhile
       const whole = records.push(value);
       if (whole) {
         sv.n = S.viewer.scanAppend(whole, rec, fx);
         const s = S.viewer.scanSize();
-        $('viewInfo').textContent = 'Size ' + s.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + S.viewer.scanPoints().toLocaleString() + ' points';
+        showScanSize();
+        liveProcess();
       }
     }
-    if (jobOf().state !== 'running') { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
+    if (!sv.file && jobOf().state !== 'running') { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
   } catch (e) {
     if (e.status !== 403 && e.status !== 409) console.error(e); // 409: another stream is still closing; retry next poll
   } finally {

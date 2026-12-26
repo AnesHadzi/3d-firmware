@@ -1,6 +1,6 @@
 # Tilt between poses: the dot ring numbered a quarter turn off
 
-Date: 2026-12-25. Fix in firmware 0.2.76 and 0.2.77, not yet confirmed by a reboot test.
+Date: 2026-12-25. Fixed in firmware 0.2.78 with the disc offset (below); confirmed on the first 0.2.78 scan (12 of 12 poses).
 
 ## Symptom
 
@@ -34,28 +34,39 @@ are not, with no hardware change.
 | 0.2.75 scan 1 | 0.234 -> 0.195 | 0.144 -> 0.046 |
 | 0.2.75 scan 2 | 0.221 -> 0.171 | 0.149 -> 0.031 |
 
-## Solution (0.2.76)
+## Solution (0.2.78): the disc's offset from the motor axis
 
-- The disc position is kept in `<calib_dir>/disc_pose.json`, which survives a restart.
-- `turntable-calib` writes it when the turn ends, in the new numbering.
-- Every pose measurement reads it to pick the quarter turn, then updates it.
-- The log says `pose: the disc was last at turn X deg`, or warns that the position is not known.
+The disc center sits about 2.6 mm off the motor axis. The direction of that offset turns with the
+disc, so it is an absolute angle mark: it needs no motor position and nothing kept between scans, and
+it does not care how the disc was turned by hand.
 
-No points need to be stored for this, and the numbering is right from the first pose.
+- `turntable-calib` stores the offset in the disc's frame (`center_offset_mm` in `calib.json`). Run it
+  once after installing 0.2.78.
+- A dot search with no expected angle (the first station, `pose`) picks the quarter turn whose offset
+  direction fits.
+- Stations 2 to 12 of a scan take the quarter turn nearest the motor's step from the station before
+  (0.2.84: a turntable moved after its calibration must not turn single stations; 0.2.88: whatever the
+  dots score, after one scan in which a station came out 90 deg off).
+- A scan first turns the disc home (offset toward camera 0), so all scans start from the same view.
+- Below 1 mm of offset it is not used; then only the previous pose says which quarter turn, and the
+  log warns.
+- The product disc gets a physical 0 mark instead.
 
-### Limit
+Direction of the offset minus the measured turn, on the recordings made with the current mounting:
 
-The disc must not turn more than 45 deg without a pose being measured: by hand, or with the Pose
-button or `scanner move` (30 deg a press) twice in a row. If it does, run the turntable calibration
-again.
+| Numbering | Scans | Reading, deg |
+|---|---|---|
+| Right | box 1225b, run1/run2 0.2.75, run1 0.2.76, run1 0.2.77 | 98 to 113 |
+| Quarter turn off | box 0.2.74, flat plate at 0, 45 and 90 deg | 8 to 21 |
 
-### To confirm on the scanner
+The decision limit is 45 deg to each side. The offset's size was 2.2 to 3.6 mm (largest with the
+plate standing on edge).
 
-1. Install 0.2.76 and run the turntable calibration.
-2. Scan the box.
-3. Restart the Pi and scan again.
+## Earlier attempt (0.2.76, removed): saved disc position
 
-Both scans should show about 0.4 px dot fit at every pose and little change in tilt between poses.
+The last disc position was kept in `<calib_dir>/disc_pose.json`. It failed as soon as the disc was
+turned more than 45 deg by hand, for example when an object was put on it (flat plate scan: merged
+0.203 mm, 0.121 mm after renumbering).
 
 ## Other options, not built
 
@@ -70,16 +81,7 @@ Both scans should show about 0.4 px dot fit at every pose and little change in t
 A flat disc with exactly placed dots would not care about the numbering: all four give the same
 result.
 
-## First scan on 0.2.76
-
-Merged box top 0.130 mm (0.22 to 0.23 before), constant tilt 0.157 deg, varying tilt 0.045 deg,
-dot fit 0.43 px. One scan only, so it does not yet rule out a right numbering by chance.
-
 ## Added in 0.2.77
-
-**Last pose after the turn.** A full scan turns the disc 30 deg after its last pose, so the saved
-position was 30 deg behind, and one Pose button press could break the numbering. The scan now
-measures once more after the last turn.
 
 **Dot centers.** The center is now the middle of the dot's outline at 25 % of its brightness, on a
 6x enlarged copy, instead of a brightness-weighted centroid of the part above 50 %. Dot size and
@@ -103,7 +105,31 @@ dot instead of 0.016 ms (measured on a Mac, not on the Pi).
 
 To measure the scanner alone, scan a flat matte target.
 
+## Flat plate, one pose
+
+| Plate | rms about a plane, mm | noise within 1 mm cells, mm |
+|---|---|---|
+| Flat on the disc | 0.072 | 0.068 |
+| 45 deg (29 deg measured) | 0.078 | 0.074 |
+| 90 deg (88 deg measured) | 0.051 | 0.049 |
+
+The 0.2.78 scan keeps a few raw laser pictures per station (`laser_images/`, named by the `frame`
+column of the points) for work on this noise.
+
+## Laser peak (0.2.80)
+
+Raw laser pictures of the flat plate, noise of a 3D point against a straight line:
+
+| Line center from | Noise, mm |
+|---|---|
+| Part above 50 % of the peak (up to 0.2.79) | 0.084 |
+| Above background + 15 %, after 0.7 px smoothing over neighboring lines | 0.037 |
+
+Settings `peaks.tail_level` and `peaks.smooth_px` (0 = off). Not yet checked: a constant offset on a
+real scan, dark or shiny surfaces, the frame rate on the Pi.
+
 ## Still open
 
-- Reboot test of the numbering fix.
+- A light object can creep on the disc during the moves: the flat plate turned 3.7 deg over one scan,
+  measured in the laser-off station pictures (closes to 0.01 deg). The pose cannot see this.
 - The Pi reports under-voltage (`vcgencmd get_throttled` = `0x50000`) with the 15 W supply.

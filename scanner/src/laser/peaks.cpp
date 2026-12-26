@@ -1,5 +1,6 @@
 #include "laser/peaks.hpp"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 // Faithful per-line port of oak4dpr laserline.find_peaks (vectorized numpy -> one scalar routine per line).
 namespace scanner {
@@ -48,6 +49,7 @@ struct LineOut {
   int width = 0, col = 0;
   Reason reason = Reason::NoLaser;
   uint8_t clipped = 0;
+  float median = 0;   // the line's background
 };
 
 // im: processed intensities (float32, background removed), raw: raw values (float32), n = line length.
@@ -59,6 +61,7 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
   const float peak = im[xi];
   const float med = median_f32(tmp, im, n);
   o.col = xi;
+  o.median = med;
 
   const int W = std::max(p.max_run, 0);
   auto val = [&](int off) -> float {  // vals[offs]: zero outside the image
@@ -157,6 +160,21 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
   return o;
 }
 
+// The line position from its whole profile: v (the part of the line around the brightest pixel, already smoothed over the
+// neighboring lines) above background + level * (peak - background). NaN if nothing is there.
+double tail_center(const std::vector<float>& v, int near, float background, double level) {
+  const int n = int(v.size());
+  int xi = near;
+  for (int i = std::max(near - 2, 0); i <= std::min(near + 2, n - 1); ++i) if (v[size_t(i)] > v[size_t(xi)]) xi = i;
+  const double lvl = background + level * (double(v[size_t(xi)]) - background);
+  int l = xi, r = xi;
+  while (l > 0 && v[size_t(l - 1)] >= lvl) --l;
+  while (r < n - 1 && v[size_t(r + 1)] >= lvl) ++r;
+  double s = 0, sx = 0;
+  for (int i = l; i <= r; ++i) { const double w = std::max(double(v[size_t(i)]) - lvl, 0.0); s += w; sx += w * i; }
+  return s > 0 ? sx / s : NAN;
+}
+
 }  // namespace
 
 Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi) {
@@ -206,8 +224,14 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
       }
   }
 
-  std::vector<float> im(len), raw(len), tmp;
+  std::vector<float> im(len), raw(len), tmp, around;
   tmp.reserve(len);
+  // Weights of the smoothing over neighboring lines.
+  const int reach = p.smooth_px > 0 ? int(std::ceil(2.5 * p.smooth_px)) : 0;
+  std::vector<float> gauss(size_t(2 * reach + 1), 1.0f);
+  for (int d = -reach; reach > 0 && d <= reach; ++d) gauss[size_t(d + reach)] = float(std::exp(-0.5 * d * d / (p.smooth_px * p.smooth_px)));
+  float gauss_sum = 0;
+  for (float g : gauss) gauss_sum += g;
   for (int i = 0; i < nlines; ++i) {
     if (!(best[i] > p.threshold)) {   // same result as analyze_line gives for such a line
       out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.col[i] = best_k[i];
@@ -222,6 +246,17 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     }
     LineOut o = analyze_line(im.data(), raw.data(), n, p, tmp);
     o.pos += lo; o.col += lo;
+    if (p.tail_level > 0 && std::isfinite(o.pos)) {
+      const int from = std::max(o.col - p.max_run, 0), to = std::min(o.col + p.max_run + 1, len);
+      around.assign(size_t(to - from), 0.0f);
+      for (int d = -reach; d <= reach; ++d) {
+        const int line = std::clamp(i + d, 0, nlines - 1);
+        const float g = gauss[size_t(d + reach)] / gauss_sum;
+        for (int k = from; k < to; ++k) around[size_t(k - from)] += g * proc(rows ? size_t(line) * w + k : size_t(k) * w + line);
+      }
+      const double c = tail_center(around, o.col - from, o.median, p.tail_level);
+      if (std::isfinite(c)) o.pos = from + c;
+    }
     out.pos[i] = o.pos; out.value[i] = o.value; out.width[i] = o.width; out.col[i] = o.col;
     out.fwhm[i] = o.fwhm; out.reason[i] = o.reason; out.clipped[i] = o.clipped;
   }

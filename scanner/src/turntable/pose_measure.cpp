@@ -1,7 +1,6 @@
 #include "turntable/pose_measure.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <fstream>
 namespace scanner {
 namespace {
@@ -61,23 +60,6 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f) {
   if (j.is_discarded()) return std::nullopt;
   return pose_from_json(j);
 }
-
-void remember_disc_pose(const std::filesystem::path& calib_dir, const Rigid& pose) {
-  PoseMeasurement m;
-  m.ok = true; m.pose = pose;
-  const nlohmann::json all = pose_to_json(m);
-  const nlohmann::json j = {{"ok", true}, {"rig_from_turntable", all.at("rig_from_turntable")}};
-  const std::filesystem::path f = calib_dir / "disc_pose.json", tmp = calib_dir / "disc_pose.json.tmp";
-  std::error_code ec;
-  std::filesystem::create_directories(calib_dir, ec);
-  std::ofstream out(tmp);
-  out << j.dump(2) << "\n";
-  out.close();
-  if (out) std::filesystem::rename(tmp, f, ec);   // written whole: a Stop in the middle leaves the old file
-  if (!out || ec) std::fprintf(stderr, "warning: cannot write %s: the next scan may number the dots a quarter turn off\n", f.string().c_str());
-}
-
-std::optional<Rigid> recall_disc_pose(const std::filesystem::path& calib_dir) { return read_pose_file(calib_dir / "disc_pose.json"); }
 
 PoseMove pose_move(const Rigid& from, const Rigid& to) {
   const Rigid d = from.inverse() * to;   // the new pose in the old turntable frame

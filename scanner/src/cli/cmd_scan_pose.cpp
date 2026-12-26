@@ -25,6 +25,7 @@
 #include "laser/peaks.hpp"
 #include "profile/laser_roi.hpp"
 #include "profile/profile.hpp"
+#include "storage/session.hpp"
 #include "turntable/pose_measure.hpp"
 #include "turntable/rigid.hpp"
 #include <memory>
@@ -35,6 +36,9 @@ namespace {
 using clock = std::chrono::steady_clock;
 constexpr double kLaserSettle = 1.0;   // s: after the laser goes on, frames are dropped this long (they showed lines in the air)
 constexpr double kStatsEverySec = 2.0;   // stats file and progress line while scanning
+// Test record for the noise work: a few raw laser pictures of every sweep, one in kLaserPictureEvery frames. They are
+// held in memory and written after the sweep, so that writing them loses no frames.
+constexpr uint32_t kLaserPictureEvery = 500, kLaserPictureFirst = 250;
 // The probe that limits the sweep: a frame shows the object if it has this many points higher than this over the disc.
 constexpr float kObjectMinZmm = 2.0f;
 constexpr size_t kObjectMinPoints = 20;
@@ -359,6 +363,8 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       cam1_worker.wait();
       t_b = clock::now();
       ProfileResult r = build_profile(calib.model, plane, pk0, pk1, cfg.profile);
+      r.stats.stray = drop_stray(r.points, cfg.profile.line_radius_mm, cfg.profile.line_neighbors);
+      r.stats.trimmed = trim_line_ends(r.points, cfg.profile.line_axis, cfg.profile.line_trim, cfg.profile.line_radius_mm);
       if (fixed) {   // into the turntable's frame, inside the crop
         const TurntableConfig& tc = cfg.turntable;
         for (ProfilePoint& pt : r.points) {
@@ -405,6 +411,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     // points in the air, so they are dropped.
     const auto t_start = probed ? clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kServoTravelS))
                                 : after_settle();
+    std::vector<std::pair<uint32_t, StereoPair>> pictures;   // by the frame number in the points
     std::printf("scan: started\n");
     std::fflush(stdout);
     ctl.stream([&](StereoPair&& p) {
@@ -418,6 +425,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       if (fixed) poses->add(frame, t_offset_ms + std::chrono::duration<double, std::milli>(clock::now() - t_start).count(), fixed_axis);
       const auto t_c = clock::now();
       out.add(r);
+      if ((frame - first_frame) % kLaserPictureEvery == kLaserPictureFirst) pictures.emplace_back(frame, std::move(p));   // p is done with
       ++frame;
       const auto t_d = clock::now();
       auto ms = [](clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
@@ -449,6 +457,12 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
     }, /*laser=*/true);
+    for (const auto& [n, pair] : pictures) {
+      char name[32];
+      std::snprintf(name, sizeof name, "frame_%06u", n);
+      try { write_stereo_png16(out_dir / "laser_images", name, pair); }
+      catch (const std::exception& e) { std::fprintf(stderr, "scan: warning: laser pictures not saved: %s\n", e.what()); break; }
+    }
   }
   return kExitOk;
 }

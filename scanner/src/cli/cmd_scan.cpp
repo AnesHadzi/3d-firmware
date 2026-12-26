@@ -15,6 +15,7 @@
 #include "common/errors.hpp"
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
+#include "turntable/center_offset.hpp"
 #include "turntable/pose_measure.hpp"
 namespace scanner {
 int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const std::filesystem::path& pose_file) {
@@ -42,13 +43,32 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
   const double step = 360.0 / stations;
   int result = kExitFail;
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) {
+    const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
+    const cv::Vec2d offset = calib.turntable->center_offset_mm;
+    // Only the first station's quarter turn comes from the disc's offset; after it the motor's step says where the disc
+    // is, so the stations agree with each other whatever the calibration.
+    std::optional<double> turned_to;   // the last station's turn angle
+    // A turntable that moved since its calibration: stop before a scan that would come out wrong.
+    auto moved_since_calibration = [&](const Rigid& pose) {
+      const cv::Vec3d shift = axis_pose(axis_from_rig, pose).shift_mm;
+      if (!disc_off_its_axis(offset, shift)) return false;
+      std::cerr << "scanner: scan: the turntable has moved since its calibration (disc center " << std::lround(std::hypot(shift[0], shift[1]))
+                << " mm from the axis, calibrated " << std::lround(cv::norm(offset)) << " mm): run the turntable calibration again\n";
+      return true;
+    };
     StationSteps s;
     s.pose = [&](int k) {
       std::printf("station: %d/%d\n", k + 1, stations);
       std::fflush(stdout);
       std::filesystem::create_directories(out_dir);
       const DotLogTo log{out_dir / "dots.csv", k + 1, k > 0};
-      return measure_pose(cfg, calib, ctl, pose_file, false, &log);
+      const std::optional<double> expect = turned_to ? std::optional<double>(*turned_to - step) : std::nullopt;
+      if (const int r = measure_pose(cfg, calib, ctl, pose_file, false, &log, expect)) return r;
+      if (const auto pose = read_pose_file(pose_file)) {
+        if (k == 0 && moved_since_calibration(*pose)) return int(kExitFail);
+        turned_to = axis_pose(axis_from_rig, *pose).theta_deg;
+      }
+      return int(kExitOk);
     };
     s.scan = [&](int k) {
       ScanArgs a;
@@ -61,10 +81,10 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       if (pose_file.empty()) return;
       const std::filesystem::path again = out_dir / "pose_check.json", csv = out_dir / "pose_check.csv";
       std::error_code ec;
-      std::filesystem::copy_file(pose_file, again, std::filesystem::copy_options::overwrite_existing, ec);   // says which quarter turn
+      std::filesystem::copy_file(pose_file, again, std::filesystem::copy_options::overwrite_existing, ec);   // for a disc without a usable offset
       std::printf("check: station %d/%d, measuring the pose again\n", k + 1, stations);
       std::fflush(stdout);
-      const int r = measure_pose(cfg, calib, ctl, again, false);
+      const int r = measure_pose(cfg, calib, ctl, again, false, nullptr, turned_to);
       const auto before = read_pose_file(pose_file), after = read_pose_file(again);
       std::ofstream f(csv, k == 0 ? std::ios::trunc : std::ios::app);
       if (k == 0) f << "station,theta_deg,moved_deg,moved_mm,tilt_x_deg,tilt_y_deg,turn_deg,dx_mm,dy_mm,dz_mm\n";
@@ -72,7 +92,6 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
         std::printf("check: station %d/%d: not measured\n", k + 1, stations);
         return;
       }
-      const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
       const PoseChange c = pose_change(axis_from_rig, *before, *after);
       f << k + 1 << ',' << axis_pose(axis_from_rig, *before).theta_deg << ',' << c.deg << ',' << c.mm << ',' << c.tilt_x_deg << ','
         << c.tilt_y_deg << ',' << c.turn_deg << ',' << c.dx_mm << ',' << c.dy_mm << ',' << c.dz_mm << '\n';
@@ -82,17 +101,26 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
     s.move = [&](int) {
       std::printf("move: turning %.1f deg\n", step);
       std::fflush(stdout);
-      board.command("MOVE " + std::to_string(step), 60s);
+      board.command(scan_move_command(step), 60s);
       return int(kExitOk);
     };
-    // The last move left the disc one step past the last pose: measured once more, so that the saved position (which says
-    // the quarter turn of the next scan) is where the disc stands. A failure only keeps the older position.
-    s.finish = [&] {
-      std::printf("finish: measuring where the disc stands\n");
+    // Every scan starts from the same position of the disc, whatever it was left at (a full turn ends there again).
+    s.home = [&] {
+      if (pose_file.empty() || cv::norm(calib.turntable->center_offset_mm) < kMinCenterOffsetMm) return int(kExitOk);   // no home to know
+      std::printf("home: measuring where the disc stands\n");
       std::fflush(stdout);
-      try {
-        if (measure_pose(cfg, calib, ctl, pose_file, false) != kExitOk) std::printf("finish: warning: not measured\n");
-      } catch (const std::exception& e) { std::printf("finish: warning: not measured: %s\n", e.what()); }
+      std::filesystem::create_directories(out_dir);
+      if (const int r = measure_pose(cfg, calib, ctl, pose_file, false)) return r;
+      const auto pose = read_pose_file(pose_file);
+      if (!pose) return int(kExitFail);
+      if (moved_since_calibration(*pose)) return int(kExitFail);
+      const auto deg = home_move_deg(calib.turntable->center_offset_mm, axis_from_rig, axis_pose(axis_from_rig, *pose).theta_deg);
+      if (deg && std::abs(*deg) >= 0.5) {
+        std::printf("home: turning %.1f deg\n", *deg);
+        std::fflush(stdout);
+        board.command(scan_move_command(*deg), 60s);
+      }
+      return int(kExitOk);
     };
     result = scan_loop(stations, s);
   }, [&] {

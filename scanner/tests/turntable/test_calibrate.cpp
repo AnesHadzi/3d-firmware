@@ -133,12 +133,6 @@ TEST(TurntableCalib, ARecordedTurnDoesNotDependOnTheTrackersStartingPoses) {
   const TurntableCalib c = cal.finish(0, 40);
   EXPECT_LT(c.rms_px, 0.4);
   EXPECT_NEAR(c.ring_radius_mm, 87.08, 0.2);
-  // Where the turn ended, in the numbering of the calibrated table: the next pose measurement starts from it.
-  const PoseSolution end = solve_pose(m, c.table, frames.back(), cal.last_pose(), SolveParams{});
-  ASSERT_TRUE(end.ok);
-  EXPECT_LT(cv::norm(rot_log(end.pose.R.t() * cal.last_pose().R)) * 180 / CV_PI, 0.1);
-  EXPECT_LT(cv::norm(end.pose.t - cal.last_pose().t), 0.2);
-
   // Slanted dots must count enough: the pose from the left half of a frame's dots and the pose from the right half
   // describe the same disc, so they have to agree.
   double sum2 = 0; long n = 0;
@@ -163,4 +157,27 @@ TEST(TurntableCalib, ARecordedTurnDoesNotDependOnTheTrackersStartingPoses) {
   const double apart_mm = std::sqrt(sum2 / double(n));
   std::printf("left half against right half: %.3f mm\n", apart_mm);
   EXPECT_LT(apart_mm, 0.28);   // 0.30 mm with full_weight_cos 0.7, 0.25 with 0.4
+}
+
+TEST(TurntableCalib, StoresWhereTheDiscSitsOffTheAxisAndLaterPosesUseIt) {
+  const StereoModel m = testrig::stereo();
+  const DotTable table = nominal_table({});
+  const Rigid off{cv::Matx33d::eye(), {2.0, 1.0, 0}};
+  auto frame = [&](int cam, double th, uint64_t seed) { DotRender r; r.seed = seed; return testrig::render(m, cam, testrig::tt_pose(th) * off, table, r); };
+  TurntableCalibrator cal(m);
+  int64_t ts = 0;
+  for (double th = 0; th <= 380; th += 2.0) cal.add(frame(0, th, uint64_t(th) * 10 + 1), frame(1, th, uint64_t(th) * 10 + 8), ts += 33'333'333);
+  const TurntableCalib c = cal.finish();
+  EXPECT_NEAR(cv::norm(c.center_offset_mm), std::sqrt(5.0), 0.05);
+  // Two searches that know nothing of each other agree on the turn between them.
+  auto theta = [&](double th) {
+    TurntableTracker tr(m, c.table, c.rig_from_axis.inverse());
+    tr.set_center_offset(c.center_offset_mm);
+    const Rigid pred;
+    const PoseEstimate e = tr.update(1, pred, true, tr.observe(0, frame(0, th, 5), pred, true), tr.observe(1, frame(1, th, 6), pred, true));
+    EXPECT_TRUE(e.valid) << th;
+    return e.axis.theta_deg;
+  };
+  const double first = theta(20);
+  for (double th : {110.0, 200.0, 290.0}) EXPECT_NEAR(std::remainder(theta(th) - first - (th - 20), 360.0), 0, 0.1) << th;
 }

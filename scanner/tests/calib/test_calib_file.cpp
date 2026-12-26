@@ -156,6 +156,7 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   t.rig_from_axis = Rigid{cv::Matx33d(0, -1, 0, 1, 0, 0, 0, 0, 1), cv::Vec3d(1, 2, 250)};
   t.ring_radius_mm = 87.46; t.rms_px = 0.07; t.frames = 300; t.turn_deg = 361; t.tilt_std_deg = 0.05; t.shift_std_mm = 0.04; t.date = "2026-12-16";
   t.dot_sights.assign(72, 40); t.dot_sights[5] = 7;
+  t.center_offset_mm = {1.5, -2.0};
   c.turntable = t;
   const auto f = fs::temp_directory_path() / "scanner_calib_tt.json";
   save_calib(f, c);
@@ -166,6 +167,8 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   EXPECT_TRUE(r.turntable->table.dots[18].large);
   EXPECT_NEAR(r.turntable->rig_from_axis.t[2], 250, 1e-9);
   EXPECT_NEAR(r.turntable->turn_deg, 361, 1e-9);
+  EXPECT_NEAR(r.turntable->center_offset_mm[0], 1.5, 1e-9);
+  EXPECT_NEAR(r.turntable->center_offset_mm[1], -2.0, 1e-9);
   {   // a file from a version that still stored an image correction loads; the correction is ignored
     std::ifstream in(f);
     auto j = nlohmann::json::parse(in);
