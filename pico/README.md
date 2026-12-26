@@ -54,14 +54,15 @@ Type (the echo is not shown, press Enter after each):
 
 | Command | Expected |
 |---|---|
-| `PING` | `OK scanner-pico 0.3` |
+| `PING` | `OK scanner-pico 0.6` |
 | `STATUS` | `OK turn: drv=0x21 pos=0 en=0; tilt: drv=0x21 pos=0 en=0` |
 | `MOVE 10` | disc turns 10°, `OK 10.012` |
 | `MOVE -10` | back |
 | `MOVE 30 10` | same, at 10°/s (default 90) |
 | `MOVE 360` | one smooth turn in about 4.5 s |
-| `TILT 2` | tilts 2°, `OK 2.000` (about half a second) |
-| `OFF` | both motors released |
+| `TILT 2 16` | tilts 2° through the 16:1 gearbox, `OK 2.000` |
+| `OFF` | turntable released, tilt keeps holding |
+| `OFF TILT` | tilt released |
 
 `TILT` has no homing and no end limits yet: start with small angles and watch the arm. `STOP` ends a running move. `CURRENT 700` raises the run current (start: 600 mA, holding: half of it, limit 800).
 

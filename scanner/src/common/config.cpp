@@ -166,9 +166,11 @@ Config load_config(const std::filesystem::path& file) {
   }
   {
     auto r = top.section("motor"); auto& x = c.motor;
-    r.get("device", x.device); r.get("step_deg", x.step_deg); r.get("firmware", x.firmware);
+    r.get("device", x.device); r.get("step_deg", x.step_deg); r.get("firmware", x.firmware); r.get("tilt_ratio", x.tilt_ratio); r.get("tilt_deg_per_s", x.tilt_deg_per_s);
     r.finish();
     if (!(x.step_deg > 0 && x.step_deg < 45)) throw ConfigError(name + ": motor.step_deg must be above 0 and below 45");
+    if (!(x.tilt_ratio >= 1 && x.tilt_ratio <= 200)) throw ConfigError(name + ": motor.tilt_ratio must be 1..200");
+    if (!(x.tilt_deg_per_s >= 1 && x.tilt_deg_per_s <= 90)) throw ConfigError(name + ": motor.tilt_deg_per_s must be 1..90");
   }
   top.finish();
   return c;

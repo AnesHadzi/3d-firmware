@@ -210,12 +210,13 @@ function renderScan() {
   const run = job.state === 'running';
   const scanRun = run && job.name === 'scan';
   const poseRun = run && job.name === 'pose';
+  const tiltRun = run && job.name === 'tilt';
   const p = project();
   const lastLine = job.log && job.log.length ? job.log[job.log.length - 1] : '';
   document.querySelectorAll('#modes .mode').forEach((b) => { b.disabled = run; });
 
   const btn = $('scanBtn');
-  if (scanRun || poseRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
+  if (scanRun || poseRun || tiltRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
   else if (run) { btn.textContent = 'Busy: ' + (job.name || 'job'); btn.className = 'btn big-btn'; btn.disabled = true; }
   else { btn.textContent = 'Scan · ' + MODES[S.mode].label; btn.className = 'btn big-btn primary'; btn.disabled = false; }
 
@@ -232,18 +233,20 @@ function renderScan() {
   const station = (job.log || []).map((l) => (l.match(/^station: (\d+\/\d+)/) || [])[1]).filter(Boolean).pop();
   const at = station ? ' · station ' + station : '';
   if (poseRun) text = 'Turning the disc…';
+  else if (tiltRun) text = 'Tilting…';
   else if (scanRun && phase.startsWith('move:')) text = 'Turning' + at;
   else if (scanRun && !phase.startsWith('scan:')) text = 'Measuring the pose · laser off' + at + ' · ' + (lastLine || 'starting…');
   else if (scanRun) text = 'Scanning · laser on' + at + ' · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
   else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Turn stopped' : 'Turn failed') + (why ? ' · ' + why : '');
+  else if (job.name === 'tilt' && job.state === 'failed') text = (job.cancelled ? 'Tilt stopped' : 'Tilt failed') + (why ? ' · ' + why : '');
   else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
   else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (why ? ' · ' + why : '');
   else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
   $('scanText').textContent = text;
 
   const logBox = $('scanLogBox');
-  const showLog = (job.name === 'scan' || job.name === 'pose') && job.log && job.log.length > 0;
+  const showLog = ['scan', 'pose', 'tilt'].includes(job.name) && job.log && job.log.length > 0;
   logBox.hidden = !showLog;
   if (showLog) $('scanLog').textContent = job.log.join('\n');
 
@@ -251,6 +254,7 @@ function renderScan() {
 
   // Pose turns the disc one step (debug).
   $('poseBtn').disabled = run || !st.motor;
+  $('tiltBtn').disabled = run || !st.motor;
   const po = st.pose && st.pose.ok ? st.pose : null;
   $('poseText').textContent = po
     ? 'Pose: turn ' + po.turn_deg.toFixed(2) + '° · tilt ' + po.tilt_deg.toFixed(2) + '° · shift ' + po.shift_mm.map((v) => v.toFixed(1)).join(' / ') + ' mm' +
@@ -262,7 +266,7 @@ $('scanBtn').addEventListener('click', async () => {
   $('scanBtn').disabled = true; // renderScan re-enables it on the next poll
   const job = jobOf();
   if (job.state === 'running') {
-    if (job.name === 'scan' || job.name === 'pose') await act(() => api.post('/api/job/cancel'));
+    if (['scan', 'pose', 'tilt'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
     return;
   }
   await act(() => api.post('/api/scan'));
@@ -270,6 +274,10 @@ $('scanBtn').addEventListener('click', async () => {
 $('poseBtn').addEventListener('click', async () => {
   $('poseBtn').disabled = true;
   await act(() => api.post('/api/pose'));
+});
+$('tiltBtn').addEventListener('click', async () => {
+  $('tiltBtn').disabled = true;
+  await act(() => api.post('/api/tilt', { deg: Number($('tiltDeg').value) }));
 });
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
@@ -379,6 +387,7 @@ for (const id of ['useDots', 'useIcp']) {
   $(id).addEventListener('change', () => {
     if (S.scanView.add) S.scanView.add.matches = null;   // the points moved: match again
     rebuildMesh();
+    liveReset();
   });
 }
 
@@ -425,29 +434,43 @@ $('nextMatch').addEventListener('click', () => {
 $('cutMm').addEventListener('change', rebuildMesh);
 $('removeScan').addEventListener('click', () => { S.scanView.add = null; $('mergeBar').hidden = true; rebuildMesh(); });
 
-// While a scan runs, the processed cloud is made anew every few seconds from the points so far (filters only: Dots,
-// ICP and the mesh wait for the end). The last one stays on screen until the next is ready.
-const live = { worker: null, busy: false, n: 0, at: 0 };
-function liveProcess() {
+// While a scan runs, the processed cloud is made anew every few seconds from the points so far: the finished stations
+// aligned (Dots, ICP), filtered; only the mesh waits for the end. The last one stays on screen until the next is ready.
+const live = { worker: null, id: null, busy: false, n: 0, at: 0, still: false };
+async function liveProcess() {
   const sv = S.scanView;
   if (!S.viewer || sv.file || !running() || jobOf().name !== 'scan' || $('pointsShown').value !== 'processed') return;
-  if (live.busy || sv.n === live.n || Date.now() - live.at < 3000) return;
-  const cloud = S.viewer.scanCloud();
-  if (!cloud) return;
+  if (live.busy || Date.now() - live.at < 3000) return;
+  const still = sv.n === live.n;   // no new points since the last time: the scanner is taking the next pose
+  if (!sv.n || (still && live.still)) return;
+  const id = sv.id;
+  if (live.id !== id) { if (live.worker) live.worker.terminate(); live.worker = null; live.id = id; }
   if (!live.worker) live.worker = new Worker('./filter_worker.js', { type: 'module' });
   live.busy = true;
   live.n = sv.n;
+  live.still = still;
   live.at = Date.now();
-  const id = sv.id;
-  live.worker.onmessage = (e) => {
+  const worker = live.worker;
+  worker.onmessage = (e) => {
     live.busy = false;
     if (e.data.error) { console.error(e.data.error); return; }
     if (sv.id !== id || !running()) return;   // another scan, or it has ended: the mesh build has its own
     S.viewer.processedSet(e.data.pos, e.data.col);
     showScanSize();
   };
-  live.worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0 }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+  try {
+    const [poses, rig] = await scannerInputs();
+    const cloud = S.viewer.scanCloud();
+    if (!cloud || sv.id !== id || live.worker !== worker) { live.busy = false; return; }
+    const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
+    worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+  } catch (e) {
+    console.error(e);
+    live.busy = false;
+  }
 }
+// Dots or ICP changed: the finished stations are fitted anew.
+function liveReset() { if (live.worker) live.worker.terminate(); Object.assign(live, { worker: null, busy: false, n: 0, at: 0, still: false }); liveProcess(); }
 
 function showScanSize() {
   const s = S.viewer.shown();

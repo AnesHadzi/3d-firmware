@@ -54,6 +54,8 @@ int run_pose(const Config& cfg, const std::filesystem::path& out_json = {}, bool
 int run_off(const Config& cfg);
 // Turns the disc by deg (motor board on USB; its firmware is updated first if needed).
 int run_move(const Config& cfg, double deg);
+// Tilts by deg through a ratio:1 gearbox (second motor on the board); the motor keeps holding afterwards.
+int run_tilt(const Config& cfg, double deg, double ratio, double deg_per_s);
 // The full scan (the web UI's Scan): pose, scan-pose and move at every station of a turn; the cameras open once.
 int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std::filesystem::path& pose_file);
 // Servo (laser sweep) on hardware PWM: angle in degrees (0..servo_range_deg), or off = stop the pulses (servo goes limp).

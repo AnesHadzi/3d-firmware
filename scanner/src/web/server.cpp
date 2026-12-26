@@ -406,6 +406,16 @@ void Server::routes() {
     if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
     start_job(res, "pose", {cli({"move", num(o_.cfg.motor.step_deg)})});
   }));
+  // Tilts by the given angle (positive or negative); the motor keeps holding.
+  s.Post("/api/tilt", owner_only([this](const Request& req, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const json body = body_json(req);
+    const double deg = body.contains("deg") && body["deg"].is_number() ? body["deg"].get<double>() : 0;
+    if (!(std::abs(deg) > 0 && std::abs(deg) <= 90)) throw ProjectError(400, "deg must be a number from -90 to 90, not 0");
+    if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
+    start_job(res, "tilt", {cli({"tilt", num(deg)})});
+  }));
   s.Post("/api/scan/resume", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and wait until the pose is stable");

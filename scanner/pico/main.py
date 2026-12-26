@@ -2,15 +2,16 @@
 #   PING          -> OK scanner-pico <version>
 #   STATUS        -> OK turn: drv=0x21 pos=<microsteps> en=0|1 [flags]; tilt: ...
 #   MOVE <deg> [deg/s] -> OK <deg moved>  relative turn of the disc (default 90 deg/s); replies after the move ends
-#   TILT <deg>    -> OK <deg moved>     relative tilt (through the 50:1 worm); no homing, no end limits yet
+#   TILT <deg> <ratio> [deg/s] -> OK <deg moved> relative tilt through a ratio:1 gearbox (default 10 deg/s); no homing, no end limits yet
 #   CURRENT <mA>  -> OK <mA>            run current of both motors, RMS
-#   OFF           -> OK                 both motors released
+#   OFF           -> OK                 turntable released, the tilt keeps holding
+#   OFF TILT      -> OK                 tilt released
 #   STOP          -> ends a running move (that command replies "ERR stopped")
 # Turntable on the X driver, tilt on the Y driver. Pins: BTT SKR Pico V1.0 schematic.
 import sys, select, time, math
 from machine import Pin, UART
 
-VERSION = "0.4"   # the Pi installs this file on the board when the version differs: raise it with every change
+VERSION = "0.6"   # the Pi installs this file on the board when the version differs: raise it with every change
 
 uart = UART(1, 115200, tx=Pin(8), rx=Pin(9), timeout=20)
 
@@ -35,8 +36,9 @@ class Axis:
 
 # direct drive, 90 deg/s
 turn = Axis(11, 10, 12, 0, 200 * MICROSTEPS, 800, 1600)
-# 50:1 worm: motor at 1 rev/s = 7 deg/s of tilt
-tilt = Axis(6, 5, 7, 2, 200 * MICROSTEPS * 50, 3200, 6400)
+# geared, the ratio comes with each TILT: at most 1 motor rev/s
+tilt = Axis(6, 5, 7, 2, 200 * MICROSTEPS, 3200, 6400)
+TILT_DEG_PER_S = 10
 AXES = (turn, tilt)
 START_SPS = 80
 
@@ -156,7 +158,14 @@ def handle(line):
         deg = float(parts[1])
         if not -limit <= deg <= limit:
             raise ValueError("angle out of range")
-        speed = float(parts[2]) if len(parts) > 2 else None
+        if cmd == "TILT":
+            ratio = float(parts[2])
+            if not 1 <= ratio <= 200:
+                raise ValueError("ratio must be 1..200")
+            tilt.steps_per_rev = 200 * MICROSTEPS * ratio
+            speed = float(parts[3]) if len(parts) > 3 else TILT_DEG_PER_S
+        else:
+            speed = float(parts[2]) if len(parts) > 2 else None
         if speed is not None and not 1 <= speed <= 90:
             raise ValueError("speed must be 1..90 deg/s")
         return "%.3f" % move(axis, deg, speed)
@@ -169,8 +178,8 @@ def handle(line):
             configure(axis)
         return str(run_ma)
     if cmd == "OFF":
-        for axis in AXES:
-            axis.en.value(1)
+        # plain OFF comes after every turn of the disc: the tilt must go on holding the arm
+        (tilt if parts[1:] == ["TILT"] else turn).en.value(1)
         return ""
     if cmd == "STOP":
         return ""                       # nothing is moving

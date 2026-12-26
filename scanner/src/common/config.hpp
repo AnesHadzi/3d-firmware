@@ -80,6 +80,8 @@ struct MotorConfig {
   std::string device = "/dev/scanner-motor";
   double step_deg = 30;   // scan: the disc turns this much between stations (below 45: the pose tells quarter turns apart)
   std::string firmware = "/usr/share/scanner/pico/main.py";   // installed on the board when its version differs
+  double tilt_ratio = 16;   // tilt gearbox: motor turns per turn of the arm
+  double tilt_deg_per_s = 10;   // speed of the arm (the board also stops at 1 motor turn per second)
 };
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;

@@ -14,6 +14,8 @@ const HOLD_TURN = 0.000003, HOLD_SHIFT = 0.002, HOLD_SHIFT_MOTOR = 0.0001;
 const LEVELS = [{ voxel: 1.5, dist: 4 }, { voxel: 1, dist: 2 }, { voxel: 0.5, dist: 1 }];   // mm, coarse to fine
 const ITERATIONS = 30;       // at most, per level
 const SAMPLES = 4000;        // points of a station that look for a partner in one iteration
+// A scan's stations start close to right (the motor angle), so fewer points and steps reach the same fit 4 times faster.
+const SCAN_SAMPLES = 1000, SCAN_ITERATIONS = 10;
 const DISC_Z = 2, DISC_R = 90;   // ICP looks above the disc and inside its rim: the disc is round, it says nothing about the turn
 const MARK_DEG = 0.5;
 
@@ -136,7 +138,7 @@ function solve(A, b, n) {   // Gaussian elimination; A is symmetric positive def
 // Stations [{pts: Float32Array xyz, cam: [x, y, z] or view: direction to the camera per point}] and their starting
 // transforms -> the aligned transforms. holdShift: one pull, or [x, y, z].
 // All stations are moved together: every iteration solves for all of them at once.
-export function icpStations(stations, start, progress = () => {}, holdShift = HOLD_SHIFT, samples = SAMPLES) {
+export function icpStations(stations, start, progress = () => {}, holdShift = HOLD_SHIFT, samples = SAMPLES, iterations = ITERATIONS) {
   const n = stations.length, T = start.map((s) => ({ R: s.R.slice(), t: s.t.slice() }));
   if (n < 2) return T;
   // the middle of the object and its size: rotations are taken about it, and weighed like movements at that distance
@@ -149,7 +151,7 @@ export function icpStations(stations, start, progress = () => {}, holdShift = HO
 
   LEVELS.forEach(({ voxel, dist }, level) => {
     const local = stations.map((s) => { const t = thin(s.pts, voxel, s.view); return { pts: t.pts, nrm: normals(t.pts, voxel * 3, s.cam, t.view) }; });
-    for (let it = 0; it < ITERATIONS; it++) {
+    for (let it = 0; it < iterations; it++) {
       progress('level ' + (level + 1) + '/' + LEVELS.length + ', step ' + (it + 1));
       // every station's thinned points where its transform puts them now, in one grid
       let total = 0;
@@ -259,7 +261,7 @@ export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false
       for (let i = 0; i < pts.length; i += 3) pts.set(apply(T[k], [s.pts[i], s.pts[i + 1], s.pts[i + 2]]), i);
       return { pts, cam: apply(T[k], s.cam) };
     });
-    const fix = icpStations(placed, placed.map(identity), progress, dots ? HOLD_SHIFT : HOLD_SHIFT_MOTOR);
+    const fix = icpStations(placed, placed.map(identity), progress, dots ? HOLD_SHIFT : HOLD_SHIFT_MOTOR, SCAN_SAMPLES, SCAN_ITERATIONS);
     T = T.map((t, k) => compose(fix[k], t));
   }
 

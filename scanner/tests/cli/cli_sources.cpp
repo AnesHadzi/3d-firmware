@@ -9,6 +9,7 @@
 #include "cli/cmd_off.cpp"
 #include "cli/cmd_profile.cpp"
 #include "cli/cmd_move.cpp"
+#include "cli/cmd_tilt.cpp"
 #include "cli/cmd_pose.cpp"
 #include "cli/cmd_scan.cpp"
 #include "cli/cmd_scan_pose.cpp"

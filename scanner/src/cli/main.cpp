@@ -100,6 +100,13 @@ int main(int argc, char** argv) {
   auto* move_cmd = app.add_subcommand("move", "Turn the disc by this many degrees (motor board on USB)");
   move_cmd->add_option("deg", move_deg, "Relative angle in degrees")->required()->check(CLI::Range(-360.0, 360.0));
 
+  double tilt_deg = 0, tilt_ratio = 0, tilt_speed = 0;
+  auto* tilt_cmd = app.add_subcommand("tilt", "Tilt by this many degrees (second motor on the motor board); it keeps holding");
+  tilt_cmd->add_option("deg", tilt_deg, "Relative angle in degrees")->required()->check(CLI::Range(-90.0, 90.0));
+  auto* o_ratio = tilt_cmd->add_option("--ratio", tilt_ratio, "Gear ratio (default: motor.tilt_ratio)")->check(CLI::Range(1.0, 200.0));
+
+  auto* o_speed = tilt_cmd->add_option("--speed", tilt_speed, "deg/s (default: motor.tilt_deg_per_s)")->check(CLI::Range(1.0, 90.0));
+
   auto* pose_cmd = app.add_subcommand("pose", "Pose of the disc standing still (laser off): waits until it is still, prints turn, tilt and shift");
   std::string pose_out;
   pose_cmd->add_option("--out", pose_out, "Also write the pose to this JSON file (ok = the disc stands still)");
@@ -182,6 +189,8 @@ int main(int argc, char** argv) {
     if (scan->parsed()) { if (scan_swept) cfg.profile.swept_laser = true; return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file, scan_append); }
     if (full->parsed()) return run_scan(cfg, full_out, full_pose);
     if (move_cmd->parsed()) return run_move(cfg, move_deg);
+    if (tilt_cmd->parsed()) return run_tilt(cfg, tilt_deg, o_ratio->count() ? tilt_ratio : cfg.motor.tilt_ratio,
+                                           o_speed->count() ? tilt_speed : cfg.motor.tilt_deg_per_s);
     if (profile->parsed())
       return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);
   } catch (const HwBusyError& e) {

@@ -309,6 +309,20 @@ TEST(WebServer, FailedTurnDoesNotRunOff) {
   EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " move 30\n");
 }
 
+TEST(WebServer, TiltRunsTheTiltCommand) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(post(a, "/api/tilt", {{"deg", 2}})->status, 409);   // no motor board
+  std::ofstream(f.dir / "motor") << "";
+  EXPECT_EQ(post(a, "/api/tilt", {{"deg", 0}})->status, 400);
+  EXPECT_EQ(post(a, "/api/tilt", {{"deg", 91}})->status, 400);
+  EXPECT_EQ(post(a, "/api/tilt", {{"deg", "up"}})->status, 400);
+  ASSERT_EQ(post(a, "/api/tilt", {{"deg", -2.5}})->status, 200);
+  f.wait_idle();
+  EXPECT_EQ(J(a.Get("/api/status"))["job"]["name"], "tilt");
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " tilt -2.5\n");
+}
+
 TEST(WebServer, PoseTurnsOneStep) {
   Fixture f;
   auto a = f.client();
