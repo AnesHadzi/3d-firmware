@@ -226,6 +226,7 @@ Server::Server(ServerOptions o)
       if (stopping_) break;
       g.unlock();
       check_expiry();
+      go_home_after_scan();
       g.lock();
     }
   });
@@ -254,6 +255,24 @@ std::vector<std::string> Server::cli(std::vector<std::string> args) const {
 
 void Server::check_expiry() {
   if (lock_.release_if_expired() && jobs_.running()) jobs_.cancel();   // the owner went away mid-job
+}
+
+// Once the scan job is over, however it ended, the tilt returns to level.
+void Server::go_home_after_scan() {
+  std::lock_guard<std::mutex> ops(ops_mu_);
+  if (!home_due_) return;
+  if (jobs_.running()) {
+    if (jobs_.status().name != "scan") home_due_ = false;
+    return;
+  }
+  home_due_ = false;
+  const JobStatus scan = jobs_.status();
+  if (scan.name != "scan" || update_running() || !fs::exists(o_.cfg.motor.device)) return;
+  {
+    std::lock_guard<std::mutex> g(last_scan_mu_);
+    last_scan_ = scan;
+  }
+  jobs_.start("home", {cli({"tilt", "--home"})});
 }
 
 bool Server::check_host(const Request& req, Response& res) const {
@@ -371,6 +390,10 @@ void Server::routes() {
     else j["scan"] = nullptr;
     j["can_resume"] = can_resume();
     j["motor"] = fs::exists(o_.cfg.motor.device);
+    if (jobs_.status().name == "home") {   // how the scan before it ended
+      std::lock_guard<std::mutex> g(last_scan_mu_);
+      j["last_scan"] = last_scan_.name.empty() ? json(nullptr) : job_json(last_scan_);
+    }
     if (auto pj = read_json_file(pose_file())) { pj->erase("rig_from_turntable"); j["pose"] = *pj; }   // turn, tilt, shift, quality and how far the disc moved since the last pose
     else j["pose"] = nullptr;
     const auto c = try_load_calib(o_.cfg);
@@ -396,7 +419,7 @@ void Server::routes() {
     fs::create_directories(o_.scan_dir, ec);
     ++scan_id_;
     const std::string out = o_.scan_dir.string(), pose = pose_file().string();
-    if (fs::exists(o_.cfg.motor.device)) start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true);   // a full turn
+    if (fs::exists(o_.cfg.motor.device)) home_due_ = start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true);   // a full turn
     else start_job(res, "scan", {cli({"pose", "--out", pose}), cli({"scan-pose", "--out", out, "--pose", pose})}, true);   // no motor: until Stop
   }));
   // Turns the disc one step (debug). The job is named "pose" after its button.
@@ -415,6 +438,12 @@ void Server::routes() {
     if (!(std::abs(deg) > 0 && std::abs(deg) <= 90)) throw ProjectError(400, "deg must be a number from -90 to 90, not 0");
     if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
     start_job(res, "tilt", {cli({"tilt", num(deg)})});
+  }));
+  s.Post("/api/home", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
+    start_job(res, "home", {cli({"tilt", "--home"})});
   }));
   s.Post("/api/scan/resume", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
@@ -494,6 +523,10 @@ void Server::routes() {
     send_json(res, {{"ok", true}});
   }));
   s.Post("/api/off", owner_only([this](const Request&, Response& res) {
+    {
+      std::lock_guard<std::mutex> ops(ops_mu_);
+      home_due_ = false;   // "all outputs off" must not be followed by a move
+    }
     if (jobs_.running()) {
       jobs_.cancel();   // runs `scanner off` after the job has stopped
       return send_json(res, {{"ok", true}});

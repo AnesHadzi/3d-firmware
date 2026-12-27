@@ -159,3 +159,22 @@ TEST(PoseCollector, DotsBunchedOnOneSideGiveNoPose) {
   EXPECT_EQ(pose_to_json(wide.state()).at("dot_count").get<int>(), 30);
 }
 
+
+TEST(PoseNoise, IsTheSpreadOfRepeatedMeasurements) {
+  const Rigid a{rot_exp({0, 0, 0.001}), {0.01, 0, 0}}, b{rot_exp({0, 0, -0.001}), {-0.01, 0, 0}};
+  const PoseNoise n = pose_noise(Rigid{}, {a, b, a, b});
+  EXPECT_EQ(n.n, 4);
+  EXPECT_NEAR(n.turn_deg, 0.001 * 180 / CV_PI, 1e-4);
+  EXPECT_NEAR(n.shift_mm, 0.01, 1e-6);
+  EXPECT_NEAR(n.tilt_deg, 0, 1e-6);
+}
+
+TEST(PoseCollector, KeepsTheDotsOfItsWindow) {
+  PoseCollector col(PoseMeasureParams{2, 0.1, 0.2, 0}, Rigid{});
+  PoseEstimate e;
+  e.valid = true;
+  e.kept = {{0, 3, 1, 2}};
+  for (int i = 0; i < 3; ++i) col.add(e);
+  ASSERT_EQ(col.measurements().size(), 2u);   // only the window
+  EXPECT_EQ(col.measurements()[0].idx, 3);
+}

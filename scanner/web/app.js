@@ -34,6 +34,7 @@ const fmtDate = (iso) => { const d = new Date(iso); return isNaN(d) ? (iso || '�
 const project = () => (S.status && S.status.project) || null;
 const jobOf = () => (S.status && S.status.job) || { state: 'idle', log: [] };
 const running = () => jobOf().state === 'running';
+const scanning = () => running() && jobOf().name === 'scan';   // the points are still coming
 
 let toastTimer;
 function toast(msg, info) {
@@ -204,6 +205,13 @@ function renderModes() {
   }));
 }
 
+// How a scan job ended.
+function outcome(job) {
+  if (job.state === 'done') return 'Done · scan saved.';
+  const log = job.log || [], why = [...log].reverse().find((l) => /^scanner:/.test(l)) || log[log.length - 1] || '';
+  return (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (why ? ' · ' + why : '');
+}
+
 function renderScan() {
   const st = S.status;
   const job = jobOf();
@@ -211,12 +219,14 @@ function renderScan() {
   const scanRun = run && job.name === 'scan';
   const poseRun = run && job.name === 'pose';
   const tiltRun = run && job.name === 'tilt';
+  const homeRun = run && job.name === 'home';
+  const scanBefore = job.name === 'home' && st.last_scan ? outcome(st.last_scan) + ' · ' : '';
   const p = project();
   const lastLine = job.log && job.log.length ? job.log[job.log.length - 1] : '';
   document.querySelectorAll('#modes .mode').forEach((b) => { b.disabled = run; });
 
   const btn = $('scanBtn');
-  if (scanRun || poseRun || tiltRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
+  if (scanRun || poseRun || tiltRun || homeRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
   else if (run) { btn.textContent = 'Busy: ' + (job.name || 'job'); btn.className = 'btn big-btn'; btn.disabled = true; }
   else { btn.textContent = 'Scan · ' + MODES[S.mode].label; btn.className = 'btn big-btn primary'; btn.disabled = false; }
 
@@ -227,26 +237,28 @@ function renderScan() {
 
   let text;
   const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  // The full scan alternates pose, scan-pose and move: the last line with one of their prefixes says which is running.
-  const phase = [...(job.log || [])].reverse().find((l) => /^(pose|scan|move):/.test(l)) || '';
+  // The full scan alternates pose, scan-pose and move (and tilts between turns): the last line with one of their prefixes says which is running.
+  const phase = [...(job.log || [])].reverse().find((l) => /^(pose|scan|move|tilt):/.test(l)) || '';
   const why = [...(job.log || [])].reverse().find((l) => /^scanner:/.test(l)) || lastLine;   // `scanner off` logs after the error
   const station = (job.log || []).map((l) => (l.match(/^station: (\d+\/\d+)/) || [])[1]).filter(Boolean).pop();
   const at = station ? ' · station ' + station : '';
   if (poseRun) text = 'Turning the disc…';
   else if (tiltRun) text = 'Tilting…';
+  else if (homeRun) text = scanBefore + 'moving home…';
+  else if (job.name === 'home') text = scanBefore + (job.state === 'done' ? 'at home' : (job.cancelled ? 'home stopped' : 'home failed' + (why ? ' · ' + why : '')));
   else if (scanRun && phase.startsWith('move:')) text = 'Turning' + at;
+  else if (scanRun && phase.startsWith('tilt:')) text = 'Tilting' + at;
   else if (scanRun && !phase.startsWith('scan:')) text = 'Measuring the pose · laser off' + at + ' · ' + (lastLine || 'starting…');
   else if (scanRun) text = 'Scanning · laser on' + at + ' · ' + (lastLine || 'starting…');
   else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
   else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Turn stopped' : 'Turn failed') + (why ? ' · ' + why : '');
   else if (job.name === 'tilt' && job.state === 'failed') text = (job.cancelled ? 'Tilt stopped' : 'Tilt failed') + (why ? ' · ' + why : '');
-  else if (job.name === 'scan' && job.state === 'done') text = 'Done · scan saved.';
-  else if (job.name === 'scan' && job.state === 'failed') text = (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (why ? ' · ' + why : '');
+  else if (job.name === 'scan') text = outcome(job);
   else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
   $('scanText').textContent = text;
 
   const logBox = $('scanLogBox');
-  const showLog = ['scan', 'pose', 'tilt'].includes(job.name) && job.log && job.log.length > 0;
+  const showLog = ['scan', 'pose', 'tilt', 'home'].includes(job.name) && job.log && job.log.length > 0;
   logBox.hidden = !showLog;
   if (showLog) $('scanLog').textContent = job.log.join('\n');
 
@@ -255,6 +267,7 @@ function renderScan() {
   // Pose turns the disc one step (debug).
   $('poseBtn').disabled = run || !st.motor;
   $('tiltBtn').disabled = run || !st.motor;
+  $('homeBtn').disabled = run || !st.motor;
   const po = st.pose && st.pose.ok ? st.pose : null;
   $('poseText').textContent = po
     ? 'Pose: turn ' + po.turn_deg.toFixed(2) + '° · tilt ' + po.tilt_deg.toFixed(2) + '° · shift ' + po.shift_mm.map((v) => v.toFixed(1)).join(' / ') + ' mm' +
@@ -266,7 +279,7 @@ $('scanBtn').addEventListener('click', async () => {
   $('scanBtn').disabled = true; // renderScan re-enables it on the next poll
   const job = jobOf();
   if (job.state === 'running') {
-    if (['scan', 'pose', 'tilt'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
+    if (['scan', 'pose', 'tilt', 'home'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
     return;
   }
   await act(() => api.post('/api/scan'));
@@ -278,6 +291,10 @@ $('poseBtn').addEventListener('click', async () => {
 $('tiltBtn').addEventListener('click', async () => {
   $('tiltBtn').disabled = true;
   await act(() => api.post('/api/tilt', { deg: Number($('tiltDeg').value) }));
+});
+$('homeBtn').addEventListener('click', async () => {
+  $('homeBtn').disabled = true;
+  await act(() => api.post('/api/home'));
 });
 $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
@@ -454,7 +471,7 @@ async function liveProcess() {
   worker.onmessage = (e) => {
     live.busy = false;
     if (e.data.error) { console.error(e.data.error); return; }
-    if (sv.id !== id || !running()) return;   // another scan, or it has ended: the mesh build has its own
+    if (sv.id !== id || !scanning()) return;   // another scan, or it has ended: the mesh build has its own
     S.viewer.processedSet(e.data.pos, e.data.col);
     showScanSize();
   };
@@ -559,7 +576,7 @@ async function syncViewer() {
   if (!sc || sv.busy) return;
   if (sv.n >= sc.points) {   // everything is here: once the job is over, make the mesh (the stream may end a poll before the job state does)
     const key = sc.id + ':' + sc.points;   // a resumed scan has more points: the mesh is built again
-    if (sv.n && jobOf().state !== 'running' && sv.meshed !== key) { S.viewer.fitScan(); buildMeshView(key); }
+    if (sv.n && !scanning() && sv.meshed !== key) { S.viewer.fitScan(); buildMeshView(key); }
     return;
   }
   sv.busy = true;
@@ -579,7 +596,7 @@ async function syncViewer() {
         liveProcess();
       }
     }
-    if (!sv.file && jobOf().state !== 'running') { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
+    if (!sv.file && !scanning()) { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
   } catch (e) {
     if (e.status !== 403 && e.status !== 409) console.error(e); // 409: another stream is still closing; retry next poll
   } finally {

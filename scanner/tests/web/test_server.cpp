@@ -294,7 +294,15 @@ TEST(WebServer, ScanRunsTheFullScanWhenTheMotorIsThere) {
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string dir = (f.dir / "scan").string();
-  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " scan --out " + dir + " --pose " + dir + "/pose.json\n");
+  // once the scan is over the arm goes home, and the status still says how the scan ended
+  const std::string cfg = "--config " + (f.dir / "scanner.json").string();
+  const std::string want = cfg + " scan --out " + dir + " --pose " + dir + "/pose.json\n" + cfg + " tilt --home\n";
+  for (int i = 0; i < 60 && f.calls() != want; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(f.calls(), want);
+  f.wait_idle();
+  const json st = J(a.Get("/api/status"));
+  EXPECT_EQ(st["job"]["name"], "home");
+  EXPECT_EQ(st["last_scan"]["state"], "done");
 }
 
 // A failed turn uses no laser or PWM: no `off` run, whose log lines would hide why the turn failed.
@@ -321,6 +329,31 @@ TEST(WebServer, TiltRunsTheTiltCommand) {
   f.wait_idle();
   EXPECT_EQ(J(a.Get("/api/status"))["job"]["name"], "tilt");
   EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " tilt -2.5\n");
+}
+
+TEST(WebServer, StoppedScanGoesHomeButAllOffDoesNot) {
+  for (const char* route : {"/api/job/cancel", "/api/off"}) {
+    Fixture f;
+    auto a = f.client();
+    std::ofstream(f.dir / "motor") << "";
+    std::ofstream(f.dir / "slow") << "";
+    ASSERT_EQ(post(a, "/api/scan")->status, 200);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    ASSERT_EQ(post(a, route)->status, 200);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    EXPECT_EQ(f.calls().find(" tilt --home\n") != std::string::npos, std::string(route) == "/api/job/cancel") << route << f.calls();
+  }
+}
+
+TEST(WebServer, HomeRunsTiltHome) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(post(a, "/api/home")->status, 409);   // no motor board
+  std::ofstream(f.dir / "motor") << "";
+  ASSERT_EQ(post(a, "/api/home")->status, 200);
+  f.wait_idle();
+  EXPECT_EQ(J(a.Get("/api/status"))["job"]["name"], "home");
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " tilt --home\n");
 }
 
 TEST(WebServer, PoseTurnsOneStep) {

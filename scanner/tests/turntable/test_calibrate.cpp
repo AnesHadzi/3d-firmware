@@ -131,6 +131,8 @@ TEST(TurntableCalib, ARecordedTurnDoesNotDependOnTheTrackersStartingPoses) {
   TurntableCalibrator cal(m);
   for (size_t k = 0; k < start.size(); ++k) cal.add_record(start[k], frames[k]);
   const TurntableCalib c = cal.finish(0, 40);
+  ASSERT_TRUE(c.disc_on_axis.has_value());   // the model turn axis + disc explains every frame of the recorded turn
+  EXPECT_LT(c.play_mm, 1.0);
   EXPECT_LT(c.rms_px, 0.4);
   EXPECT_NEAR(c.ring_radius_mm, 87.08, 0.2);
   // Slanted dots must count enough: the pose from the left half of a frame's dots and the pose from the right half

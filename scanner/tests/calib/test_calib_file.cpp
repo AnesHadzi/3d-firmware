@@ -157,6 +157,8 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   t.ring_radius_mm = 87.46; t.rms_px = 0.07; t.frames = 300; t.turn_deg = 361; t.tilt_std_deg = 0.05; t.shift_std_mm = 0.04; t.date = "2026-12-16";
   t.dot_sights.assign(72, 40); t.dot_sights[5] = 7;
   t.center_offset_mm = {1.5, -2.0};
+  t.disc_on_axis = Rigid{rot_exp({0.01, 0, 0}), {0.5, -0.25, 0.1}};
+  t.tilt_axis = TiltAxis{{1, 40, 250}, {1, 0, 0}, 0.98, 0.05};
   c.turntable = t;
   const auto f = fs::temp_directory_path() / "scanner_calib_tt.json";
   save_calib(f, c);
@@ -169,11 +171,23 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   EXPECT_NEAR(r.turntable->turn_deg, 361, 1e-9);
   EXPECT_NEAR(r.turntable->center_offset_mm[0], 1.5, 1e-9);
   EXPECT_NEAR(r.turntable->center_offset_mm[1], -2.0, 1e-9);
+  ASSERT_TRUE(r.turntable->disc_on_axis.has_value());
+  EXPECT_NEAR(r.turntable->disc_on_axis->t[1], -0.25, 1e-9);
+  EXPECT_NEAR(r.turntable->disc_on_axis->R(2, 1), std::sin(0.01), 1e-9);
+  ASSERT_TRUE(r.turntable->tilt_axis.has_value());
+  EXPECT_NEAR(r.turntable->tilt_axis->p[1], 40, 1e-9);
+  EXPECT_NEAR(r.turntable->tilt_axis->scale, 0.98, 1e-9);
+  EXPECT_NEAR(r.turntable->tilt_axis->residual_mm, 0.05, 1e-9);
   {   // a file from a version that still stored an image correction loads; the correction is ignored
     std::ifstream in(f);
     auto j = nlohmann::json::parse(in);
     j["turntable"]["field"] = nlohmann::json::array({{{"valid", true}}, {{"valid", true}}});
     j["turntable"]["rms_raw_px"] = 0.9;
+    j["turntable"].erase("disc_on_axis");   // a calibration from before the machine axes
+    j["turntable"].erase("tilt_axis");
+    std::ofstream(f) << j.dump();
+    EXPECT_FALSE(load_calib(f).turntable->disc_on_axis.has_value());
+    EXPECT_FALSE(load_calib(f).turntable->tilt_axis.has_value());
     std::ofstream(f) << j.dump();
     EXPECT_NO_THROW(load_calib(f));
   }

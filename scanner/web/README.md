@@ -9,7 +9,7 @@ Plain HTML/CSS/JS ES modules, no build step. Served by `scanner serve` at `/`
 - `api.js`: fetch wrapper (`X-Client-Id`), 1 s status poll
 - `viewer.js`: three.js point-cloud view (OrbitControls, PLYLoader)
 - `scanfile.js`: the saved scan file (scan.ply plus rig and station poses in its header) and STL export
-- `align.js`: where each station's points go (the Dots and ICP checkboxes), runs in the mesh worker
+- `align.js`: where each station's points go (the Dots and ICP checkboxes), runs in the mesh worker. By default Dots is on and ICP off: the points stay where the measured station poses put them, and the processed view only drops the disc and stray points
 - `merge.js`: a second scan of the object turned over, matched and fitted to the first
 - `mesh.js`: the mesh from the processed cloud; the Mesh choice is Smooth (0.4 mm cells, lightly smoothed) or Fine (0.25 mm cells)
 - `filter.js`: drops the disc, stray points and loose specks; its result is the processed cloud that is shown and meshed

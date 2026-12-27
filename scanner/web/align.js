@@ -15,6 +15,7 @@ const LEVELS = [{ voxel: 1.5, dist: 4 }, { voxel: 1, dist: 2 }, { voxel: 0.5, di
 const ITERATIONS = 30;       // at most, per level
 const SAMPLES = 4000;        // points of a station that look for a partner in one iteration
 // A scan's stations start close to right (the motor angle), so fewer points and steps reach the same fit 4 times faster.
+const TILTED_DEG = 3;   // a station tilted this much more than station 1 belongs to a tilted turn
 const SCAN_SAMPLES = 1000, SCAN_ITERATIONS = 10;
 const DISC_Z = 2, DISC_R = 90;   // ICP looks above the disc and inside its rim: the disc is round, it says nothing about the turn
 const MARK_DEG = 0.5;
@@ -41,11 +42,14 @@ const identity = () => ({ R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] });
 
 // Station k as the motor turned it: its angle is station 1's minus k steps, no tilt, no shift.
 export function motorTransforms(stations, stepDeg) {
-  return stations.map((s, k) => {
+  const out = stations.map((s, k) => {
     const seen = { R: mul(rotExp([s.tilt_x_deg * RAD, s.tilt_y_deg * RAD, 0]), rotExp([0, 0, s.theta_deg * RAD])), t: [s.shift_x_mm, s.shift_y_mm, s.shift_z_mm] };
     const motor = rotExp([0, 0, -(stations[0].theta_deg - k * stepDeg) * RAD]);
     return compose({ R: motor, t: [0, 0, 0] }, seen);
   });
+  // A station of a tilted turn does not turn about the level axis: its stored pose stays, moved as station 1 is.
+  const tilt = (s) => Math.hypot(s.tilt_x_deg, s.tilt_y_deg);
+  return out.map((t, k) => (Math.abs(tilt(stations[k]) - tilt(stations[0])) > TILTED_DEG ? out[0] : t));
 }
 
 // ---- grid: the points of a cube of side `cell`, for looking up neighbors ----

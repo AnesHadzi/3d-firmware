@@ -30,3 +30,17 @@ TEST(MotorBoard, AScanTurnsTheDiscSlowly) {
   EXPECT_EQ(scan_move_command(30), "MOVE 30.000000 20.000000");
   EXPECT_EQ(scan_move_command(-117.5), "MOVE -117.500000 20.000000");
 }
+
+TEST(MotorBoard, ACommandReadsItsOwnReplyNotOneLeftByAStoppedMove) {
+  // The turntable calibration sends MOVE and STOP without reading; the board answers "ERR stopped" for the move and "OK" for OFF.
+  FakeBoard b([](const std::string& line) {
+    if (line == "STOP") return std::string("ERR stopped\r\n");
+    if (line == "OFF") return std::string("OK\r\n");
+    return std::string("OK 90.000\r\n");
+  });
+  MotorBoard m(b.path);
+  m.send("STOP");
+  m.send("OFF");
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(m.command("MOVE 90", 2s), "90.000");
+}

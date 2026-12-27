@@ -64,6 +64,7 @@ private:
   void routes();
   Handler owner_only(Handler h);
   void check_expiry();
+  void go_home_after_scan();
   std::vector<std::string> cli(std::vector<std::string> args) const;
   bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                  bool off_on_failure = false);
@@ -89,6 +90,9 @@ private:
   Network net_;
   Settings settings_;
   std::mutex ops_mu_;   // held across "no job running" check + project change / job start
+  bool home_due_ = false;          // a full scan was started: home once it is over (guarded by ops_mu_)
+  std::mutex last_scan_mu_;
+  JobStatus last_scan_;            // the scan before the home job
   std::atomic<int> scan_id_{0};        // counts started scans: a client that sees it change drops the cloud it holds
   std::atomic<int> scan_streams_{0};   // open /api/scan/stream responses (each holds a server thread): at most one
   std::unique_ptr<httplib::Server> http_;

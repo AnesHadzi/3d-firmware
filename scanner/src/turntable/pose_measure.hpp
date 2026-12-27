@@ -33,6 +33,8 @@ Rigid median_pose(const std::vector<Rigid>& poses);
 nlohmann::json pose_to_json(const PoseMeasurement& m);
 std::optional<Rigid> pose_from_json(const nlohmann::json& j);   // nullopt if it has no usable pose (not ok, or malformed)
 std::optional<Rigid> read_pose_file(const std::filesystem::path& f);
+// A pose file for a pose that was not measured (the scan's later stations).
+void write_pose_file(const std::filesystem::path& f, const Rigid& axis_from_rig, const Rigid& rig_from_tt);
 // How far the disc moved between two poses: the total rotation in degrees and the shift of the turntable origin in mm.
 struct PoseMove { double deg = 0, mm = 0; };
 PoseMove pose_move(const Rigid& from, const Rigid& to);
@@ -40,6 +42,9 @@ PoseMove pose_move(const Rigid& from, const Rigid& to);
 // differences against the calibrated axis (after - before), so they stay in a frame that does not turn with the disc.
 struct PoseChange { double deg = 0, mm = 0, tilt_x_deg = 0, tilt_y_deg = 0, turn_deg = 0, dx_mm = 0, dy_mm = 0, dz_mm = 0; };
 PoseChange pose_change(const Rigid& axis_from_rig, const Rigid& before, const Rigid& after);
+// How much repeated measurements of one unmoved pose differ: standard deviations.
+struct PoseNoise { int n = 0; double turn_deg = 0, tilt_deg = 0, shift_mm = 0; };
+PoseNoise pose_noise(const Rigid& axis_from_rig, const std::vector<Rigid>& poses);
 class PoseCollector {
 public:
   PoseCollector(const PoseMeasureParams& p, const Rigid& axis_from_rig) : p_(p), axis_from_rig_(axis_from_rig) {}
@@ -51,6 +56,11 @@ public:
     std::vector<DotFrame> f;
     for (const PoseEstimate& e : win_) f.push_back({e.found, e.kept});
     return f;
+  }
+  std::vector<DotMeas> measurements() const {   // the kept dots of every frame in the window
+    std::vector<DotMeas> out;
+    for (const PoseEstimate& e : win_) out.insert(out.end(), e.kept.begin(), e.kept.end());
+    return out;
   }
   void reset() { win_.clear(); }
 private:

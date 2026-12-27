@@ -76,6 +76,14 @@ void save_calib(const fs::path& file, const CalibFile& c) {
                       {"turn_deg", t.turn_deg}, {"tilt_std_deg", t.tilt_std_deg}, {"shift_std_mm", t.shift_std_mm},
                       {"center_offset_mm", {t.center_offset_mm[0], t.center_offset_mm[1]}},
                       {"dot_sights", t.dot_sights}, {"date", t.date}};
+    if (t.disc_on_axis)
+      j["turntable"]["disc_on_axis"] = {{"R", mat_json(t.disc_on_axis->R)},
+                                        {"t", {t.disc_on_axis->t[0], t.disc_on_axis->t[1], t.disc_on_axis->t[2]}}};
+    if (t.tilt_axis) {
+      const TiltAxis& a = *t.tilt_axis;
+      j["turntable"]["tilt_axis"] = {{"p", {a.p[0], a.p[1], a.p[2]}}, {"u", {a.u[0], a.u[1], a.u[2]}},
+                                     {"scale", a.scale}, {"residual_mm", a.residual_mm}};
+    }
   }
   std::error_code ec;
   if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
@@ -157,6 +165,15 @@ CalibFile load_calib(const fs::path& file) {
       if (t.contains("center_offset_mm")) {
         const auto& o = t.at("center_offset_mm");
         tc.center_offset_mm = cv::Vec2d(o.at(0).get<double>(), o.at(1).get<double>());
+      }
+      auto vec = [](const json& a) { return cv::Vec3d(a.at(0).get<double>(), a.at(1).get<double>(), a.at(2).get<double>()); };
+      if (t.contains("disc_on_axis")) {
+        const auto& d = t.at("disc_on_axis");
+        tc.disc_on_axis = Rigid{mat_from(d.at("R")), vec(d.at("t"))};
+      }
+      if (t.contains("tilt_axis")) {
+        const auto& a = t.at("tilt_axis");
+        tc.tilt_axis = TiltAxis{vec(a.at("p")), vec(a.at("u")), a.at("scale").get<double>(), a.at("residual_mm").get<double>()};
       }
       if (t.contains("dot_sights")) tc.dot_sights = t.at("dot_sights").get<std::vector<int>>();
       c.turntable = tc;

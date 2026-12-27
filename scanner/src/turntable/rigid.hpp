@@ -29,4 +29,9 @@ struct AxisPose {
   cv::Vec3d shift_mm{0, 0, 0};    // turntable origin in N: x, y = sideways wobble, z = height
 };
 AxisPose axis_pose(const Rigid& axis_from_rig, const Rigid& rig_from_tt);
+// The pose of the same disc after it has turned by deg about the calibrated axis.
+Rigid turned_pose(const Rigid& axis_from_rig, const Rigid& rig_from_tt, double deg);
+// The tilt arm moved while the turntable stood still: first -> tilted is the arm's motion, and the axis went with it.
+Rigid tilted_axis(const Rigid& axis_from_rig, const Rigid& first, const Rigid& tilted);
+double tilt_between(const Rigid& first, const Rigid& tilted);   // the angle of that motion, degrees
 }  // namespace scanner

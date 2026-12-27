@@ -10,6 +10,7 @@
 #include "cli/cmd_profile.cpp"
 #include "cli/cmd_move.cpp"
 #include "cli/cmd_tilt.cpp"
+#include "cli/machine_calib.cpp"
 #include "cli/cmd_pose.cpp"
 #include "cli/cmd_scan.cpp"
 #include "cli/cmd_scan_pose.cpp"

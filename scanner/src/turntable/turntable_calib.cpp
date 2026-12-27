@@ -9,6 +9,8 @@
 #include <opencv2/calib3d.hpp>
 #include "common/errors.hpp"
 #include "turntable/circle.hpp"
+#include "turntable/machine.hpp"
+#include "turntable/pose_measure.hpp"
 namespace scanner {
 namespace {
 std::string now_iso() {
@@ -221,6 +223,14 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
   c.tilt_std_deg = std::sqrt(tilt2 / double(K));
   c.shift_std_mm = std::sqrt(shift2 / double(K));
   c.center_offset_mm = center_offset(poses, axis_from_rig);
+  // How the disc sits on the axis, and how well "axis + disc" explains every frame: what is left is the turntable's play.
+  c.disc_on_axis = disc_on_axis(axis_from_rig, poses);
+  const Machine machine{c.rig_from_axis, *c.disc_on_axis, std::nullopt};
+  for (const Rigid& T : poses) {
+    const PoseMove d = pose_move(machine_pose(machine, axis_pose(axis_from_rig, T).theta_deg, 0), T);
+    c.play_deg = std::max(c.play_deg, d.deg);
+    c.play_mm = std::max(c.play_mm, d.mm);
+  }
   c.date = now_iso();
   if (c.rms_px > 0.6) throw CalibError("turntable-calib: dots fit only to " + std::to_string(c.rms_px) + " px rms: blurred (turn slower, or focus), the camera calibration is off, or the table does not match the disc");
   return c;

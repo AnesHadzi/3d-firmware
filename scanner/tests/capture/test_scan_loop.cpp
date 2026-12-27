@@ -16,13 +16,6 @@ TEST(ScanLoop, StopsAtTheFirstFailure) {
   EXPECT_EQ(log, "psmp");
 }
 
-TEST(ScanLoop, ChecksTheStationAfterItsScanAndBeforeTheMove) {
-  std::string log;
-  auto step = [&](char c) { return [&log, c](int k) { log += c + std::to_string(k) + " "; return 0; }; };
-  EXPECT_EQ(scan_loop(2, {step('p'), step('s'), step('m'), [&](int k) { log += "c" + std::to_string(k) + " "; }}), 0);
-  EXPECT_EQ(log, "p0 s0 c0 m0 p1 s1 c1 m1 ");
-}
-
 TEST(ScanLoop, TurnsHomeBeforeTheFirstStation) {
   std::string log;
   auto step = [&](char c) { return [&log, c](int k) { log += c + std::to_string(k) + " "; return 0; }; };
@@ -34,4 +27,18 @@ TEST(ScanLoop, TurnsHomeBeforeTheFirstStation) {
   s.home = [] { return 3; };
   EXPECT_EQ(scan_loop(2, s), 3);
   EXPECT_EQ(log, "");   // no home, no scan
+}
+
+TEST(ScanLoop, TiltsBeforeEveryFurtherTurn) {
+  std::string log;
+  auto step = [&](char c) { return [&log, c](int k) { log += c + std::to_string(k) + " "; return 0; }; };
+  StationSteps s{step('p'), step('s'), step('m')};
+  s.tilt = step('t');
+  s.turn_done = [&](int t) { log += "d" + std::to_string(t) + " "; };
+  EXPECT_EQ(scan_loop(2, s, 2), 0);
+  EXPECT_EQ(log, "p0 s0 m0 p1 s1 m1 d0 t1 p2 s2 m2 p3 s3 m3 d1 ");
+  log.clear();
+  s.tilt = [](int) { return 5; };
+  EXPECT_EQ(scan_loop(2, s, 3), 5);
+  EXPECT_EQ(log, "p0 s0 m0 p1 s1 m1 d0 ");   // the level turn is complete
 }

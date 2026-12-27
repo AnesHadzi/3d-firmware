@@ -7,6 +7,7 @@
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
 #include "cli/hardware.hpp"
+#include "cli/machine_calib.hpp"
 #include "common/errors.hpp"
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
@@ -40,6 +41,7 @@ int run_turntable_calib(const Config& cfg) {
     board = std::make_unique<MotorBoard>(cfg.motor.device);
     board->command("MOVE 0", 5s);   // fails here, before the cameras open, if the motor has no power
     board->command("OFF", 2s);
+    if (!machine_calib_may_start(cfg, *board)) return kExitFail;
   }
   const double stop_at_deg = board ? kMotorStopAtDeg : tc.calib_min_turn_deg;
   const double max_seconds = board ? kMotorTurnDeg / kMotorDegPerS + 10 : tc.calib_max_seconds;
@@ -96,6 +98,8 @@ int run_turntable_calib(const Config& cfg) {
   }
   const TurntableCalib& t = *calib.turntable;
   save_calib(cf, calib);
+  set_tilt_position(cfg, 0);   // where the axis was measured is level: Home and the scan tilts count from here
+  std::printf("turntable-calib: the arm's position now counts as level\n");
   std::printf("turntable-calib: done. %d frames over %.0f deg, dot rms %.3f px, ring radius %.2f mm (CAD %.2f), wobble: axis %.3f deg, sideways %.3f mm\n",
               t.frames, t.turn_deg, t.rms_px, t.ring_radius_mm, tc.ring_radius_mm, t.tilt_std_deg, t.shift_std_mm);
   const double off = cv::norm(t.center_offset_mm);
@@ -103,6 +107,10 @@ int run_turntable_calib(const Config& cfg) {
   if (off < kMinCenterOffsetMm) std::printf("warning: the disc is too well centered for that: a scan can number the dots a quarter turn (90 deg) off\n");
   if (std::abs(t.ring_radius_mm - tc.ring_radius_mm) > 0.5)
     std::printf("warning: the ring radius differs by %.2f mm from the CAD value: the camera calibration (baseline) or the printed disc is off\n", t.ring_radius_mm - tc.ring_radius_mm);
+  std::printf("turntable-calib: turntable play: up to %.3f deg, %.3f mm from a perfect turn\n", t.play_deg, t.play_mm);
+  // The turn calibration is saved; noise and tilt axis come on top of it.
+  machine_calib(cfg, calib, board.get());
+  if (calib.turntable->tilt_axis) save_calib(cf, calib);
   return kExitOk;
 }
 }  // namespace scanner

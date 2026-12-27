@@ -27,6 +27,31 @@ Rigid median_pose(const std::vector<Rigid>& poses) {
   return Rigid{R0 * rot_exp(cv::Vec3d(median(w[0]), median(w[1]), median(w[2]))), cv::Vec3d(median(t[0]), median(t[1]), median(t[2]))};
 }
 
+PoseNoise pose_noise(const Rigid& axis_from_rig, const std::vector<Rigid>& poses) {
+  PoseNoise out;
+  out.n = int(poses.size());
+  if (poses.empty()) return out;
+  std::vector<AxisPose> a;
+  for (const Rigid& p : poses) a.push_back(axis_pose(axis_from_rig, p));
+  auto turn = [&](const AxisPose& x) { return std::remainder(x.theta_deg - a.front().theta_deg, 360.0); };
+  double mt = 0, mx = 0, my = 0;
+  cv::Vec3d ms(0, 0, 0);
+  for (const AxisPose& x : a) { mt += turn(x); mx += x.tilt_x_deg; my += x.tilt_y_deg; ms += x.shift_mm; }
+  const double k = 1.0 / double(a.size());
+  mt *= k; mx *= k; my *= k; ms *= k;
+  double st = 0, sl = 0, ss = 0;
+  for (const AxisPose& x : a) {
+    const cv::Vec3d d = x.shift_mm - ms;
+    st += (turn(x) - mt) * (turn(x) - mt);
+    sl += (x.tilt_x_deg - mx) * (x.tilt_x_deg - mx) + (x.tilt_y_deg - my) * (x.tilt_y_deg - my);
+    ss += d.dot(d);
+  }
+  out.turn_deg = std::sqrt(st * k);
+  out.tilt_deg = std::sqrt(sl * k);
+  out.shift_mm = std::sqrt(ss * k);
+  return out;
+}
+
 nlohmann::json pose_to_json(const PoseMeasurement& m) {
   using nlohmann::json;
   json R = json::array();
@@ -59,6 +84,14 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f) {
   const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
   if (j.is_discarded()) return std::nullopt;
   return pose_from_json(j);
+}
+
+void write_pose_file(const std::filesystem::path& f, const Rigid& axis_from_rig, const Rigid& rig_from_tt) {
+  PoseMeasurement m;
+  m.ok = true;
+  m.pose = rig_from_tt;
+  m.axis = axis_pose(axis_from_rig, rig_from_tt);
+  std::ofstream(f) << pose_to_json(m).dump(2) << "\n";
 }
 
 PoseMove pose_move(const Rigid& from, const Rigid& to) {

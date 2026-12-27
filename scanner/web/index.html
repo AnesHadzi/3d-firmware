@@ -76,8 +76,8 @@
           <button id="addScan" class="btn" title="Add a saved scan of the same object turned upside down" disabled>Add scan</button>
           <input id="addScanFile" type="file" accept=".ply" hidden>
           <label class="row gap6" title="Points lower than this are the disc and are left out.">Disc cut <input id="cutMm" type="number" min="0" max="20" step="0.5" value="1.5"> mm</label>
-          <label class="row gap6" title="Place each station by the dots on the disc. Off: by the motor angle alone."><input id="useDots" type="checkbox"> Dots</label>
-          <label class="row gap6" title="Fit the stations to each other by the shape of the object: during the scan each station as it finishes, then all together."><input id="useIcp" type="checkbox" checked> ICP</label>
+          <label class="row gap6" title="Use the pose measured from the dots at each station. Off: the motor angle alone."><input id="useDots" type="checkbox" checked> Dots</label>
+          <label class="row gap6" title="Fit the stations to each other by the shape of the object. Off by default: the measured poses are used."><input id="useIcp" type="checkbox"> ICP</label>
           <select id="meshStyle" aria-label="Mesh surface" title="Smooth: flat faces come out flat; detail under about 0.8 mm and sharp corners are a little rounder. Fine: all the detail, with the grain.">
             <option value="smooth" selected>Smooth</option>
             <option value="fine">Fine</option>
@@ -117,6 +117,7 @@
             <button id="tiltBtn" class="btn" title="Tilts by this angle (negative: the other way); the motor keeps holding">Tilt</button>
             <input id="tiltDeg" type="number" value="2" min="-90" max="90" step="1" aria-label="Tilt angle in degrees" style="width:5em">
             <span class="muted small">°</span>
+            <button id="homeBtn" class="btn" title="Returns the tilt to level; also done after every scan">Home</button>
           </div>
           <div id="poseText" class="muted small" role="status"></div>
           <div class="bar"><div id="scanBar" class="bar-fill"></div></div>

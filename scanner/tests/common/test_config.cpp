@@ -68,3 +68,14 @@ TEST(Config, PoseMinArcDefaultsTo90DegAndStaysInsideACircle) {
   EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"turntable":{"pose_min_arc_deg":0}})")).turntable.pose_min_arc_deg, 0);
   EXPECT_THROW(load_config(write_tmp(R"({"turntable":{"pose_min_arc_deg":360}})")), ConfigError);
 }
+
+TEST(Config, ScanTiltsAreAListOfAnglesWithinLimits) {
+  EXPECT_TRUE(load_config(write_tmp("{}")).motor.scan_tilts_deg.empty());
+  EXPECT_EQ(load_config(write_tmp("{}")).motor.tilt_scan_cycles, 1);
+  const auto c = load_config(write_tmp(R"({"motor":{"scan_tilts_deg":[15,-30.5],"tilt_scan_cycles":2}})"));
+  EXPECT_EQ(c.motor.scan_tilts_deg, (std::vector<double>{15, -30.5}));
+  EXPECT_EQ(c.motor.tilt_scan_cycles, 2);
+  for (const char* bad : {R"({"motor":{"scan_tilts_deg":[0]}})", R"({"motor":{"scan_tilts_deg":[50]}})", R"({"motor":{"scan_tilts_deg":[5,10,15,20,25]}})",
+                          R"({"motor":{"scan_tilts_deg":15}})", R"({"motor":{"scan_tilts_deg":["a"]}})", R"({"motor":{"tilt_scan_cycles":0}})"})
+    EXPECT_THROW(load_config(write_tmp(bad)), ConfigError) << bad;
+}

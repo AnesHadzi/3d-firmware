@@ -17,6 +17,11 @@ near(apply(M[0], [5, 6, 7]), [5, 6, 7], 1e-9, 'station 1 is where it was');
 const p = [20, 0, 5], X = apply({ R: rz(-21), t: [2, 0, 0] }, p);
 near(apply(M[1], p), apply({ R: rz(20), t: [0, 0, 0] }, X), 1e-9, 'station 2 by the motor');
 
+// a station of a tilted turn: its pose is already right, and the level axis of the motor angle does not apply to it
+const tilted = [station(10, 0, { shift_x_mm: 1 }), station(-21, 1, { shift_x_mm: 1 }), station(10, 2, { tilt_x_deg: -29, tilt_y_deg: 7, shift_x_mm: -7, shift_y_mm: -20 })];
+const T = motorTransforms(tilted, 30);
+assert.deepEqual(T[2], T[0], 'a tilted station moves as station 1 does');
+
 // a box with a step on it, each station sees all of it with a little noise; stations 2..4 start wrong
 function box(n, noise) {
   const out = [];

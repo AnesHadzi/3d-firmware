@@ -3,9 +3,11 @@
 namespace scanner {
 struct StationSteps {
   std::function<int(int)> pose, scan, move;
-  std::function<void(int)> check = {};   // optional, after the scan and before the move; it cannot end the loop
   std::function<int()> home = {};        // optional, once before the first station; a failure ends the loop
+  std::function<int(int)> tilt = {};     // before every further turn (1, 2, ...); a failure ends the loop
+  std::function<void(int)> turn_done = {};   // optional, after the last station of a turn
 };
-// For every station: pose, scan, check, move. The first non-zero result ends the loop and is returned.
-int scan_loop(int stations, const StationSteps& s);
+// For every turn and every station of it: pose, scan, move (k counts on over the turns). The first non-zero result ends
+// the loop and is returned.
+int scan_loop(int stations, const StationSteps& s, int turns = 1);
 }  // namespace scanner

@@ -47,6 +47,9 @@ std::string MotorBoard::read_until(const std::string& end, std::chrono::millisec
 }
 void MotorBoard::send(const std::string& line) { write_bytes(line + "\n"); }
 std::string MotorBoard::command(const std::string& line, std::chrono::milliseconds timeout) {
+  // Replies nobody read (to send(): a move and its STOP) must not pass for this command's reply.
+  tcflush(fd_, TCIFLUSH);
+  buf_.clear();
   send(line);
   const auto t_end = std::chrono::steady_clock::now() + timeout;
   for (;;) {   // other lines (a boot banner) are skipped

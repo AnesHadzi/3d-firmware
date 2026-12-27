@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 namespace scanner {
 // The pose of the disc standing still: laser off, the dots at the turntable exposure and gain, all six values from the tracker,
 // the median of the last frames once the disc has stopped moving.
-int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log, std::optional<double> expect_deg) {
+int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log, std::optional<double> expect_deg, const Rigid* start, std::vector<DotMeas>* dots) {
   using clock = std::chrono::steady_clock;
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
@@ -63,8 +63,8 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     std::printf("pose: laser off, waiting for the disc to stand still\n");
     std::fflush(stdout);
     ctl.stream([&](StereoPair&& p) {
-      const bool acquiring = !tt.locked();
-      const Rigid predicted = tt.predict(p.f0.ts_ns);
+      const bool acquiring = !tt.locked() && !start;
+      const Rigid predicted = tt.locked() || !start ? tt.predict(p.f0.ts_ns) : *start;
       const CamObs d0 = tt.observe(0, p.f0.img, predicted, acquiring), d1 = tt.observe(1, p.f1.img, predicted, acquiring);
       const PoseEstimate e = tt.update(p.f0.ts_ns, predicted, acquiring, d0, d1);
       col.add(e);
@@ -99,6 +99,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     std::cerr << "scanner: pose: the disc did not stand still with its dots found, over at least " << tc.pose_min_arc_deg << " deg of the ring, within " << tc.pose_timeout_s << " s\n";
     return kExitFail;
   }
+  if (dots) *dots = col.measurements();
   std::printf("pose: turn %.3f deg, tilt %.3f deg (x %.3f, y %.3f), shift %.3f %.3f %.3f mm; %d frames, drift %.3f deg %.3f mm, spread %.3f deg %.3f mm, rms %.2f px, dots %d+%d (%d different over %.0f deg of the ring)\n",
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,

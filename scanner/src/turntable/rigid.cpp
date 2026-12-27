@@ -35,6 +35,14 @@ bool project_pixel(const CameraModel& cam, const cv::Vec3d& Xc, cv::Vec2d& px) {
 }
 Rigid cam_from_rig(const StereoModel& m, int cam) { return cam == 0 ? Rigid{} : Rigid{m.R, m.T}; }
 
+Rigid turned_pose(const Rigid& axis_from_rig, const Rigid& rig_from_tt, double deg) {
+  const Rigid turn{rot_exp({0, 0, deg * CV_PI / 180}), {0, 0, 0}};
+  return axis_from_rig.inverse() * turn * axis_from_rig * rig_from_tt;
+}
+Rigid tilted_axis(const Rigid& axis_from_rig, const Rigid& first, const Rigid& tilted) {
+  return axis_from_rig * (tilted * first.inverse()).inverse();
+}
+double tilt_between(const Rigid& first, const Rigid& tilted) { return cv::norm(rot_log((tilted * first.inverse()).R)) * 180 / CV_PI; }
 AxisPose axis_pose(const Rigid& axis_from_rig, const Rigid& rig_from_tt) {
   const Rigid P = axis_from_rig * rig_from_tt;
   AxisPose a;

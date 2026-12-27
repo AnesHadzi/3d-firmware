@@ -102,7 +102,9 @@ int main(int argc, char** argv) {
 
   double tilt_deg = 0, tilt_ratio = 0, tilt_speed = 0;
   auto* tilt_cmd = app.add_subcommand("tilt", "Tilt by this many degrees (second motor on the motor board); it keeps holding");
-  tilt_cmd->add_option("deg", tilt_deg, "Relative angle in degrees")->required()->check(CLI::Range(-90.0, 90.0));
+  auto* o_tilt_deg = tilt_cmd->add_option("deg", tilt_deg, "Relative angle in degrees")->check(CLI::Range(-90.0, 90.0));
+  bool tilt_home = false;
+  tilt_cmd->add_flag("--home", tilt_home, "Return to level (dots, counted steps if they are out of view)")->excludes(o_tilt_deg);
   auto* o_ratio = tilt_cmd->add_option("--ratio", tilt_ratio, "Gear ratio (default: motor.tilt_ratio)")->check(CLI::Range(1.0, 200.0));
 
   auto* o_speed = tilt_cmd->add_option("--speed", tilt_speed, "deg/s (default: motor.tilt_deg_per_s)")->check(CLI::Range(1.0, 90.0));
@@ -189,6 +191,8 @@ int main(int argc, char** argv) {
     if (scan->parsed()) { if (scan_swept) cfg.profile.swept_laser = true; return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file, scan_append); }
     if (full->parsed()) return run_scan(cfg, full_out, full_pose);
     if (move_cmd->parsed()) return run_move(cfg, move_deg);
+    if (tilt_cmd->parsed() && tilt_home) return run_tilt_home(cfg);
+    if (tilt_cmd->parsed() && !o_tilt_deg->count()) { std::cerr << "scanner: tilt: give an angle or --home\n"; return kExitUsage; }
     if (tilt_cmd->parsed()) return run_tilt(cfg, tilt_deg, o_ratio->count() ? tilt_ratio : cfg.motor.tilt_ratio,
                                            o_speed->count() ? tilt_speed : cfg.motor.tilt_deg_per_s);
     if (profile->parsed())
