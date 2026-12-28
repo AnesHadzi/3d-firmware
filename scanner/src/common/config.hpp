@@ -18,10 +18,11 @@ struct IoConfig {
   std::string gpio_chip_label = "pinctrl-rp1"; int laser_gpio = 23; int led_gpio = 24;
   std::string trigger_mode_param = "/sys/module/imx296/parameters/trigger_mode";
   std::string cam0_id_match = "i2c@88000"; std::string cam1_id_match = "i2c@80000";
-  // Hobby servo (laser sweep): hardware PWM channel 0 = GPIO12 (switched to PWM at run time with pinctrl), 50 Hz.
+  // Hobby servo (laser sweep): hardware PWM channel 0 = GPIO12 (switched to PWM at run time with pinctrl).
   // The pulse is linear in the angle: 0 deg = servo_pulse_min_us, servo_range_deg = servo_pulse_max_us.
   int servo_pwm_channel = 0; int servo_gpio = 12;
   double servo_pulse_min_us = 600.0, servo_pulse_max_us = 2400.0, servo_range_deg = 180.0;
+  double servo_pwm_hz = 50.0;   // pulses per second: 50 for an analog servo, more only for a digital one rated for it
   // scan: sweep the laser with the servo (needs the servo; also turns profile.swept_laser on). Triangle wave
   // center +- amp, one full cycle (center-amp -> center+amp -> center-amp) in period seconds; on Stop the servo goes to center.
   bool servo_sweep = true; double servo_center_deg = 30.0, servo_sweep_amp_deg = 10.0, servo_sweep_period_s = 4.0;

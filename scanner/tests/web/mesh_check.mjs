@@ -1,6 +1,6 @@
 // Run: node tests/web/mesh_check.mjs
 import assert from 'node:assert/strict';
-import { axisCameras, frameCameras, buildMesh, smooth } from '../../web/mesh.js';
+import { axisCameras, frameCameras, buildMesh, smooth, flatten } from '../../web/mesh.js';
 
 // cameras in the disc's frame
 const rig = { stereo: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [-190, 0, 0] }, axis: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } };
@@ -71,5 +71,22 @@ assert.ok(outward / total > 0.99, 'outward share ' + outward / total);
   assert.equal(soft.tris.length, m.tris.length);
   assert.notDeepEqual(soft.verts, m.verts, 'the smooth option moves the vertices');
   assert.ok(Math.abs(radius(soft.verts) - radius(m.verts)) < 0.02, 'radius ' + radius(m.verts) + ' -> ' + radius(soft.verts));
+}
+// flatten: the grain of flat faces goes, a 90 degree edge stays where it is and sharp, no vertex moves further than the limit
+{
+  const S = 41, H = 0.4, verts = new Float32Array(S * S * 3), tris = [], E = 20;   // two faces that meet at column E
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const a = (i - E) * H, g = (rnd() - 0.5) * 0.07;
+    verts.set(i <= E ? [a, j * H, g] : [g, j * H, -a], (j * S + i) * 3);
+  }
+  for (let j = 0; j < S - 1; j++) for (let i = 0; i < S - 1; i++) { const q = j * S + i; tris.push(q, q + 1, q + S + 1, q, q + S + 1, q + S); }
+  const T = Uint32Array.from(tris), flat = flatten(verts, T, { rounds: 5, angle: 20, limit: 0.1 });
+  const off = (v, from, to, c) => { let s = 0, k = 0; for (let j = 4; j < S - 4; j++) for (let i = from; i <= to; i++) { s += v[(j * S + i) * 3 + c] ** 2; k++; } return Math.sqrt(s / k); };
+  for (const [from, to, c] of [[4, E - 3, 2], [E + 3, S - 5, 0]]) assert.ok(off(flat, from, to, c) < off(verts, from, to, c) / 2, 'grain ' + off(verts, from, to, c).toFixed(4) + ' -> ' + off(flat, from, to, c).toFixed(4));
+  assert.ok(off(flat, E, E, 0) < 0.04 && off(flat, E, E, 2) < 0.04, 'the edge stays: ' + off(flat, E, E, 0).toFixed(3) + ' ' + off(flat, E, E, 2).toFixed(3));
+  for (let i = 0; i < verts.length; i += 3) assert.ok(Math.hypot(flat[i] - verts[i], flat[i + 1] - verts[i + 1], flat[i + 2] - verts[i + 2]) <= 0.1 + 1e-5, 'limit');
+  const round = buildMesh({ pos, w, src, frame, n: N }, camsS, { voxel: 0.5, smooth: 5, flat: {} });   // a curved surface keeps its size
+  let sum = 0; for (let i = 0; i < round.verts.length; i += 3) sum += Math.hypot(round.verts[i], round.verts[i + 1], round.verts[i + 2] - 30);
+  assert.ok(Math.abs(sum / (round.verts.length / 3) - 20) < 0.05, 'radius ' + sum / (round.verts.length / 3));
 }
 console.log('mesh ok:', m.tris.length / 3, 'triangles, median radius error', err[err.length >> 1].toFixed(3), 'mm');

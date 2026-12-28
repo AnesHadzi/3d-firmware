@@ -8,40 +8,36 @@ namespace {
 
 constexpr double kInf = INFINITY;
 
-// np.median on a scratch copy (mean of the two middle values for even counts), float32 like numpy.
-float median_f32(std::vector<float>& tmp, const float* v, int n) {
-  // The values are whole numbers of a 10 or 12 bit sensor: count them instead of partially sorting a copy (the
-  // same median, about 3x faster). Anything else (a value outside the table) takes the general way.
-  constexpr int kBins = 4096;
-  static thread_local std::vector<int> hist(kBins);
-  bool whole = true;
-  for (int i = 0; i < n; ++i) {
-    const float f = v[i];
-    if (!(f >= 0 && f < kBins) || f != float(int(f))) { whole = false; break; }
+// Loops over one picture line, written so that the compiler uses vector instructions (this file is built with -O3).
+uint16_t max_of(const uint16_t* v, int n) {
+  uint16_t m = 0;
+  for (int i = 0; i < n; ++i) m = std::max(m, v[i]);
+  return m;
+}
+int count_below(const uint16_t* v, int n, int limit) {   // how many values are < limit; limit 0..65535, n < 65536
+  const uint16_t lim = uint16_t(limit);
+  uint16_t c = 0;
+  for (int i = 0; i < n; ++i) c = uint16_t(c + (v[i] < lim));
+  return c;
+}
+
+// The value with `rank` values before it in sorted order. Starts at `guess` (the background hardly changes from line to line, so
+// two or three passes over the line are enough).
+int ranked(const uint16_t* v, int n, int rank, int guess) {
+  int lo = 0, hi = 65535;   // the answer is in lo..hi
+  for (int m = std::clamp(guess, lo, hi), step = 1;; step *= 2) {
+    if (m > 0 && count_below(v, n, m) > rank) { hi = m - 1; if (lo == hi) return lo; m = std::max(lo, m - step); }
+    else if (m == 65535 || count_below(v, n, m + 1) > rank) return m;
+    else { lo = m + 1; if (lo == hi) return lo; m = std::min(hi, m + step); }
+    if (step > 64) { m = lo + (hi - lo) / 2; }
   }
-  if (whole) {
-    int lo_v = kBins, hi_v = -1;
-    for (int i = 0; i < n; ++i) { const int b = int(v[i]); ++hist[size_t(b)]; lo_v = std::min(lo_v, b); hi_v = std::max(hi_v, b); }
-    const int mid = n / 2;   // 0-based index of the upper middle value
-    int cum = 0, upper = hi_v, lower = hi_v;
-    bool have_lower = false;
-    for (int b = lo_v; b <= hi_v; ++b) {
-      const int c = hist[size_t(b)];
-      if (!have_lower && n % 2 == 0 && cum + c >= mid) { lower = b; have_lower = true; }   // element mid-1
-      if (cum + c > mid) { upper = b; break; }
-      cum += c;
-    }
-    std::fill(hist.begin() + lo_v, hist.begin() + hi_v + 1, 0);
-    if (n % 2) return float(upper);
-    return float((double(lower) + double(upper)) * 0.5);
-  }
-  tmp.assign(v, v + n);
-  const int mid = n / 2;
-  std::nth_element(tmp.begin(), tmp.begin() + mid, tmp.end());
-  float hi = tmp[mid];
-  if (n % 2) return hi;
-  float lo = *std::max_element(tmp.begin(), tmp.begin() + mid);
-  return float((double(lo) + double(hi)) * 0.5);  // numpy mean of float32 pair
+}
+// np.median: the mean of the two middle values for even counts.
+float median_of(const uint16_t* v, int n, int& guess) {
+  const int upper = guess = ranked(v, n, n / 2, guess);
+  if (n % 2) return float(upper);
+  const int lower = count_below(v, n, upper) <= n / 2 - 1 ? upper : ranked(v, n, n / 2 - 1, upper - 1);
+  return float((double(lower) + double(upper)) * 0.5);
 }
 
 struct LineOut {
@@ -52,21 +48,19 @@ struct LineOut {
   float median = 0;   // the line's background
 };
 
-// im: processed intensities (float32, background removed), raw: raw values (float32), n = line length.
-LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams& p, std::vector<float>& tmp) {
+// im: processed intensities (background removed), raw: raw values, n = line length, xi: the first brightest pixel of im,
+// guess: about the median of the line (updated).
+LineOut analyze_line(const uint16_t* im, const uint16_t* raw, int n, int xi, const PeakParams& p, int& guess) {
   LineOut o;
-  // argmax (first max, like numpy)
-  int xi = 0;
-  for (int i = 1; i < n; ++i) if (im[i] > im[xi]) xi = i;
   const float peak = im[xi];
-  const float med = median_f32(tmp, im, n);
+  const float med = median_of(im, n, guess);
   o.col = xi;
   o.median = med;
 
   const int W = std::max(p.max_run, 0);
   auto val = [&](int off) -> float {  // vals[offs]: zero outside the image
     int c = xi + off;
-    return (c >= 0 && c < n) ? im[c] : 0.0f;
+    return (c >= 0 && c < n) ? float(im[c]) : 0.0f;
   };
   const float halfpk = 0.5f * peak;
   // left/right run lengths: consecutive offsets with vals >= 0.5*peak
@@ -100,7 +94,7 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
   // gauss3 / auto
   if (p.method == PeakMethod::Gauss3 || p.method == PeakMethod::Auto) {
     const bool use = (p.method == PeakMethod::Auto) ? fwhm < p.auto_fwhm : true;
-    auto g = [&](int c) { return std::max(im[std::clamp(c, 0, n - 1)] - med, 0.5f); };
+    auto g = [&](int c) { return std::max(float(im[std::clamp(c, 0, n - 1)]) - med, 0.5f); };
     const float a = g(xi - 1), b = g(xi), c = g(xi + 1);
     const float la = std::log(a), lb = std::log(b), lc = std::log(c);
     const float den = la - 2 * lb + lc;
@@ -115,7 +109,7 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
     float m = 0;
     for (int off = -left; off <= right; ++off) {
       int c = xi + off;
-      if (c >= 0 && c < n) m = std::max(m, raw[c]);
+      if (c >= 0 && c < n) m = std::max(m, float(raw[c]));
     }
     clipped = m >= float(p.sat_level);
   }
@@ -126,12 +120,11 @@ LineOut analyze_line(const float* im, const float* raw, int n, const PeakParams&
 
   // split
   const int outside_d = 2 * std::max(width, 2) + 1;
-  float second_near = 0, second_far = 0;
-  for (int i = 0; i < n; ++i) {
-    int d = std::abs(i - xi);
-    if (d > outside_d && d <= p.split_radius) second_near = std::max(second_near, im[i]);
-    if (d > p.split_radius) second_far = std::max(second_far, im[i]);
-  }
+  // brightest pixel at a distance d from xi: outside_d < d <= split_radius (near), d > split_radius (far)
+  auto max_in = [&](int from, int to) { from = std::max(from, 0); to = std::min(to, n); return to > from ? float(max_of(im + from, to - from)) : 0.0f; };
+  const int sr = p.split_radius, far_from = std::max(sr, -1) + 1;
+  const float second_near = std::max(max_in(xi - sr, xi - outside_d), max_in(xi + outside_d + 1, xi + sr + 1));
+  const float second_far = std::max(max_in(0, xi - far_from + 1), max_in(xi + far_from, n));
   const bool split = (second_near >= p.second_peak_ratio * peak) || (second_far >= p.far_peak_ratio * peak);
 
   // lopsided
@@ -175,6 +168,62 @@ double tail_center(const std::vector<float>& v, int near, float background, doub
   return s > 0 ? sx / s : NAN;
 }
 
+// The ridge of the picture around line i, position k0 (Steger 1998): in the smoothed picture the direction of strongest downward
+// curvature runs across the laser line, and the first derivative along it is zero on the ridge. The point found lies a little off the
+// line i for a slanted laser line, so it is followed along the ridge back to line i. NaN: no clear ridge here.
+struct RidgeKernels {
+  int reach; std::vector<double> g, d, dd;   // Gaussian, first and second derivative
+  explicit RidgeKernels(double sigma) : reach(int(std::ceil(3 * sigma))) {
+    const double s2 = sigma * sigma;
+    double sum = 0, dd_sum = 0;
+    for (int o = -reach; o <= reach; ++o) { g.push_back(std::exp(-0.5 * o * o / s2)); sum += g.back(); }
+    for (int o = -reach; o <= reach; ++o) {
+      double& v = g[size_t(o + reach)];
+      v /= sum;
+      d.push_back(v * o / s2); dd.push_back(v * (o * o / s2 - 1) / s2);
+      dd_sum += dd.back();
+    }
+    for (double& v : dd) v -= dd_sum / double(dd.size());   // a constant background has no curvature
+  }
+};
+template <class Get>   // get(line, k): picture value
+double ridge_center(const Get& get, const RidgeKernels& kr, int i, int k0, int nlines, int len, std::vector<double>& buf) {
+  constexpr int kSearch = 5;   // the ridge is within this many pixels of the half-height centroid
+  constexpr double kMaxStep = 1.5, kMinAcross = 0.2;   // pixels from the pixel to the ridge; a line nearly along the search direction has no position
+  const int r = kr.reach, from = k0 - kSearch - r, n = 2 * (kSearch + r) + 1;
+  buf.assign(size_t(3 * n), 0.0);
+  double *a0 = buf.data(), *a1 = a0 + n, *a2 = a1 + n;   // smoothed, first, second derivative over the lines
+  for (int o = -r; o <= r; ++o) {
+    const int line = std::clamp(i + o, 0, nlines - 1);
+    const double g = kr.g[size_t(o + r)], d = kr.d[size_t(o + r)], dd = kr.dd[size_t(o + r)];
+    for (int k = 0; k < n; ++k) {
+      const double v = get(line, std::clamp(from + k, 0, len - 1));
+      a0[k] += g * v; a1[k] += d * v; a2[k] += dd * v;
+    }
+  }
+  double best = 0, kx = 0, kxx = 0, ky = 0, kyy = 0, kxy = 0;
+  int at = -1;
+  for (int c = 0; c <= 2 * kSearch; ++c) {
+    double x = 0, xx = 0, y = 0, yy = 0, xy = 0;
+    for (int o = 0; o <= 2 * r; ++o) {
+      const size_t s = size_t(o);
+      x += kr.d[s] * a0[c + o]; xx += kr.dd[s] * a0[c + o];
+      y += kr.g[s] * a1[c + o]; yy += kr.g[s] * a2[c + o]; xy += kr.d[s] * a1[c + o];
+    }
+    if (xx + yy < best) { best = xx + yy; at = c; kx = x; kxx = xx; ky = y; kyy = yy; kxy = xy; }
+  }
+  if (at < 0) return NAN;
+  const double ev = 0.5 * (kxx + kyy) - std::sqrt(0.25 * (kxx - kyy) * (kxx - kyy) + kxy * kxy);   // strongest downward curvature
+  double nx = ev - kyy, ny = kxy;   // its direction
+  if (std::hypot(nx, ny) < 1e-12) { nx = kxy; ny = ev - kxx; }
+  const double l = std::hypot(nx, ny);
+  if (!(ev < 0) || l < 1e-12) return NAN;
+  nx /= l; ny /= l;
+  const double t = -(kx * nx + ky * ny) / ev;
+  if (std::fabs(nx) < kMinAcross || std::fabs(t) > kMaxStep) return NAN;
+  return k0 - kSearch + at + t / nx;
+}
+
 }  // namespace
 
 Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi) {
@@ -189,64 +238,48 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   out.pos.resize(nlines); out.value.resize(nlines); out.width.resize(nlines); out.col.resize(nlines);
   out.fwhm.resize(nlines); out.reason.resize(nlines); out.clipped.resize(nlines);
 
-  // Pass 1, in memory order: brightest pixel of every line. A line whose peak does not exceed the threshold can
-  // never be Ok (reason NoLaser, no position), so the full analysis below runs only for the few lines with laser.
-  std::vector<float> best(nlines, -1.0f);
-  std::vector<int> best_k(nlines, 0);
-  auto proc = [&](size_t idx) {
-    const float r = float(on.data[idx]);
-    return off ? std::max(r - float(off->data[idx]), 0.0f) : r;
-  };
+  auto proc = [&](size_t idx) { return off ? uint16_t(std::max(int(on.data[idx]) - int(off->data[idx]), 0)) : on.data[idx]; };
   if (roi && (roi->lo.size() != size_t(nlines) || roi->hi.size() != size_t(nlines)))
     throw std::invalid_argument("find_peaks: laser ROI does not match the image");
   // The searched part of line i is [lo(i), hi(i)): the whole line, or what the ROI leaves.
   auto lo_of = [&](int i) { return roi ? std::clamp(roi->lo[size_t(i)], 0, len) : 0; };
   auto hi_of = [&](int i) { return roi ? std::clamp(roi->hi[size_t(i)], 0, len) : len; };
-  if (rows) {
-    for (int i = 0; i < nlines; ++i) {
-      const int hi = hi_of(i);
-      for (int k = lo_of(i); k < hi; ++k) {
-        const float v = proc(size_t(i) * w + k);
-        if (v > best[i]) { best[i] = v; best_k[i] = k; }
-      }
-    }
-  } else if (!roi) {
-    for (int k = 0; k < len; ++k)
-      for (int i = 0; i < nlines; ++i) {
-        const float v = proc(size_t(k) * w + i);
-        if (v > best[i]) { best[i] = v; best_k[i] = k; }
-      }
-  } else {
-    for (int i = 0; i < nlines; ++i)
-      for (int k = lo_of(i); k < hi_of(i); ++k) {
-        const float v = proc(size_t(k) * w + i);
-        if (v > best[i]) { best[i] = v; best_k[i] = k; }
-      }
-  }
-
-  std::vector<float> im(len), raw(len), tmp, around;
-  tmp.reserve(len);
+  std::vector<uint16_t> im_buf(len), raw_buf(len);
+  std::vector<float> around;
+  int guess = 64;   // the background of the line before
   // Weights of the smoothing over neighboring lines.
   const int reach = p.smooth_px > 0 ? int(std::ceil(2.5 * p.smooth_px)) : 0;
   std::vector<float> gauss(size_t(2 * reach + 1), 1.0f);
   for (int d = -reach; reach > 0 && d <= reach; ++d) gauss[size_t(d + reach)] = float(std::exp(-0.5 * d * d / (p.smooth_px * p.smooth_px)));
   float gauss_sum = 0;
   for (float g : gauss) gauss_sum += g;
+  const bool steger = p.method == PeakMethod::Steger;
+  const RidgeKernels ridge(steger ? p.steger_sigma : 1.0);
+  std::vector<double> buf;
+  auto value = [&](int line, int k) { return double(proc(rows ? size_t(line) * w + k : size_t(k) * w + line)); };
   for (int i = 0; i < nlines; ++i) {
-    if (!(best[i] > p.threshold)) {   // same result as analyze_line gives for such a line
-      out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.col[i] = best_k[i];
-      out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0;
-      continue;
-    }
     const int lo = lo_of(i), n = hi_of(i) - lo;   // the line is analyzed as if it were only this part
-    for (int k = 0; k < n; ++k) {
-      const size_t idx = rows ? size_t(i) * w + lo + k : size_t(lo + k) * w + i;
-      raw[k] = float(on.data[idx]);
-      im[k] = off ? std::max(raw[k] - float(off->data[idx]), 0.0f) : raw[k];
-    }
-    LineOut o = analyze_line(im.data(), raw.data(), n, p, tmp);
+    auto no_laser = [&](int col) {   // same result as analyze_line gives for a line that does not exceed the threshold
+      out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.col[i] = col;
+      out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0;
+    };
+    if (n <= 0) { no_laser(0); continue; }
+    const uint16_t *im = im_buf.data(), *raw = raw_buf.data();
+    if (rows && !off) im = raw = on.data.data() + size_t(i) * w + lo;
+    else
+      for (int k = 0; k < n; ++k) {
+        const size_t idx = rows ? size_t(i) * w + lo + k : size_t(lo + k) * w + i;
+        raw_buf[size_t(k)] = on.data[idx]; im_buf[size_t(k)] = proc(idx);
+      }
+    const uint16_t peak = max_of(im, n);
+    const int xi = int(std::find(im, im + n, peak) - im);
+    if (!(peak > p.threshold)) { no_laser(lo + xi); continue; }
+    LineOut o = analyze_line(im, raw, n, xi, p, guess);
     o.pos += lo; o.col += lo;
-    if (p.tail_level > 0 && std::isfinite(o.pos)) {
+    double on_ridge = NAN;
+    if (steger && std::isfinite(o.pos)) on_ridge = ridge_center(value, ridge, i, int(std::lround(o.pos)), nlines, len, buf);
+    if (std::isfinite(on_ridge)) o.pos = on_ridge;
+    else if (p.tail_level > 0 && std::isfinite(o.pos)) {   // also for Steger where the ridge is not clear
       const int from = std::max(o.col - p.max_run, 0), to = std::min(o.col + p.max_run + 1, len);
       around.assign(size_t(to - from), 0.0f);
       for (int d = -reach; d <= reach; ++d) {

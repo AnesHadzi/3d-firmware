@@ -21,6 +21,9 @@ if(NOT SCANNER_WITH_GPIOD)
   list(FILTER SCANNER_CORE_SOURCES EXCLUDE REGEX ".*/io/gpiod_[^/]*\\.cpp$")
 endif()
 
+# the laser search runs over every pixel of every frame: -O3 turns its loops into vector (NEON) code, -O2 mostly does not
+set_source_files_properties(${SCANNER_SRC}/laser/peaks.cpp PROPERTIES COMPILE_OPTIONS -O3)
+
 add_library(scanner_core STATIC ${SCANNER_CORE_SOURCES})
 target_include_directories(scanner_core PUBLIC ${SCANNER_SRC} ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(scanner_core PUBLIC ${OpenCV_LIBS} nlohmann_json::nlohmann_json PkgConfig::HTTPLIB)

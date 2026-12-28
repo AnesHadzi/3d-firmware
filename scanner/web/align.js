@@ -77,7 +77,7 @@ export function thin(pts, voxel, view) {
 }
 
 // Direction of least spread of a symmetric 3x3 matrix (Jacobi rotations).
-function smallest(a) {
+export function smallest(a) {
   const v = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   for (let sweep = 0; sweep < 8; sweep++) {
     for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {

@@ -10,8 +10,6 @@
 namespace fs = std::filesystem;
 namespace scanner {
 namespace {
-constexpr long long kPeriodNs = 20000000;   // 50 Hz
-
 // Write one sysfs attribute; udev changes the group of a freshly exported pwmN/ a moment later, so retry for ~1 s.
 bool put(const fs::path& file, const std::string& v) {
   for (int i = 0; i < 50; ++i) {
@@ -34,7 +32,11 @@ Servo::Servo(const IoConfig& io) : io_(io) {
 }
 
 void Servo::write_pulse(double pulse_us) {
-  if (get(dir_ / "enable") == "1") {   // running: only the duty changes (the servo moves without a glitch)
+  const std::string period = std::to_string(std::llround(1e9 / io_.servo_pwm_hz));
+  if (get(dir_ / "enable") == "1") {   // running: the servo moves without a glitch
+    // Left running at another frequency: the pulse (at most 2.6 ms) fits every allowed period, so it can change now.
+    if (get(dir_ / "period") != period && !put(dir_ / "period", period))
+      throw HardwareError("servo: cannot write " + (dir_ / "period").string());
     if (!put(dir_ / "duty_cycle", std::to_string(std::llround(pulse_us * 1000.0))))
       throw HardwareError("servo: cannot write " + (dir_ / "duty_cycle").string());
     return;
@@ -48,7 +50,7 @@ void Servo::write_pulse(double pulse_us) {
     for (int i = 0; i < 100 && !fs::is_directory(dir_); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   // The kernel applies every write: a fresh channel has period 0, so the period goes first.
-  if (!put(dir_ / "period", std::to_string(kPeriodNs)) ||
+  if (!put(dir_ / "period", period) ||
       !put(dir_ / "duty_cycle", std::to_string(std::llround(pulse_us * 1000.0))) || !put(dir_ / "enable", "1"))
     throw HardwareError("servo: cannot program " + dir_.string() + " (is the user in group gpio, and is the PWM free?)");
 }

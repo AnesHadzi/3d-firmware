@@ -42,6 +42,7 @@
     "servo_pulse_min_us": 600,
     "servo_pulse_max_us": 2400,
     "servo_range_deg": 180,
+    "servo_pwm_hz": 50,
     "servo_sweep": true,
     "servo_center_deg": 30,
     "servo_sweep_amp_deg": 10,

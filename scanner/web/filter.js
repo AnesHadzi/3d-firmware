@@ -55,7 +55,7 @@ export function pieces(pos, n) {
 }
 
 // The points of `cloud` where keep(i) is true.
-function select(cloud, keep) {
+export function select(cloud, keep) {
   let m = 0;
   for (let i = 0; i < cloud.n; i++) m += keep(i) ? 1 : 0;
   const out = { pos: new Float32Array(m * 3), w: new Float32Array(m), src: new Uint8Array(m), frame: new Uint32Array(m), col: cloud.col && new Uint8Array(m * 3), n: m };

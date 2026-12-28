@@ -213,9 +213,64 @@ export function smooth(verts, tris, rounds) {
   return v;
 }
 
+// Takes the grain out of flat and gently curved faces and keeps edges (bilateral normal filter): the normal of every triangle becomes
+// the mean of its neighbors' that point almost the same way (within about `angle` degrees; across an edge they do not), then the
+// vertices move until the triangles fit those normals. No vertex moves further than `limit` mm. -> new vertex positions.
+export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {}) {
+  const nf = tris.length / 3, nv = verts.length / 3, v = Float32Array.from(verts);
+  const start = new Uint32Array(nv + 1), faces = new Uint32Array(tris.length);   // the triangles at each vertex
+  for (let i = 0; i < tris.length; i++) start[tris[i] + 1]++;
+  for (let i = 0; i < nv; i++) start[i + 1] += start[i];
+  const next = start.slice();
+  for (let i = 0; i < tris.length; i++) faces[next[tris[i]]++] = (i / 3) | 0;
+  const wide = 2 * (angle * Math.PI / 180) ** 2;
+  let N = new Float32Array(nf * 3), M = new Float32Array(nf * 3);
+  const C = new Float32Array(nf * 3);
+  for (let r = 0; r < rounds; r++) {
+    for (let f = 0; f < nf; f++) {
+      const a = tris[f * 3] * 3, b = tris[f * 3 + 1] * 3, c = tris[f * 3 + 2] * 3;
+      const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+      const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx, l = Math.hypot(x, y, z) || 1;
+      N[f * 3] = x / l; N[f * 3 + 1] = y / l; N[f * 3 + 2] = z / l;
+    }
+    for (let pass = 0; pass < 6; pass++) {
+      for (let f = 0; f < nf; f++) {
+        const a = N[f * 3], b = N[f * 3 + 1], c = N[f * 3 + 2];
+        let x = 0, y = 0, z = 0;
+        for (let k = 0; k < 3; k++) {
+          const t = tris[f * 3 + k];
+          for (let q = start[t]; q < start[t + 1]; q++) {
+            const o = faces[q] * 3, w = Math.exp(-((N[o] - a) ** 2 + (N[o + 1] - b) ** 2 + (N[o + 2] - c) ** 2) / wide);
+            x += w * N[o]; y += w * N[o + 1]; z += w * N[o + 2];
+          }
+        }
+        const l = Math.hypot(x, y, z) || 1;
+        M[f * 3] = x / l; M[f * 3 + 1] = y / l; M[f * 3 + 2] = z / l;
+      }
+      [N, M] = [M, N];
+    }
+    for (let step = 0; step < 8; step++) {
+      for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) C[f * 3 + k] = (v[tris[f * 3] * 3 + k] + v[tris[f * 3 + 1] * 3 + k] + v[tris[f * 3 + 2] * 3 + k]) / 3;
+      for (let i = 0; i < nv; i++) {   // C is from before this step, so the order of the vertices does not matter
+        const m = start[i + 1] - start[i], p = i * 3;
+        if (!m) continue;
+        let x = 0, y = 0, z = 0;
+        for (let q = start[i]; q < start[i + 1]; q++) {
+          const o = faces[q] * 3, d = N[o] * (C[o] - v[p]) + N[o + 1] * (C[o + 1] - v[p + 1]) + N[o + 2] * (C[o + 2] - v[p + 2]);
+          x += N[o] * d; y += N[o + 1] * d; z += N[o + 2] * d;
+        }
+        x = v[p] + x / m - verts[p]; y = v[p + 1] + y / m - verts[p + 1]; z = v[p + 2] + z / m - verts[p + 2];
+        const l = Math.hypot(x, y, z), s = l > limit ? limit / l : 1;
+        v[p] = verts[p] + x * s; v[p + 1] = verts[p + 1] + y * s; v[p + 2] = verts[p + 2] + z * s;
+      }
+    }
+  }
+  return v;
+}
+
 // pos (x y z per point), weight, source (2 = both cameras), frame -> mesh. Points seen by one camera are left out.
 export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
-  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true, smooth: rounds = 0 } = opts;
+  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true, smooth: rounds = 0, flat = null } = opts;
   // maxStd: a voxel whose distances spread more than this is left out. 0.5 dropped about half of the surface of a 1.4 M point
   // scan (91% of the object's points are within 0.55 mm of the mesh with 0.75, 78% with 0.5; vertices stay within 0.3 mm of a point).
   const org = new Float32Array(n * 3), keep = new Float32Array(n);
@@ -234,5 +289,6 @@ export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
   const raw = surfaceNets(ts, minHits, maxStd);
   const mesh = dropSmallParts(raw, minTriangles);
   if (rounds) mesh.verts = smooth(mesh.verts, mesh.tris, rounds);
+  if (flat) mesh.verts = flatten(mesh.verts, mesh.tris, flat);
   return { ...mesh, points: used };
 }

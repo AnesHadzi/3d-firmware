@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
+#include <string>
+#include <unistd.h>
+#include "cli/servo.hpp"
 #include "io/servo.hpp"
 using namespace scanner;
 TEST(Servo, AngleMapsLinearlyToThePulse) {
@@ -63,4 +68,26 @@ TEST(Servo, AScanLastsTheConfiguredNumberOfSweepCycles) {
   IoConfig io;   // 4 s per cycle, 3 cycles
   EXPECT_DOUBLE_EQ(servo_scan_seconds(io), 12);
   EXPECT_DOUBLE_EQ(servo_scan_seconds(servo_narrowed(io, {29, 27, 33}, 2.0)), 6);   // half the range
+}
+
+// A servo that is already pulsing (it holds after a scan): a new frequency takes effect on the next move.
+TEST(Servo, ARunningChannelTakesTheConfiguredFrequency) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() / ("servo_pwm_" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  const fs::path ch = root / "pwmchip0" / "pwm0";
+  fs::create_directories(ch);
+  fs::create_directories(root / "1f00098000.pwm");
+  fs::create_directory_symlink(root / "1f00098000.pwm", root / "pwmchip0" / "device");
+  auto set = [&](const char* name, const char* v) { std::ofstream(ch / name) << v; };
+  auto get = [&](const char* name) { std::ifstream in(ch / name); std::string v; in >> v; return v; };
+  set("enable", "1"); set("period", "20000000"); set("duty_cycle", "900000");
+  IoConfig io;
+  io.pwm_sysfs = root.string();
+  io.servo_pwm_hz = 200;
+  Servo(io).set_angle(90);
+  EXPECT_EQ(get("period"), "5000000");
+  EXPECT_EQ(get("duty_cycle"), "1500000");
+  EXPECT_EQ(get("enable"), "1");
+  fs::remove_all(root);
 }

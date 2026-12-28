@@ -49,9 +49,6 @@ ProfilePoint make_point(const cv::Vec3d& X, double w, uint8_t src, const cv::Poi
   return ProfilePoint{cv::Vec3f(float(X[0]), float(X[1]), float(X[2])), float(w), src, 0, float(px.x), float(px.y)};
 }
 
-// Line coordinate (index direction) and position along the search direction of pixel q for a peak axis.
-double line_coord(LineAxis a, const cv::Point2d& q) { return a == LineAxis::Rows ? q.y : q.x; }
-
 cv::Matx33d skew(const cv::Vec3d& t) { return {0, -t[2], t[1], t[2], 0, -t[0], -t[1], t[0], 0}; }
 
 struct Acc {

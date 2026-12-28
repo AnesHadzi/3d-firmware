@@ -120,7 +120,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("trigger_mode_param", x.trigger_mode_param);
     r.get("servo_pwm_channel", x.servo_pwm_channel); r.get("servo_gpio", x.servo_gpio);
     r.get("servo_pulse_min_us", x.servo_pulse_min_us); r.get("servo_pulse_max_us", x.servo_pulse_max_us);
-    r.get("servo_range_deg", x.servo_range_deg);
+    r.get("servo_range_deg", x.servo_range_deg); r.get("servo_pwm_hz", x.servo_pwm_hz);
     r.get("servo_sweep", x.servo_sweep); r.get("servo_center_deg", x.servo_center_deg);
     r.get("servo_sweep_amp_deg", x.servo_sweep_amp_deg); r.get("servo_sweep_period_s", x.servo_sweep_period_s);
     r.get("servo_probe_exposure_us", x.servo_probe_exposure_us);
@@ -128,11 +128,11 @@ Config load_config(const std::filesystem::path& file) {
     r.get("cam0_id_match", x.cam0_id_match); r.get("cam1_id_match", x.cam1_id_match);
     r.finish();
     if (!(x.servo_pulse_min_us >= 400 && x.servo_pulse_max_us > x.servo_pulse_min_us && x.servo_pulse_max_us <= 2600 &&
-          x.servo_range_deg > 0 && x.servo_range_deg <= 360 && x.servo_sweep_amp_deg >= 0 &&
+          x.servo_range_deg > 0 && x.servo_range_deg <= 360 && x.servo_pwm_hz >= 50 && x.servo_pwm_hz <= 333 && x.servo_sweep_amp_deg >= 0 &&
           x.servo_center_deg - x.servo_sweep_amp_deg >= 0 && x.servo_center_deg + x.servo_sweep_amp_deg <= x.servo_range_deg &&
           x.servo_sweep_period_s > 0.2 && x.servo_probe_exposure_us >= 0 && x.servo_probe_exposure_us <= 100000 && x.servo_scan_cycles >= 1) ||
         x.servo_pwm_channel == x.pwm_channel)
-      throw ConfigError(name + ": io servo needs 400 <= servo_pulse_min_us < servo_pulse_max_us <= 2600, 0 < servo_range_deg <= 360 a sweep (servo_center_deg +- servo_sweep_amp_deg) inside 0..servo_range_deg, servo_sweep_period_s > 0.2, 0 <= servo_probe_exposure_us <= 100000, servo_scan_cycles >= 1 and a channel other than pwm_channel");
+      throw ConfigError(name + ": io servo needs 400 <= servo_pulse_min_us < servo_pulse_max_us <= 2600, 0 < servo_range_deg <= 360, 50 <= servo_pwm_hz <= 333, a sweep (servo_center_deg +- servo_sweep_amp_deg) inside 0..servo_range_deg, servo_sweep_period_s > 0.2, 0 <= servo_probe_exposure_us <= 100000, servo_scan_cycles >= 1 and a channel other than pwm_channel");
   }
   {
     auto r = top.section("board"); auto& x = c.board;
@@ -156,10 +156,12 @@ Config load_config(const std::filesystem::path& file) {
     r.get("second_peak_ratio", x.second_peak_ratio); r.get("split_radius", x.split_radius);
     r.get("far_peak_ratio", x.far_peak_ratio); r.get("max_asymmetry", x.max_asymmetry);
     r.get("asym_slack", x.asym_slack); r.get("max_run", x.max_run);
-    r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}});
+    r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}, {"steger", PeakMethod::Steger}});
+    r.get("steger_sigma", x.steger_sigma);
     r.get("auto_fwhm", x.auto_fwhm); r.get("reject_saturated", x.reject_saturated); r.get("tail_level", x.tail_level); r.get("smooth_px", x.smooth_px); r.get("roi_margin_px", x.roi_margin_px);
     r.get("roi_z_min_mm", x.roi_z_min_mm); r.get("roi_z_max_mm", x.roi_z_max_mm); r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
     r.finish();
+    if (!(x.steger_sigma >= 0.8 && x.steger_sigma <= 8)) throw ConfigError(name + ": peaks.steger_sigma must be 0.8..8");
   }
   {
     auto r = top.section("profile"); auto& x = c.profile;

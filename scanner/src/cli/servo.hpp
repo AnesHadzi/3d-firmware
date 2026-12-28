@@ -3,7 +3,7 @@
 #include <mutex>
 #include "common/config.hpp"
 namespace scanner {
-// Hobby servo on one RP1 hardware PWM channel (50 Hz). The first set_angle() switches the GPIO to PWM (pinctrl, no
+// Hobby servo on one RP1 hardware PWM channel (io.servo_pwm_hz). The first set_angle() switches the GPIO to PWM (pinctrl, no
 // overlay), exports the channel and starts the pulses; later calls only change the duty, so the servo moves smoothly.
 // The pulses keep running when the object is destroyed (the servo holds); finish() / off() stop them. Thread-safe:
 // a Stop may call finish() while the frame loop is inside set_angle().

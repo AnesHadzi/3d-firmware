@@ -5,7 +5,7 @@
 #include "common/image.hpp"
 namespace scanner {
 enum class Reason : uint8_t { Ok = 0, NoLaser = 1, Split = 2, Lopsided = 3, TooWide = 4, Saturated = 5 };
-enum class PeakMethod { Centroid, Gauss3, Auto };
+enum class PeakMethod { Centroid, Gauss3, Auto, Steger };
 // Rows: one peak per image row, searched along x (as laserline.py). Cols: one peak per column, searched along y.
 enum class LineAxis { Rows, Cols };
 // Defaults = laserline.py find_peaks defaults, intensity thresholds x4 for 10-bit.
@@ -24,6 +24,9 @@ struct PeakParams {
   double tail_level = 0.15;
   // Gaussian sigma of a smoothing over neighboring lines before that (0 = none): 0.054 -> 0.036 mm, mixes about 0.15 mm of surface.
   double smooth_px = 0.7;
+  // method = Steger: the ridge of the picture smoothed with this sigma in both directions, looked for across the line whatever
+  // its slant. Averages the speckle of a wide or dim line better. Lines without a clear ridge use tail_level and smooth_px.
+  double steger_sigma = 3.0;
   double roi_margin_px = 100;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
   double roi_z_min_mm = 250, roi_z_max_mm = 520;   // depth (camera 0 z) the laser plane is taken from
 };

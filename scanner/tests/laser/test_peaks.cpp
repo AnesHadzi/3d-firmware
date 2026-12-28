@@ -221,7 +221,7 @@ TEST(Peaks, DoubtfulLineKeepsItsPositionOnlyWhenAsked) {
 namespace {
 // A thin laser line as the cameras see it (about 4 px wide at half height, on a background of 90 counts), slanted across the
 // rows, with pixel noise and speckle. Returns the rms of the found position against the true one.
-double line_error_px(const PeakParams& p, double noise_counts, double speckle) {
+double line_error_px(const PeakParams& p, double noise_counts, double speckle, int min_rows = 580) {
   std::mt19937 rng(11);
   std::normal_distribution<double> n(0, 1);
   Image16 im(200, 600, 0);
@@ -239,7 +239,7 @@ double line_error_px(const PeakParams& p, double noise_counts, double speckle) {
     const double e = pk.pos[size_t(y)] - center(y);
     s += e * e; ++count;
   }
-  EXPECT_GT(count, 580);
+  EXPECT_GT(count, min_rows);
   return std::sqrt(s / count);
 }
 }  // namespace
@@ -257,4 +257,31 @@ TEST(Peaks, TheFaintSidesAndTheNeighborRowsCutTheNoise) {
 TEST(Peaks, ASlantedCleanLineStaysWhereItIs) {
   PeakParams p; p.threshold = 300; p.method = PeakMethod::Auto;
   EXPECT_LT(line_error_px(p, 0, 0), 0.03);
+}
+
+TEST(Peaks, StegerCutsTheSpeckleAndStaysOnASlantedLine) {
+  PeakParams tail; tail.threshold = 300;
+  PeakParams ridge = tail; ridge.method = PeakMethod::Steger;
+  // strong speckle: the shape checks call more rows lopsided, for both methods
+  const double t = line_error_px(tail, 12, 0.3, 500), r = line_error_px(ridge, 12, 0.3, 500);
+  std::printf("speckled line error: tail %.3f px, steger %.3f px\n", t, r);
+  EXPECT_LT(r, 0.7 * t);
+  EXPECT_LT(line_error_px(ridge, 0, 0), 0.03);
+}
+
+TEST(Peaks, StegerOnA45DegreeLineAndInBothAxes) {
+  Image16 im(300, 300, 0), tr(300, 300, 0);
+  auto center = [](int y) { return 20.3 + 0.8 * y; };
+  for (int y = 0; y < 300; ++y)
+    for (int x = 0; x < 300; ++x) {
+      const double d = (x - center(y)) / std::hypot(1.0, 0.8);   // distance across the line
+      im.at(x, y) = tr.at(y, x) = uint16_t(60 + 700 * std::exp(-0.5 * d * d / 4.0));
+    }
+  PeakParams p; p.method = PeakMethod::Steger;
+  const Peaks a = find_peaks(im, nullptr, p, LineAxis::Rows), b = find_peaks(tr, nullptr, p, LineAxis::Cols);
+  for (size_t y = 15; y < 285; ++y) {
+    ASSERT_EQ(a.reason[y], Reason::Ok);
+    EXPECT_NEAR(a.pos[y], center(int(y)), 0.03);
+    EXPECT_NEAR(a.pos[y], b.pos[y], 1e-6);
+  }
 }

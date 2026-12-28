@@ -1,11 +1,12 @@
 #include <gtest/gtest.h>
+#include <unistd.h>
 #include "common/config.hpp"
 #include "common/errors.hpp"
 #include <cmath>
 #include <fstream>
 using namespace scanner;
 static std::filesystem::path write_tmp(const std::string& s) {
-  auto p = std::filesystem::temp_directory_path() / ("cfg_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".json");
+  auto p = std::filesystem::temp_directory_path() / ("cfg_" + std::to_string(getpid()) + ".json")   /* tests run in parallel, one process each */;
   std::ofstream(p) << s; return p;
 }
 TEST(Config, DefaultsWhenEmptyObject) {
@@ -44,6 +45,10 @@ TEST(Config, EnumsParse) {
   EXPECT_EQ(c.peaks.method, PeakMethod::Gauss3);
   EXPECT_EQ(c.profile.line_axis, LineAxis::Rows);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"method":"bogus"}})")), ConfigError);
+  c = load_config(write_tmp(R"({"peaks":{"method":"steger","steger_sigma":2.5}})"));
+  EXPECT_EQ(c.peaks.method, PeakMethod::Steger);
+  EXPECT_DOUBLE_EQ(c.peaks.steger_sigma, 2.5);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_sigma":0}})")), ConfigError);
 }
 TEST(Config, WebBench) {
   EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
@@ -62,6 +67,12 @@ TEST(Config, ServoScanCyclesDefaultsToThreeAndNeedsAtLeastOne) {
   EXPECT_EQ(load_config(write_tmp("{}")).io.servo_scan_cycles, 3);
   EXPECT_EQ(load_config(write_tmp(R"({"io":{"servo_scan_cycles":1}})")).io.servo_scan_cycles, 1);
   EXPECT_THROW(load_config(write_tmp(R"({"io":{"servo_scan_cycles":0}})")), ConfigError);
+}
+TEST(Config, ServoPwmFrequencyDefaultsTo50HzAndTakesUpTo333) {
+  EXPECT_DOUBLE_EQ(load_config(write_tmp("{}")).io.servo_pwm_hz, 50);
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"io":{"servo_pwm_hz":200}})")).io.servo_pwm_hz, 200);
+  EXPECT_THROW(load_config(write_tmp(R"({"io":{"servo_pwm_hz":49}})")), ConfigError);
+  EXPECT_THROW(load_config(write_tmp(R"({"io":{"servo_pwm_hz":334}})")), ConfigError);
 }
 TEST(Config, PoseMinArcDefaultsTo90DegAndStaysInsideACircle) {
   EXPECT_DOUBLE_EQ(load_config(write_tmp("{}")).turntable.pose_min_arc_deg, 90);

@@ -13,6 +13,8 @@ Plain HTML/CSS/JS ES modules, no build step. Served by `scanner serve` at `/`
 - `merge.js`: a second scan of the object turned over, matched and fitted to the first
 - `mesh.js`: the mesh from the processed cloud; the Mesh choice is Smooth (0.4 mm cells, lightly smoothed) or Fine (0.25 mm cells)
 - `filter.js`: drops the disc, stray points and loose specks; its result is the processed cloud that is shown and meshed
+- `fill.js`: with Fill lines on, adds points between neighboring laser lines that lie on one surface, in blue (processed cloud only)
+- `reflect.js`: with Remove reflections on, drops points no other station saw and another looked through
 - `live.js`: while a scan runs, fits each finished station to the ones before it
 - `filter_worker.js`: runs the live alignment and the filters while a scan runs
 - `dev/mock_api.py`: stdlib mock of the HTTP API, not installed

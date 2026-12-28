@@ -316,7 +316,7 @@ async function initViewer() {
 }
 
 // The Mesh choice -> what buildMesh takes.
-const MESH_STYLES = { smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
+const MESH_STYLES = { real: { voxel: 0.4, smooth: 5, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
 
 const scannerInputs = () => Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
 
@@ -349,7 +349,7 @@ async function buildMeshView(id, inputs = scannerInputs) {
       worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
       const add = sv.add && { cloud: sv.add.cloud, poses: sv.add.poses, rig: sv.add.rig, matches: sv.add.matches, index: sv.add.index };
     const cut = Number($('cutMm').value) || 0;
-      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut, gaps: fillChoice(), reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
     });
     worker.terminate();
     if (run !== sv.build) return; // a newer build or a new scan has started meanwhile
@@ -365,6 +365,11 @@ async function buildMeshView(id, inputs = scannerInputs) {
     console.error(e);
     if (run === sv.build) info.textContent = 'Mesh failed: ' + e.message;
   }
+}
+
+// The Fill lines choice, or null when it is off (fill.js).
+function fillChoice() {
+  return $('fillOn').checked ? { gap: Number($('fillGap').value) || 0, depth: Number($('fillDepth').value) || 0 } : null;
 }
 
 // Stops a mesh being built and drops the one on screen.
@@ -449,6 +454,7 @@ $('nextMatch').addEventListener('click', () => {
   rebuildMesh();
 });
 $('cutMm').addEventListener('change', rebuildMesh);
+for (const id of ['noReflect', 'fillOn', 'fillGap', 'fillDepth']) $(id).addEventListener('change', () => { rebuildMesh(); liveReset(); });
 $('removeScan').addEventListener('click', () => { S.scanView.add = null; $('mergeBar').hidden = true; rebuildMesh(); });
 
 // While a scan runs, the processed cloud is made anew every few seconds from the points so far: the finished stations
@@ -480,7 +486,7 @@ async function liveProcess() {
     const cloud = S.viewer.scanCloud();
     if (!cloud || sv.id !== id || live.worker !== worker) { live.busy = false; return; }
     const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
-    worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+    worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still, gaps: fillChoice(), reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
   } catch (e) {
     console.error(e);
     live.busy = false;
