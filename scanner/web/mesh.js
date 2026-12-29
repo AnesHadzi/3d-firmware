@@ -107,6 +107,117 @@ export class Tsdf {
     if (maxStd != null && Math.sqrt(Math.max(c[a + 2] / W - D * D, 0)) > maxStd) return NaN;
     return D;
   }
+  known(chunk, a) { return chunk[a * 4] > 0; }
+  // The points around this voxel do not agree on where the surface is.
+  torn(i, j, k, maxStd) {
+    const c = this.chunk(i, j, k, false);
+    if (!c) return false;
+    const a = (((k & 15) * CH + (j & 15)) * CH + (i & 15)) * 4, W = c[a], D = c[a + 1] / W;
+    return W > 0 && Math.sqrt(Math.max(c[a + 2] / W - D * D, 0)) > maxStd;
+  }
+  // The distance here mixed with `rough`, by the number of points: none -> rough, many -> this grid's.
+  mix(i, j, k, maxStd, rough, trust) {
+    const c = this.chunk(i, j, k, false);
+    if (!c) return rough;
+    const a = (((k & 15) * CH + (j & 15)) * CH + (i & 15)) * 4, W = c[a];
+    if (!(W > 0)) return rough;
+    const D = c[a + 1] / W;
+    if (Math.sqrt(Math.max(c[a + 2] / W - D * D, 0)) > maxStd) return rough;
+    return (c[a + 3] * D + trust * rough) / (c[a + 3] + trust);
+  }
+}
+
+// A fine and a coarse grid as one: the fine distance where there are points enough for it, the coarse one where the laser lines lie
+// further apart than the fine voxels, and a mix in between. Alone, the fine grid has holes there; the coarse one rounds edges.
+// Where the points of the coarse grid contradict each other there is no surface: the fine grid would show every stray point.
+// Read like a Tsdf by surfaceNets. fine.v must be coarse.v / 2: the centers of the fine voxels then lie between the coarse ones.
+export class TwoGrids {
+  constructor(fine, coarse, minHits, maxStd, trust = 1) {   // trust: with this many points in a voxel both count the same
+    this.v = fine.v; this.chunks = new Map();
+    const near = coarse.v * 1.8;   // only around the surface
+    const q = new Float64Array(8);
+    // a coarse cell at the surface with all its 8 corners known
+    const memo = new Map(), whole = (i, j, k) => {
+      const key = ((i + 8192) * 16384 + j + 8192) * 16384 + k + 8192;
+      let r = memo.get(key);
+      if (r !== undefined) return r;
+      r = false;
+      for (let o = 0; o < 8; o++) {
+        const d = coarse.dist(i + (o & 1), j + ((o >> 1) & 1), k + ((o >> 2) & 1), minHits, maxStd);
+        if (Number.isNaN(d)) { r = false; break; }
+        if (Math.abs(d) < coarse.v) r = true;
+      }
+      memo.set(key, r);
+      return r;
+    };
+    // A cell with unknown corners closes a gap between lines only if many of the 125 cells around it are whole (a flat face
+    // has 50 or more): a few stray points must not grow into a surface.
+    const amongWhole = (i, j, k) => {
+      let m = 0;
+      for (let o = 0; o < 125; o++) if (whole(i + o % 5 - 2, j + Math.floor(o / 5) % 5 - 2, k + Math.floor(o / 25) - 2) && ++m >= 15) return true;
+      return false;
+    };
+    for (const key of coarse.chunks.keys()) {
+      const ci = Math.floor(key / (1024 * 1024)) - 512, cj = Math.floor(key / 1024) % 1024 - 512, ck = key % 1024 - 512;
+      for (let a = 0; a < CHV; a++) {
+        const i = ci * 16 + (a & 15), j = cj * 16 + ((a >> 4) & 15), k = ck * 16 + (a >> 8);
+        let close = false, clash = false;
+        for (let o = 0; o < 8; o++) {
+          q[o] = coarse.dist(i + (o & 1), j + ((o >> 1) & 1), k + ((o >> 2) & 1), minHits, maxStd);
+          if (Math.abs(q[o]) < near) close = true;
+          else if (Number.isNaN(q[o]) && coarse.torn(i + (o & 1), j + ((o >> 1) & 1), k + ((o >> 2) & 1), maxStd)) clash = true;
+        }
+        if (!close || (q.some(Number.isNaN) && !amongWhole(i, j, k))) continue;
+        for (let o = 0; o < 8; o++) {   // the 8 fine centers between these 8 coarse ones: a quarter and three quarters of the way
+          let sum = 0, part = 0;        // a corner nobody saw is left out, as long as most of the weight is there
+          for (let p = 0; p < 8; p++) {
+            if (Number.isNaN(q[p])) continue;
+            const t = ((o ^ p) & 1 ? 0.25 : 0.75) * ((o ^ p) & 2 ? 0.25 : 0.75) * ((o ^ p) & 4 ? 0.25 : 0.75);
+            sum += t * q[p]; part += t;
+          }
+          const rough = !clash && part >= 0.5 ? sum / part : NaN;
+          const fi = 2 * i + 1 + (o & 1), fj = 2 * j + 1 + ((o >> 1) & 1), fk = 2 * k + 1 + ((o >> 2) & 1);
+          this.set(fi, fj, fk, fine.mix(fi, fj, fk, maxStd, rough, trust));
+        }
+      }
+    }
+  }
+  set(i, j, k, d) {
+    const key = ((((i >> 4) + 512) * 1024) + ((j >> 4) + 512)) * 1024 + ((k >> 4) + 512);
+    let c = this.chunks.get(key);
+    if (!c) this.chunks.set(key, c = new Float32Array(CHV).fill(NaN));
+    c[((k & 15) * CH + (j & 15)) * CH + (i & 15)] = d;
+  }
+  dist(i, j, k) {
+    const c = this.chunks.get(((((i >> 4) + 512) * 1024) + ((j >> 4) + 512)) * 1024 + ((k >> 4) + 512));
+    return c ? c[((k & 15) * CH + (j & 15)) * CH + (i & 15)] : NaN;
+  }
+  known(chunk, a) { return !Number.isNaN(chunk[a]); }
+}
+
+// Leaves out the triangles that have a corner with no point in its cell of `cell` mm or one next to it: the coarse grids reach
+// past the last points, over holes and borders.
+export function nearPoints({ verts, tris }, pos, keep, n, cell) {
+  const key = (x, y, z) => ((x + 4096) * 8192 + (y + 4096)) * 8192 + (z + 4096);
+  const seen = new Set();
+  for (let i = 0; i < n; i++) if (!keep || keep[i]) seen.add(key(Math.floor(pos[i * 3] / cell), Math.floor(pos[i * 3 + 1] / cell), Math.floor(pos[i * 3 + 2] / cell)));
+  const known = new Map();   // cell -> has points around
+  const near = (v) => {
+    const x = Math.floor(verts[v * 3] / cell), y = Math.floor(verts[v * 3 + 1] / cell), z = Math.floor(verts[v * 3 + 2] / cell), k = key(x, y, z);
+    let r = known.get(k);
+    if (r === undefined) {
+      r = false;
+      for (let o = 0; o < 27 && !r; o++) r = seen.has(key(x + o % 3 - 1, y + Math.floor(o / 3) % 3 - 1, z + Math.floor(o / 9) - 1));
+      known.set(k, r);
+    }
+    return r;
+  };
+  const nv = verts.length / 3, ok = new Uint8Array(nv);
+  for (let v = 0; v < nv; v++) ok[v] = near(v) ? 1 : 0;
+  const out = new Uint32Array(tris.length);
+  let m = 0;
+  for (let t = 0; t < tris.length; t += 3) if (ok[tris[t]] && ok[tris[t + 1]] && ok[tris[t + 2]]) { out[m++] = tris[t]; out[m++] = tris[t + 1]; out[m++] = tris[t + 2]; }
+  return { verts, tris: out.slice(0, m) };
 }
 
 // ---- surface nets over the voxel centers ----
@@ -121,7 +232,7 @@ export function surfaceNets(ts, minHits = 1, maxStd = 0.75) {
     const c = ts.chunks.get(key);
     const ci = Math.floor(key / (1024 * 1024)) - 512, cj = Math.floor(key / 1024) % 1024 - 512, ck = key % 1024 - 512;
     for (let a = 0; a < CHV; a++) {
-      if (!(c[a * 4] > 0)) continue;
+      if (!ts.known(c, a)) continue;
       const li = a & 15, lj = (a >> 4) & 15, lk = a >> 8;
       valid.push(ci * 16 + li, cj * 16 + lj, ck * 16 + lk);
     }
@@ -223,14 +334,16 @@ export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {
   for (let i = 0; i < nv; i++) start[i + 1] += start[i];
   const next = start.slice();
   for (let i = 0; i < tris.length; i++) faces[next[tris[i]]++] = (i / 3) | 0;
-  const wide = 2 * (angle * Math.PI / 180) ** 2;
+  // exp(-d / wide) from a table over d, the squared difference of two normals (0 to 4); far apart counts as 0
+  const wide = 2 * (angle * Math.PI / 180) ** 2, STEP = 512 / wide, weight = new Float64Array(8193);
+  for (let i = 0; i < 8192; i++) weight[i] = Math.exp(-(i + 0.5) / 512);
   let N = new Float32Array(nf * 3), M = new Float32Array(nf * 3);
   const C = new Float32Array(nf * 3);
   for (let r = 0; r < rounds; r++) {
     for (let f = 0; f < nf; f++) {
       const a = tris[f * 3] * 3, b = tris[f * 3 + 1] * 3, c = tris[f * 3 + 2] * 3;
       const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
-      const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx, l = Math.hypot(x, y, z) || 1;
+      const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx, l = Math.sqrt(x * x + y * y + z * z) || 1;
       N[f * 3] = x / l; N[f * 3 + 1] = y / l; N[f * 3 + 2] = z / l;
     }
     for (let pass = 0; pass < 6; pass++) {
@@ -240,11 +353,12 @@ export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {
         for (let k = 0; k < 3; k++) {
           const t = tris[f * 3 + k];
           for (let q = start[t]; q < start[t + 1]; q++) {
-            const o = faces[q] * 3, w = Math.exp(-((N[o] - a) ** 2 + (N[o + 1] - b) ** 2 + (N[o + 2] - c) ** 2) / wide);
-            x += w * N[o]; y += w * N[o + 1]; z += w * N[o + 2];
+            const o = faces[q] * 3, nx = N[o], ny = N[o + 1], nz = N[o + 2], dx = nx - a, dy = ny - b, dz = nz - c;
+            const at = (dx * dx + dy * dy + dz * dz) * STEP, w = at < 8192 ? weight[at | 0] : 0;
+            x += w * nx; y += w * ny; z += w * nz;
           }
         }
-        const l = Math.hypot(x, y, z) || 1;
+        const l = Math.sqrt(x * x + y * y + z * z) || 1;
         M[f * 3] = x / l; M[f * 3 + 1] = y / l; M[f * 3 + 2] = z / l;
       }
       [N, M] = [M, N];
@@ -260,7 +374,7 @@ export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {
           x += N[o] * d; y += N[o + 1] * d; z += N[o + 2] * d;
         }
         x = v[p] + x / m - verts[p]; y = v[p + 1] + y / m - verts[p + 1]; z = v[p + 2] + z / m - verts[p + 2];
-        const l = Math.hypot(x, y, z), s = l > limit ? limit / l : 1;
+        const l = Math.sqrt(x * x + y * y + z * z), s = l > limit ? limit / l : 1;
         v[p] = verts[p] + x * s; v[p + 1] = verts[p + 1] + y * s; v[p + 2] = verts[p + 2] + z * s;
       }
     }
@@ -268,9 +382,48 @@ export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {
   return v;
 }
 
+// For drawing only: corners along an edge sharper than `angle` get a vertex (and a normal) per side, so that light does not
+// run around the edge. -> { verts, normals, tris } with the same triangles.
+export function creased(verts, tris, angle = 35) {
+  const nf = tris.length / 3, nv = verts.length / 3, F = new Float32Array(nf * 3);   // normals as long as twice the triangle's area
+  for (let f = 0; f < nf; f++) {
+    const a = tris[f * 3] * 3, b = tris[f * 3 + 1] * 3, c = tris[f * 3 + 2] * 3;
+    const ux = verts[b] - verts[a], uy = verts[b + 1] - verts[a + 1], uz = verts[b + 2] - verts[a + 2], wx = verts[c] - verts[a], wy = verts[c + 1] - verts[a + 1], wz = verts[c + 2] - verts[a + 2];
+    F[f * 3] = uy * wz - uz * wy; F[f * 3 + 1] = uz * wx - ux * wz; F[f * 3 + 2] = ux * wy - uy * wx;
+  }
+  const start = new Uint32Array(nv + 1), corner = new Uint32Array(tris.length);   // the triangle corners at each vertex
+  for (let i = 0; i < tris.length; i++) start[tris[i] + 1]++;
+  for (let i = 0; i < nv; i++) start[i + 1] += start[i];
+  const next = start.slice();
+  for (let i = 0; i < tris.length; i++) corner[next[tris[i]]++] = i;
+  const limit = Math.cos(angle * Math.PI / 180), out = new Uint32Array(tris.length), from = [], N = [];
+  let count = 0;
+  for (let v = 0; v < nv; v++) {
+    const first = count;   // the sides at this vertex are the new vertices first..count-1
+    for (let q = start[v]; q < start[v + 1]; q++) {
+      const f = ((corner[q] / 3) | 0) * 3, x = F[f], y = F[f + 1], z = F[f + 2], l = Math.sqrt(x * x + y * y + z * z);
+      let side = -1, best = limit;
+      for (let s = first; s < count; s++) {
+        const a = N[s * 3], b = N[s * 3 + 1], c = N[s * 3 + 2], m = Math.sqrt(a * a + b * b + c * c) * l, d = m > 0 ? (a * x + b * y + c * z) / m : 1;
+        if (d >= best) { best = d; side = s; }
+      }
+      if (side < 0) { side = count++; from.push(v); N.push(0, 0, 0); }
+      N[side * 3] += x; N[side * 3 + 1] += y; N[side * 3 + 2] += z;
+      out[corner[q]] = side;
+    }
+  }
+  const V = new Float32Array(count * 3), normals = new Float32Array(count * 3);
+  for (let s = 0; s < count; s++) {
+    const a = N[s * 3], b = N[s * 3 + 1], c = N[s * 3 + 2], l = Math.sqrt(a * a + b * b + c * c) || 1;
+    for (let k = 0; k < 3; k++) { V[s * 3 + k] = verts[from[s] * 3 + k]; normals[s * 3 + k] = N[s * 3 + k] / l; }
+  }
+  return { verts: V, normals, tris: out };
+}
+
 // pos (x y z per point), weight, source (2 = both cameras), frame -> mesh. Points seen by one camera are left out.
 export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
-  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true, smooth: rounds = 0, flat = null } = opts;
+  const { voxel = 0.25, trunc = 1.0, minHits = 1, maxStd = 0.75, minTriangles = 100, onlyBoth = true, smooth: rounds = 0, flat = null, fine = 0, trust = 1 } = opts;
+  // fine: the band (mm) of a second grid with half the voxel size, used where there are points enough (TwoGrids); 0 = none.
   // maxStd: a voxel whose distances spread more than this is left out. 0.5 dropped about half of the surface of a 1.4 M point
   // scan (91% of the object's points are within 0.55 mm of the mesh with 0.75, 78% with 0.5; vertices stay within 0.3 mm of a point).
   const org = new Float32Array(n * 3), keep = new Float32Array(n);
@@ -286,7 +439,14 @@ export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
   }
   const ts = new Tsdf(voxel, trunc);
   ts.integrate(pos, org, keep, n);
-  const raw = surfaceNets(ts, minHits, maxStd);
+  let grid = ts;
+  if (fine) {
+    const half = new Tsdf(voxel / 2, fine);
+    half.integrate(pos, org, keep, n);
+    grid = new TwoGrids(half, ts, minHits, maxStd, trust);
+  }
+  let raw = surfaceNets(grid, minHits, maxStd);
+  if (fine) raw = nearPoints(raw, pos, keep, n, voxel);
   const mesh = dropSmallParts(raw, minTriangles);
   if (rounds) mesh.verts = smooth(mesh.verts, mesh.tris, rounds);
   if (flat) mesh.verts = flatten(mesh.verts, mesh.tris, flat);

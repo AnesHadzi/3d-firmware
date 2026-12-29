@@ -13,6 +13,7 @@ struct ProfileStats {
   int two_cam = 0, one_cam0 = 0, one_cam1 = 0, rejected_plane = 0, unmatched = 0;
   int unmatched_none = 0, unmatched_multi = 0;   // epipolar: no cam1 peak near the line / several segments
   int stray = 0;   // points dropped by drop_stray
+  int off_sheet = 0;   // pairs dropped because they are off the swept laser's sheet (LaserSheet)
   int trimmed = 0;   // points dropped by trim_line_ends
   double plane_drift_mm = 0;   // mean signed distance of two-camera points to the plane; 0 if none or no plane
   double gap_mean_mm = 0;      // mean midpoint gap of two-camera points; 0 if none

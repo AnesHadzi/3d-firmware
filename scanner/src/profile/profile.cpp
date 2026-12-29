@@ -262,6 +262,7 @@ void merge_stats(ProfileStats& a, const ProfileStats& b) {
   a.one_cam1 += b.one_cam1;
   a.rejected_plane += b.rejected_plane;
   a.stray += b.stray;
+  a.off_sheet += b.off_sheet;
   a.trimmed += b.trimmed;
   a.unmatched += b.unmatched;
   a.unmatched_none += b.unmatched_none;
@@ -290,6 +291,7 @@ void write_profile_stats(const std::filesystem::path& file, int step, size_t poi
     << "  \"rejected_plane\": " << s.rejected_plane << ",\n"
     << "  \"unmatched\": " << s.unmatched << ",\n"
     << "  \"stray\": " << s.stray << ",\n"
+    << "  \"off_sheet\": " << s.off_sheet << ",\n"
     << "  \"trimmed\": " << s.trimmed << ",\n"
     << "  \"unmatched_none\": " << s.unmatched_none << ",\n"
     << "  \"unmatched_multi\": " << s.unmatched_multi << ",\n"

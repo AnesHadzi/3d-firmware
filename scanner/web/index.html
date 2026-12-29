@@ -81,7 +81,7 @@
           <label class="row gap6" title="How far one line may lie off the surface at the other. A bigger step stays open.">depth <input id="fillDepth" type="number" min="0.05" max="1" step="0.05" value="0.2"> mm</label>
           <label class="row gap6" title="Use the pose measured from the dots at each station. Off: the motor angle alone."><input id="useDots" type="checkbox" checked> Dots</label>
           <label class="row gap6" title="Fit the stations to each other by the shape of the object. Off by default: the measured poses are used."><input id="useIcp" type="checkbox"> ICP</label>
-          <label class="row gap6" title="Drop points that no other station saw and that another station looked straight through: reflections and spikes. Needs two stations or more."><input id="noReflect" type="checkbox"> Remove reflections</label>
+          <label class="row gap6" title="Drop points that no other station saw and that another station looked straight through: reflections and spikes. Needs two stations or more."><input id="noReflect" type="checkbox" checked> Remove reflections</label>
           <select id="meshStyle" aria-label="Mesh surface" title="Realistic: faces come out clean and edges stay; very shallow detail (under about 0.1 mm) can disappear. Smooth: flat faces come out flat; detail under about 0.8 mm and sharp corners are a little rounder. Fine: all the detail, with the grain.">
             <option value="real" selected>Realistic</option>
             <option value="smooth">Smooth</option>

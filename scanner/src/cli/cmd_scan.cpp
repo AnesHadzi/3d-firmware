@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include "calib/calib_file.hpp"
+#include "profile/laser_axis.hpp"
 #include "capture/capture_controller.hpp"
 #include "capture/scan_loop.hpp"
 #include "cli/cli_util.hpp"
@@ -34,6 +35,8 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
     return kExitNoCalib;
   }
   const CalibFile calib = load_calib(cf);
+  LaserSheet sheet(cfg.profile.sheet_reject_mm);
+  sheet.load(laser_axis_file(cfg), calib.created);
   if (!calib.turntable) {
     std::cerr << "scanner: scan: no turntable calibration (run turntable-calib)\n";
     return kExitNoCalib;
@@ -168,7 +171,7 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
     };
     s.scan = [&](int k) {
       ScanArgs a;
-      a.out_dir = out_dir; a.pose_file = pose_file; a.append = k > 0; a.seconds = cfg.io.servo_sweep_period_s;
+      a.out_dir = out_dir; a.pose_file = pose_file; a.append = k > 0; a.seconds = cfg.io.servo_sweep_period_s; a.sheet = &sheet;
       Config turn_cfg = cfg;
       if (k >= stations) turn_cfg.io.servo_scan_cycles = cfg.motor.tilt_scan_cycles;
       return scan_pose(turn_cfg, calib, ctl, servo.get(), a);

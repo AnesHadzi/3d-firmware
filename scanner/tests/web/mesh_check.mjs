@@ -1,6 +1,6 @@
 // Run: node tests/web/mesh_check.mjs
 import assert from 'node:assert/strict';
-import { axisCameras, frameCameras, buildMesh, smooth, flatten } from '../../web/mesh.js';
+import { axisCameras, frameCameras, buildMesh, smooth, flatten, creased } from '../../web/mesh.js';
 
 // cameras in the disc's frame
 const rig = { stereo: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [-190, 0, 0] }, axis: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } };
@@ -88,5 +88,34 @@ assert.ok(outward / total > 0.99, 'outward share ' + outward / total);
   const round = buildMesh({ pos, w, src, frame, n: N }, camsS, { voxel: 0.5, smooth: 5, flat: {} });   // a curved surface keeps its size
   let sum = 0; for (let i = 0; i < round.verts.length; i += 3) sum += Math.hypot(round.verts[i], round.verts[i + 1], round.verts[i + 2] - 30);
   assert.ok(Math.abs(sum / (round.verts.length / 3) - 20) < 0.05, 'radius ' + sum / (round.verts.length / 3));
+}
+// two grids: a 0.6 mm groove shows deeper than with the coarse grid alone, thinly scanned faces stay closed, nothing grows past the points
+{
+  const p = [], f = [], up = Float32Array.from([-40, 0, 300, 40, 0, 300]);
+  const put = (x, y, z) => { p.push(x, y, z + (rnd() - 0.5) * 0.08); f.push(0); };
+  for (let x = -10; x <= 10; x += 0.1) for (let y = -5; y <= 5; y += 0.1) put(x, y, Math.abs(x) < 0.3 ? 9 : 10);
+  for (let x = 12; x <= 24; x += 0.6) for (let y = -5; y <= 5; y += 0.1) put(x, y, 10);   // lines 0.6 mm apart
+  const m = f.length, c = { pos: Float32Array.from(p), w: new Float32Array(m).fill(1), src: new Uint8Array(m).fill(2), frame: Uint32Array.from(f), n: m };
+  const one = buildMesh(c, up, { voxel: 0.4 }), two = buildMesh(c, up, { voxel: 0.4, fine: 0.4 });
+  const lowest = (q) => { const z = []; for (let i = 0; i < q.verts.length; i += 3) if (Math.abs(q.verts[i]) < 0.15 && Math.abs(q.verts[i + 1]) < 4) z.push(q.verts[i + 2]); z.sort((a, b) => a - b); return z[z.length >> 1]; };
+  assert.ok(lowest(two) < lowest(one) - 0.1 || lowest(two) < 9.15, 'groove floor ' + lowest(one) + ' -> ' + lowest(two));
+  const uses = new Map(), v = two.verts;   // an edge with one triangle is the border of a hole
+  let faces = 0, open = 0;
+  const inside = (i) => v[i * 3] > 13 && v[i * 3] < 23 && Math.abs(v[i * 3 + 1]) < 4;
+  for (let t = 0; t < two.tris.length; t += 3) for (let k = 0; k < 3; k++) {
+    const i = two.tris[t + k], j = two.tris[t + (k + 1) % 3], key = Math.min(i, j) + ' ' + Math.max(i, j);
+    if (inside(i)) { faces++; uses.set(key, (uses.get(key) || 0) + 1); }
+  }
+  for (const [key, count] of uses) if (count === 1 && key.split(' ').every((i) => inside(+i))) open++;
+  assert.ok(faces > 1000 && open === 0, 'the thinly scanned face has no holes: ' + open + ' open edges');
+  for (let i = 0; i < two.verts.length; i += 3) assert.ok(two.verts[i] < 25 && two.verts[i] > -11, 'no surface away from the points');
+}
+// creased: a 90 degree edge gets a normal per side, a flat face stays as it is, the triangles are the same
+{
+  const v = Float32Array.from([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, -1, 0, 1, -1]), t = Uint32Array.from([0, 2, 3, 0, 3, 1, 0, 1, 5, 0, 5, 4]);
+  const c = creased(v, t);
+  assert.equal(c.verts.length / 3, 8, 'only the two vertices of the edge are doubled');
+  for (let i = 0; i < t.length; i++) for (let k = 0; k < 3; k++) assert.equal(c.verts[c.tris[i] * 3 + k], v[t[i] * 3 + k]);
+  for (let i = 0; i < 6; i++) assert.ok(Math.abs(c.normals[c.tris[i] * 3 + 2]) > 0.999 && Math.abs(c.normals[c.tris[i + 6] * 3]) > 0.999, 'each side has its own normal');
 }
 console.log('mesh ok:', m.tris.length / 3, 'triangles, median radius error', err[err.length >> 1].toFixed(3), 'mm');

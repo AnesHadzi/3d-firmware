@@ -106,6 +106,7 @@ std::pair<Peaks, Peaks> stop_peaks(const StopPair& sp, const Config& cfg) {
   return {std::move(out[0]), std::move(out[1])};
 }
 
+fs::path laser_axis_file(const Config& cfg) { return fs::path(cfg.capture.calib_dir) / "laser_axis.json"; }
 fs::path calib_file(const Config& cfg) { return fs::path(cfg.capture.calib_dir) / "calib.json"; }
 
 std::string local_stamp(const char* fmt) {

@@ -5,6 +5,71 @@ import { PLYLoader } from '/three/examples/jsm/loaders/PLYLoader.js';
 import { getBuffer } from './api.js';
 import { PointCloud } from './cloud.js';
 
+const MESH_COLOR = 0xb4b8be;    // grey
+const POINT_COLOR = 0xb9bdc4;   // points without a color of their own
+
+// Points with their own colors. The mono cameras know none and write plain white: those points are drawn in POINT_COLOR.
+function pointMaterial(size) {
+  const m = new THREE.PointsMaterial({ size, sizeAttenuation: true, vertexColors: true });
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.plain = { value: new THREE.Color(POINT_COLOR) };
+    shader.fragmentShader = 'uniform vec3 plain;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+      'diffuseColor.rgb *= min(vColor.r, min(vColor.g, vColor.b)) > 0.999 ? plain : vColor;');
+  };
+  return m;
+}
+
+// Shading for points, which have no normals to light: a pixel gets darker the more its neighbors lie in front of it ("eye-dome
+// lighting"), so edges, teeth and holes show. Without depth textures the picture is drawn plainly.
+function createDepthShade(renderer) {
+  if (!renderer.capabilities.isWebGL2 && !renderer.extensions.get('WEBGL_depth_texture')) return { render: (s, c) => renderer.render(s, c), resize() {} };
+  const target = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
+  const material = new THREE.ShaderMaterial({
+    uniforms: { color: { value: target.texture }, depth: { value: target.depthTexture }, px: { value: new THREE.Vector2() }, near: { value: 1 }, far: { value: 1 } },
+    vertexShader: 'varying vec2 at; void main() { at = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      uniform sampler2D color, depth; uniform vec2 px; uniform float near, far; varying vec2 at;
+      float dist(vec2 p) { float d = texture2D(depth, p).x; return d >= 1.0 ? -1.0 : log2(near * far / (far - d * (far - near))); }
+      void main() {
+        vec4 c = texture2D(color, at);
+        float d = dist(at);
+        if (d >= 0.0) {
+          float sum = 0.0;
+          for (int i = 0; i < 8; i++) {
+            float a = float(i) * 0.785398;
+            for (int ring = 1; ring <= 2; ring++) {
+              float o = dist(at + px * vec2(cos(a), sin(a)) * float(ring) * 1.5);
+              if (o >= 0.0) sum += clamp(d - o, 0.0, 0.02);   // no more than a step of about 1.4% of the distance
+            }
+          }
+          c.rgb *= exp(-sum * 9.0);
+        }
+        gl_FragColor = c;
+      }`,
+    depthTest: false, depthWrite: false, transparent: true, blending: THREE.NoBlending,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneBufferGeometry(2, 2), material), scene = new THREE.Scene(), camera = new THREE.Camera();
+  quad.frustumCulled = false;
+  scene.add(quad);
+  const size = new THREE.Vector2();
+  return {
+    resize() {
+      renderer.getDrawingBufferSize(size);
+      target.setSize(size.x, size.y);
+      const ratio = renderer.getPixelRatio();
+      material.uniforms.px.value.set(ratio / size.x, ratio / size.y);
+    },
+    render(what, eye) {
+      material.uniforms.near.value = eye.near; material.uniforms.far.value = eye.far;
+      renderer.setRenderTarget(target);
+      renderer.render(what, eye);
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    },
+  };
+}
+
 export function createViewer(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(window.devicePixelRatio || 1);
@@ -14,11 +79,16 @@ export function createViewer(container) {
   const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 5000);
   camera.up.set(0, 0, 1); // turntable axis is Z
 
-  // Lights for the mesh (points and lines ignore them).
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3140, 1.4));
-  const key = new THREE.DirectionalLight(0xffffff, 1.6);
-  key.position.set(0.4, -1, 1.2);
-  camera.add(key);   // the light follows the camera
+  // Lights for the mesh (points and lines ignore them): a warm one from the upper left, a weak cool one from the right. They
+  // follow the camera. Together they stay just below full brightness, so no face turns plain white.
+  const sky = new THREE.HemisphereLight(0xe8eef8, 0xa89e96, 0.55);
+  sky.position.set(0, 0, 1);   // up is Z
+  scene.add(sky);
+  for (const [color, strength, x, y, z] of [[0xfff1de, 0.55, -0.7, 0.45, 0.9], [0xb9cdf0, 0.22, 1, -0.4, 0.5]]) {
+    const light = new THREE.DirectionalLight(color, strength);
+    light.position.set(x, y, z);
+    camera.add(light, light.target);   // the target too: the direction is fixed to the camera
+  }
   scene.add(camera);
 
   // Turntable ring (radius is a guess in mm; only a visual reference).
@@ -32,9 +102,11 @@ export function createViewer(container) {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = false;
 
+  let meshObj = null;
   let home = { target: new THREE.Vector3(0, 0, 50), pos: new THREE.Vector3(0, -330, 230) };
   let pending = false;
-  const render = () => { pending = false; renderer.render(scene, camera); };
+  const depthShade = createDepthShade(renderer);
+  const render = () => { pending = false; if (meshObj) renderer.render(scene, camera); else depthShade.render(scene, camera); };
   const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(render); } };
   controls.addEventListener('change', schedule);
 
@@ -49,6 +121,7 @@ export function createViewer(container) {
     const w = container.clientWidth, h = container.clientHeight;
     if (!w || !h) return;
     renderer.setSize(w, h, false);
+    depthShade.resize();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     schedule();
@@ -149,7 +222,7 @@ export function createViewer(container) {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
     g.computeBoundingBox();
-    proc = new THREE.Points(g, new THREE.PointsMaterial({ size: scan ? scan.obj.material.size : 0.25, sizeAttenuation: true, vertexColors: true }));
+    proc = new THREE.Points(g, pointMaterial(scan ? scan.obj.material.size : 0.25));
     proc.frustumCulled = false;
     scene.add(proc);
     showProcessed(wantProc);
@@ -175,7 +248,7 @@ export function createViewer(container) {
     if (!n) return scan ? scan.received : 0;
     if (!scan) {
       const geom = new THREE.BufferGeometry();
-      const obj = new THREE.Points(geom, new THREE.PointsMaterial({ size: 0.25, sizeAttenuation: true, vertexColors: true }));
+      const obj = new THREE.Points(geom, pointMaterial(0.25));
       obj.frustumCulled = false;
       scene.add(obj);
       scan = { obj, cloud: new PointCloud(), bound: null, received: 0, box: new THREE.Box3(), zsum: 0 };
@@ -233,19 +306,19 @@ export function createViewer(container) {
     return { pos: c.pos.slice(0, n * 3), col: c.col.slice(0, n * 3), w: c.w.slice(0, n), src: c.src.slice(0, n), frame: c.frame.slice(0, n), n };
   }
   // ---- the mesh ----
-  let meshObj = null;
   function meshClear() {
     if (meshObj) { scene.remove(meshObj); meshObj.geometry.dispose(); meshObj.material.dispose(); meshObj = null; }
     schedule();
   }
-  function meshSet(verts, tris) {
+  // {verts, normals, tris} (mesh.js creased)
+  function meshSet({ verts, normals, tris }) {
     meshClear();
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(verts, 3));
     g.setIndex(new THREE.BufferAttribute(tris, 1));
-    g.computeVertexNormals();
+    g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     g.computeBoundingBox();
-    meshObj = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xb9c4d6, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide }));
+    meshObj = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: MESH_COLOR, roughness: 0.6, metalness: 0, side: THREE.DoubleSide }));
     scene.add(meshObj);
     const box = g.boundingBox, s = box.getSize(new THREE.Vector3()), dim = Math.max(s.x, s.y, s.z, 1), c = box.getCenter(new THREE.Vector3());
     home = { target: c, pos: c.clone().add(new THREE.Vector3(0, -1.6 * dim, 1.0 * dim)) };

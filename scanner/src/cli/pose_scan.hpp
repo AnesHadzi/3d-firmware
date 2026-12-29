@@ -8,6 +8,7 @@
 #include "common/config.hpp"
 #include "turntable/pose_solve.hpp"
 namespace scanner {
+class LaserSheet;
 class CaptureController;
 class Servo;
 struct ScanArgs {
@@ -15,6 +16,7 @@ struct ScanArgs {
   bool append = false;
   double seconds = 0, line_test_s = 0;   // seconds > 0: the scan ends by itself after that long
   size_t max_points = kDefaultMaxScanPoints;
+  LaserSheet* sheet = nullptr;   // the swept laser's axis, kept over the stations of a scan (used with a servo only)
 };
 // Where a measurement records its dots (test record, see turntable/dot_log.hpp).
 struct DotLogTo { std::filesystem::path file; int run = 0; bool append = false; };

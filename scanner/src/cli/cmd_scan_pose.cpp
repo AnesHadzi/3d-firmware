@@ -23,6 +23,7 @@
 #include "common/errors.hpp"
 #include "geometry/ply.hpp"
 #include "laser/peaks.hpp"
+#include "profile/laser_axis.hpp"
 #include "profile/laser_roi.hpp"
 #include "profile/profile.hpp"
 #include "storage/session.hpp"
@@ -353,6 +354,8 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     Peaks pk0, pk1;
     clock::time_point t_b;   // after the peaks of the last frame
     // Peaks of both cameras, triangulation and, with a pose, into the turntable's frame inside the crop.
+    LaserSheet* sheet = nullptr;   // set after the probe, whose high exposure is no measure for the laser
+    double sheet_ms = 0;
     auto points_of = [&](StereoPair& p) {
       // The two cameras are independent: cam1 runs on another core.
       cam1_worker.submit([&] {
@@ -366,8 +369,14 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       cam1_worker.wait();
       t_b = clock::now();
       ProfileResult r = build_profile(model, plane, pk0, pk1, cfg.profile);
+      if (sheet) {
+        const auto a = clock::now();
+        r.stats.off_sheet = sheet->check(r.points);
+        sheet_ms += std::chrono::duration<double, std::milli>(clock::now() - a).count();
+      }
       r.stats.stray = drop_stray(r.points, cfg.profile.line_radius_mm, cfg.profile.line_neighbors);
       r.stats.trimmed = trim_line_ends(r.points, cfg.profile.line_axis, cfg.profile.line_trim, cfg.profile.line_radius_mm);
+      if (sheet) sheet->learn(r.points);
       if (fixed) {   // into the turntable's frame, inside the crop
         const TurntableConfig& tc = cfg.turntable;
         for (ProfilePoint& pt : r.points) {
@@ -414,6 +423,8 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     // points in the air, so they are dropped.
     const auto t_start = probed ? clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kServoTravelS))
                                 : after_settle();
+    if (servo && line_test_s <= 0) sheet = a.sheet;
+    if (sheet) std::printf("scan: laser axis: %s\n", sheet->axis() ? "known, pairs off the laser's sheet are dropped" : "not known yet, learned from this scan");
     std::vector<std::pair<uint32_t, StereoPair>> pictures;   // by the frame number in the points
     std::printf("scan: started\n");
     std::fflush(stdout);
@@ -440,7 +451,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
         const uint32_t n = frame - first_frame;
         std::printf("scan: %u frames (%.1f fps), %zu points; per frame: peaks %.1f ms, profile %.1f ms, write %.1f ms, wall %.1f ms\n",
                     frame, n * 1000.0 / wall, out.points(), peaks_ms / n, profile_ms / n, write_ms / n, wall / n);
-        std::printf("scan: per frame cam0 find_peaks %.1f ms; cam1 find_peaks %.1f ms\n", find0_ms / n, find1_ms / n);
+        std::printf("scan: per frame cam0 find_peaks %.1f ms; cam1 find_peaks %.1f ms; laser sheet %.2f ms\n", find0_ms / n, find1_ms / n, sheet_ms / n);
         std::fflush(stdout);
       }
       if (line_test_s > 0 && std::chrono::duration<double>(clock::now() - t_start).count() >= line_test_s) {
@@ -460,6 +471,13 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
     }, /*laser=*/true);
+    if (sheet && sheet->fit()) {
+      const LaserAxis& x = *sheet->axis();
+      std::printf("scan: laser axis learned from %d pictures: they fit it to %.3f mm (95%%: %.3f mm)\n", x.planes, x.err_median_mm, x.err_p95_mm);
+      try { sheet->save(laser_axis_file(cfg), calib.created); }
+      catch (const std::exception& e) { std::fprintf(stderr, "scan: warning: laser axis not saved: %s\n", e.what()); }
+      std::fflush(stdout);
+    }
     for (const auto& [n, pair] : pictures) {
       char name[32];
       std::snprintf(name, sizeof name, "frame_%06u", n);
@@ -493,7 +511,9 @@ int run_scan_pose(const Config& cfg_in, const fs::path& out_dir, bool bench, siz
     std::cerr << "warning: no laser plane in " << cf.string() << ": two-camera points only (epipolar search)\n";
   // The disc's pose is measured before the scan (`scanner pose`, laser off, disc still) and stays fixed: every point goes
   // into the turntable's frame with it. Without a pose file the points stay in the rig frame.
-  const ScanArgs args{out_dir, pose_file, append, 0, line_test_s, max_points};
+  LaserSheet sheet(cfg.profile.sheet_reject_mm);
+  sheet.load(laser_axis_file(cfg), calib.created);
+  const ScanArgs args{out_dir, pose_file, append, 0, line_test_s, max_points, &sheet};
   int r = kExitFail;
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) { r = scan_pose(cfg, calib, ctl, servo.get(), args); },
                [&] { if (servo) servo->finish(cfg.io.servo_center_deg); });   // after the all-off, on every exit and on Stop

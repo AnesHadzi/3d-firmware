@@ -1,5 +1,5 @@
 // Builds the mesh off the page's thread: a few seconds of work for a big scan.
-import { frameCameras, buildMesh } from './mesh.js';
+import { frameCameras, buildMesh, creased } from './mesh.js';
 import { align } from './align.js';
 import { stationsFromPoses } from './scanfile.js';
 import { findMatches, combine } from './merge.js';
@@ -36,7 +36,8 @@ self.onmessage = (e) => {
     self.postMessage({ processed: { pos, col } }, [pos.buffer, col.buffer]);
     say('Building the mesh…');
     const m = buildMesh(clean, allCams, opts);
-    self.postMessage({ verts: m.verts, tris: m.tris, points: m.points, table: a.table, matches, ms: performance.now() - t0 }, [m.verts.buffer, m.tris.buffer]);
+    const draw = creased(m.verts, m.tris);
+    self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.points, table: a.table, matches, ms: performance.now() - t0 }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
   } catch (err) {
     self.postMessage({ error: err.message || String(err) });
   }

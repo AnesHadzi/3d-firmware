@@ -316,7 +316,7 @@ async function initViewer() {
 }
 
 // The Mesh choice -> what buildMesh takes.
-const MESH_STYLES = { real: { voxel: 0.4, smooth: 5, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
+const MESH_STYLES = { real: { voxel: 0.4, fine: 0.4, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
 
 const scannerInputs = () => Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
 
@@ -356,7 +356,8 @@ async function buildMeshView(id, inputs = scannerInputs) {
     showStations(m.table);
     if (sv.add && m.matches) { sv.add.matches = m.matches; showMatch(); }
     if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; return; }
-    const size = S.meshViewer.meshSet(m.verts, m.tris);
+    const size = S.meshViewer.meshSet(m.draw);
+    delete m.draw;   // on the graphics card now
     sv.mesh = m;
     renderFileButtons();
     $('meshEmpty').hidden = true;

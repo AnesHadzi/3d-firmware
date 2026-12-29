@@ -9,7 +9,7 @@ const pts = [], frame = [], name = [];
 const add = (p, f, what) => { pts.push(...p); frame.push(f); name.push(what); };
 for (let x = 0; x < 20; x += 0.2) for (let y = 0; y < 20; y += 0.2) { add([x, y, 10], 0, 'face'); add([x + 0.05, y + 0.05, 10], 1, 'face'); }
 add([5, 5, 15], 0, 'ghost');                                            // only station 1, station 2 looks through it
-for (let h = 0.1; h < 4; h += 0.1) add([12, 8, 10 + h], 0, h > 1.1 ? 'spike' : h < 0.35 ? 'root' : 'low');   // a tail on the face; its low part is within reach of the face
+for (let h = 0.1; h < 4; h += 0.1) add([12, 8, 10 + h], 0, h > 1.1 ? 'spike' : h < 0.45 ? 'root' : 'low');   // a tail on the face; its low part is within reach of the face
 add([8, 12, 15], 0, 'twice'); add([8, 12, 15.1], 1, 'twice');           // both stations see it: kept
 add([60, 60, 15], 0, 'alone');                                          // nothing behind it: nothing says it is not there
 for (let z = 2; z < 10; z += 0.2) add([0, -0.5, z], 0, 'wall');         // a side seen by one station only
@@ -27,6 +27,22 @@ assert.equal(count('alone'), 1, 'seen once with nothing behind: kept');
 assert.equal(count('wall'), all('wall'), 'a side seen once stays');
 assert.equal(out.pos.length, out.n * 3); assert.equal(out.frame.length, out.n);
 assert.equal(cloud.n, n, 'the input is not touched');
+// A wall only station 1 saw, and behind it false points of station 2 in the shape of a triangle: they are no proof that the wall is not
+// there (0.2.108 cut such triangles out of a wall). A point in the air in front of the same false points still goes.
+{
+  const p = [], f = [], what = [], C = cams.subarray(6, 9);
+  const put = (q, k, w) => { p.push(...q); f.push(k); what.push(w); };
+  for (let x = 0; x < 12; x += 0.15) for (let y = 0; y < 12; y += 0.15) put([x, y, 10], 0, 'wall');
+  for (let x = 4; x < 7; x += 0.3) for (let y = 4; y < x; y += 0.3) {   // seen by station 2 through the wall, 1.5 mm behind it
+    const d = [x - C[0], y - C[1], 10 - C[2]], l = Math.hypot(...d);
+    put([x + d[0] / l * 1.5, y + d[1] / l * 1.5, 10 + d[2] / l * 1.5], 1, 'false');
+    if (y < 4.2) put([x - d[0] / l * 3, y - d[1] / l * 3, 10 - d[2] / l * 3], 0, 'air');
+  }
+  const m = f.length, o = reflections({ pos: Float32Array.from(p), w: Float32Array.from(f, (_, i) => i), src: new Uint8Array(m).fill(2), frame: Uint32Array.from(f), col: null, n: m }, cams, stations);
+  const left = {}; for (const i of o.w) left[what[i]] = (left[what[i]] || 0) + 1;
+  assert.equal(left.wall, what.filter((v) => v === 'wall').length, 'the wall has no holes');
+  assert.ok(!left.air, 'the points in the air go');
+}
 // one station cannot judge itself
 assert.equal(reflections(cloud, cams, [{ first_frame: 0, frames: 2 }]).n, n);
 console.log('reflect ok');

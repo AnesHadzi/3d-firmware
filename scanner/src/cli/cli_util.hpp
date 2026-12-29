@@ -25,6 +25,7 @@ std::map<int, std::map<int, StopPair>> group_stops(const std::vector<PairDir>& p
 // Peaks of one laser-on/off pair for cam0 and cam1.
 std::pair<Peaks, Peaks> stop_peaks(const StopPair& sp, const Config& cfg);
 
+std::filesystem::path laser_axis_file(const Config& cfg);   // <calib_dir>/laser_axis.json (learned by scans)
 std::filesystem::path calib_file(const Config& cfg);   // <calib_dir>/calib.json
 std::string local_stamp(const char* strftime_fmt);
 void write_text_file(const std::filesystem::path& file, const std::string& text);   // throws CaptureError

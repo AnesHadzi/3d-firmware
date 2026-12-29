@@ -100,6 +100,7 @@
     "line_neighbors": 2,
     "line_radius_mm": 0.8,
     "line_trim": 2,
+    "sheet_reject_mm": 0.3,
     "ransac_inlier_mm": 0.1,
     "ransac_iters": 500
   },

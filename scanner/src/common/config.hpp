@@ -50,6 +50,7 @@ struct ProfileConfig {
   int line_neighbors = 2;         // scan: a point needs this many others of its laser line within line_radius_mm, else it floats and is dropped (0 = off)
   double line_radius_mm = 0.8;
   int line_trim = 2;              // scan: points dropped at each end of every piece of a laser line (a gap of rows or a jump over line_radius_mm), where edge noise sits (0 = off)
+  double sheet_reject_mm = 0.3;   // laser moved by the servo: a pair further than this from the picture's own laser sheet is dropped (reflections); nearer ones weigh less with the distance (0 = off)
   double ransac_inlier_mm = 0.1; int ransac_iters = 500;
 };
 // Web UI. bench: the Preview page (live views, focusing) and its API; on for prototypes, off in shipped scanners.
