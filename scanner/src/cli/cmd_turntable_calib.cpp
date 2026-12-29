@@ -12,6 +12,7 @@
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
 #include "storage/session.hpp"
+#include "turntable/camera_drift.hpp"
 #include "turntable/center_offset.hpp"
 #include "turntable/track_config.hpp"
 #include "turntable/turntable_calib.hpp"
@@ -90,6 +91,7 @@ int run_turntable_calib(const Config& cfg) {
   } catch (const std::exception& e) { std::fprintf(stderr, "turntable-calib: warning: pictures not saved: %s\n", e.what()); }
   try {
     calib.turntable = cal.finish(tc.calib_min_turn_deg, 60);
+    calib.model = turn_cam1(calib.model, calib.turntable->cam1_turn);   // the dots' table goes with these cameras
     record();
   } catch (const CalibError& e) {
     record();
@@ -102,6 +104,7 @@ int run_turntable_calib(const Config& cfg) {
   std::printf("turntable-calib: the arm's position now counts as level\n");
   std::printf("turntable-calib: done. %d frames over %.0f deg, dot rms %.3f px, ring radius %.2f mm (CAD %.2f), wobble: axis %.3f deg, sideways %.3f mm\n",
               t.frames, t.turn_deg, t.rms_px, t.ring_radius_mm, tc.ring_radius_mm, t.tilt_std_deg, t.shift_std_mm);
+  std::printf("turntable-calib: camera 1 had turned %.3f deg against camera 0 since the last calibration: taken into account\n", cv::norm(t.cam1_turn) * 180 / CV_PI);
   const double off = cv::norm(t.center_offset_mm);
   std::printf("turntable-calib: the disc center sits %.2f mm off the motor axis (tells the quarter turns apart from %.1f mm)\n", off, kMinCenterOffsetMm);
   if (off < kMinCenterOffsetMm) std::printf("warning: the disc is too well centered for that: a scan can number the dots a quarter turn (90 deg) off\n");

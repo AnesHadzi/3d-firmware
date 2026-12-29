@@ -11,6 +11,7 @@
 #include "cli/pose_scan.hpp"
 #include "cli/hardware.hpp"
 #include "common/errors.hpp"
+#include "turntable/camera_drift.hpp"
 #include "turntable/center_offset.hpp"
 #include "turntable/pose_measure.hpp"
 #include "storage/session.hpp"
@@ -50,6 +51,22 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     std::ofstream(tmp) << j.dump(2) << "\n";
     fs::rename(tmp, out_json, ec);
   };
+  // The pose from all dots of the window at once, together with camera 1's turn. Only with a dot table that was made the
+  // same way: with an older one the turn would make up for the table's error, and the points could come out worse.
+  const SolveParams solve = track_params_from(tc).solve;
+  auto with_cameras = [&](PoseMeasurement m) {
+    if (!calib.turntable->cam1_fitted) return m;
+    std::vector<DotMeas> all;
+    for (const DotFrame& f : col.sightings()) all.insert(all.end(), f.found.begin(), f.found.end());
+    const StationFit s = fit_station(calib.model, calib.turntable->table, all, m.pose, solve);
+    if (!s.ok) {
+      std::printf("pose: WARNING camera 1's turn could not be measured with these dots: the calibrated cameras are used\n");
+      return m;
+    }
+    m.pose = s.pose; m.cam1_turn = s.cam1_turn; m.rms_px = s.rms_px;
+    m.axis = axis_pose(axis_from_rig, m.pose);
+    return m;
+  };
   write(PoseMeasurement{});
   bool was_ok = false;
   std::optional<StereoPair> still_frame;   // the last frame of the still window, for the picture record of a scan
@@ -70,11 +87,13 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       col.add(e);
       const PoseMeasurement m = col.state();
       if (m.ok) {
-        result = m; done = true;
+        done = true;
+        const bool due = !was_ok || std::chrono::duration<double>(clock::now() - last_write).count() >= 0.5;
+        if (!hold || due) result = with_cameras(m);
         if (!hold) { if (log) still_frame = std::move(p); return false; }
         // Keeps measuring until it is stopped: the file follows the window, the user's Resume ends this command.
         if (!was_ok) { std::printf("pose: STABLE, the scan can resume\n"); std::fflush(stdout); }
-        if (!was_ok || std::chrono::duration<double>(clock::now() - last_write).count() >= 0.5) { write(m); last_write = clock::now(); }
+        if (due) { write(result); last_write = clock::now(); }
         was_ok = true;
         return true;
       }
@@ -104,6 +123,10 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,
               result.spread_mm, result.rms_px, result.dots[0], result.dots[1], result.dot_count, result.arc_deg);
+  if (calib.turntable->cam1_fitted)
+    std::printf("pose: camera 1 stands %.3f deg off its calibration: corrected\n", cv::norm(result.cam1_turn) * 180 / CV_PI);
+  else
+    std::printf("pose: WARNING the turntable calibration is from an older version: run it again to have the cameras' warming up corrected\n");
   if (!expect_deg && disc_off_its_axis(offset, result.axis.shift_mm))
     std::printf("pose: WARNING the turntable has moved since its calibration (disc center %.1f mm from the axis, calibrated %.1f mm): run the turntable calibration again\n",
                 std::hypot(result.axis.shift_mm[0], result.axis.shift_mm[1]), cv::norm(offset));
@@ -111,7 +134,13 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     const PoseMove mv = pose_move(*before, result.pose);
     std::printf("pose: moved since the last pose %.3f deg, %.3f mm\n", mv.deg, mv.mm);
   }
-  if (log) write_dot_log(log->file, log->run, log->append, dot_sights(calib.model, calib.turntable->table, result.pose, col.sightings(), track_params_from(tc).solve.rim_samples));
+  if (log) write_dot_log(log->file, log->run, log->append, dot_sights(turn_cam1(calib.model, result.cam1_turn), calib.turntable->table, result.pose, col.sightings(), solve.rim_samples));
+  if (log && calib.turntable->cam1_fitted) {   // test record: how camera 1 stood at every station
+    std::ofstream f(log->file.parent_path() / "cameras.csv", log->append ? std::ios::app : std::ios::trunc);
+    if (!log->append) f << "run,cam1_turn_x_deg,cam1_turn_y_deg,cam1_turn_z_deg,rms_px\n";
+    const cv::Vec3d t = result.cam1_turn * (180 / CV_PI);
+    f << log->run << ',' << t[0] << ',' << t[1] << ',' << t[2] << ',' << result.rms_px << '\n';
+  }
   if (log && still_frame) {   // test record: the picture pair of this station, next to the dot record
     char name[32];
     std::snprintf(name, sizeof name, "station_%02d", log->run);

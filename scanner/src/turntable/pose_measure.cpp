@@ -61,7 +61,8 @@ nlohmann::json pose_to_json(const PoseMeasurement& m) {
           {"shift_mm", {m.axis.shift_mm[0], m.axis.shift_mm[1], m.axis.shift_mm[2]}},
           {"rig_from_turntable", {{"R", R}, {"t", {m.pose.t[0], m.pose.t[1], m.pose.t[2]}}}},
           {"drift_deg", m.drift_deg}, {"drift_mm", m.drift_mm}, {"spread_deg", m.spread_deg}, {"spread_mm", m.spread_mm},
-          {"rms_px", m.rms_px}, {"dots", {m.dots[0], m.dots[1]}}, {"dot_count", m.dot_count}, {"arc_deg", m.arc_deg}};
+          {"rms_px", m.rms_px}, {"dots", {m.dots[0], m.dots[1]}}, {"dot_count", m.dot_count}, {"arc_deg", m.arc_deg},
+          {"cam1_turn_deg", {m.cam1_turn[0] * kDeg, m.cam1_turn[1] * kDeg, m.cam1_turn[2] * kDeg}}};
 }
 
 std::optional<Rigid> pose_from_json(const nlohmann::json& j) {
@@ -84,6 +85,19 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f) {
   const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
   if (j.is_discarded()) return std::nullopt;
   return pose_from_json(j);
+}
+
+cv::Vec3d cam1_turn_from_json(const nlohmann::json& j) {
+  try {
+    const auto& a = j.at("cam1_turn_deg");
+    return cv::Vec3d(a.at(0).get<double>(), a.at(1).get<double>(), a.at(2).get<double>()) * (1 / kDeg);
+  } catch (const std::exception&) { return {0, 0, 0}; }
+}
+
+cv::Vec3d read_cam1_turn(const std::filesystem::path& f) {
+  std::ifstream in(f);
+  const nlohmann::json j = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
+  return j.is_discarded() ? cv::Vec3d(0, 0, 0) : cam1_turn_from_json(j);
 }
 
 void write_pose_file(const std::filesystem::path& f, const Rigid& axis_from_rig, const Rigid& rig_from_tt) {

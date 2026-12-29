@@ -50,16 +50,27 @@ bool predict_dot_pixel(const StereoModel& m, int cam, const TableDot& d, const R
   const CameraModel& cm = cam == 0 ? m.cam0 : m.cam1;
   const Rigid C = cam == 0 ? Rigid{} : Rigid{m.R, m.T};
   const Rigid TC = C * T;   // camera <- turntable
-  if (rim_samples <= 0) return project_pixel(cm, TC * d.X, px);
+  if (rim_samples < 3) return project_pixel(cm, TC * d.X, px);
   thread_local std::vector<cv::Vec3d> rim;
   dot_rim(d, rim_samples, rim);
-  cv::Vec2d acc(0, 0);
-  for (const auto& X : rim) {
+  // The area center of the dot's outline, which is what the detector measures. Neither the picture of the dot's center nor
+  // the mean of the rim is there when the dot is slanted or the lens bends it (0.07 and 0.03 px off on the scanner).
+  cv::Vec2d first, before, sum(0, 0);
+  double area = 0;
+  for (size_t k = 0; k < rim.size(); ++k) {
     cv::Vec2d q;
-    if (!project_pixel(cm, TC * X, q)) return false;
-    acc += q;
+    if (!project_pixel(cm, TC * rim[k], q)) return false;
+    if (k == 0) { first = q; continue; }
+    q -= first;
+    if (k > 1) {
+      const double x = before[0] * q[1] - q[0] * before[1];
+      area += x;
+      sum += x * (before + q);
+    }
+    before = q;
   }
-  px = acc * (1.0 / rim_samples);
+  if (std::abs(area) < 1e-9) return project_pixel(cm, TC * d.X, px);   // seen edge-on
+  px = first + sum * (1 / (3 * area));
   return true;
 }
 

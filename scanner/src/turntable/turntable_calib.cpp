@@ -1,4 +1,5 @@
 #include "turntable/turntable_calib.hpp"
+#include "turntable/camera_drift.hpp"
 #include "turntable/center_offset.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -154,13 +155,8 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
 
   std::vector<std::vector<DotMeas>> cm(K);
   for (size_t k = 0; k < K; ++k) cm[k] = rec_[k].meas;
-  for (int round = 0; round < 9; ++round) {
-    // (a) dot positions from all sightings
-    std::vector<std::vector<Sight>> by_dot(N);
-    for (size_t k = 0; k < K; ++k)
-      for (const DotMeas& d : cm[k]) by_dot[size_t(d.idx)].push_back({int(k), d.cam, d.u, d.v});
-    for (size_t i = 0; i < N; ++i) fit_dot(m_, poses, by_dot[i], table.dots[i]);
-    // (b) the table into its own frame: plane of the ring -> z, circle center -> axis, dot 0 -> x
+  // The table into its own frame: plane of the ring -> z, circle center -> axis, dot 0 -> x.
+  auto own_frame = [&] {
     std::vector<cv::Vec3d> P;
     for (const auto& d : table.dots) P.push_back(d.X);
     Circle3 ring;
@@ -173,26 +169,47 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     const Rigid Gi = G.inverse();
     for (auto& d : table.dots) { d.X = Gi * d.X; d.n = Gi.R * d.n; }
     for (auto& T : poses) T = T * G;
-    // (c) poses again with the refined table
+  };
+  StereoModel m = m_;
+  auto fit_poses = [&] {
     for (size_t k = 0; k < K; ++k) {
-      PoseSolution s = solve_pose(m_, table, cm[k], poses[k], sp);
+      PoseSolution s = solve_pose(m, table, cm[k], poses[k], sp);
       if (s.ok) poses[k] = s.pose;
     }
+  };
+  for (int round = 0; round < 9; ++round) {
+    // (a) dot positions from all sightings
+    std::vector<std::vector<Sight>> by_dot(N);
+    for (size_t k = 0; k < K; ++k)
+      for (const DotMeas& d : cm[k]) by_dot[size_t(d.idx)].push_back({int(k), d.cam, d.u, d.v});
+    for (size_t i = 0; i < N; ++i) fit_dot(m_, poses, by_dot[i], table.dots[i]);
+    own_frame();   // (b)
+    fit_poses();   // (c) again with the refined table
   }
+  // Then everything at once, with camera 1's turn: the cameras are no longer quite where the camera calibration found them.
+  cv::Vec3d cam1_turn(0, 0, 0);
+  fit_turn(m_, table, poses, cm, cam1_turn, sp);
+  if (cv::norm(cam1_turn) * 180 / CV_PI > kMaxCam1TurnDeg)
+    throw CalibError("turntable-calib: the cameras have turned " + std::to_string(cv::norm(cam1_turn) * 180 / CV_PI) + " deg against each other since the camera calibration: run the camera calibration again");
+  m = turn_cam1(m_, cam1_turn);
+  own_frame();
+  fit_poses();
   // quality, axis, wobble
   double sum2 = 0; long n = 0;
   log_.assign(K, {});
   for (size_t k = 0; k < K; ++k) {
-    PoseSolution s = solve_pose(m_, table, cm[k], poses[k], sp);
+    PoseSolution s = solve_pose(m, table, cm[k], poses[k], sp);
     if (!s.ok) continue;
     poses[k] = s.pose;
     DotFrame frame{cm[k], {}};
     for (size_t i = 0; i < cm[k].size() && i < s.kept.size(); ++i) if (s.kept[i]) frame.kept.push_back(cm[k][i]);
-    log_[k] = dot_sights(m_, table, s.pose, {frame}, sp.rim_samples);
+    log_[k] = dot_sights(m, table, s.pose, {frame}, sp.rim_samples);
     sum2 += s.rms_px * s.rms_px * (s.n_used[0] + s.n_used[1]); n += s.n_used[0] + s.n_used[1];
   }
   TurntableCalib c;
   c.table = table;
+  c.cam1_fitted = true;
+  c.cam1_turn = cam1_turn;
   c.frames = int(K);
   c.rms_px = n ? std::sqrt(sum2 / double(n)) : 0;
   c.dot_sights.assign(N, 0);

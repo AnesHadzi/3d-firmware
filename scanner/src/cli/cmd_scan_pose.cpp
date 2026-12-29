@@ -26,6 +26,7 @@
 #include "profile/laser_roi.hpp"
 #include "profile/profile.hpp"
 #include "storage/session.hpp"
+#include "turntable/camera_drift.hpp"
 #include "turntable/pose_measure.hpp"
 #include "turntable/rigid.hpp"
 #include <memory>
@@ -250,6 +251,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
   const bool disc = cfg.turntable.enabled && calib.turntable && line_test_s <= 0;   // the laser search is limited to the disc
   std::optional<Rigid> fixed;
   AxisPose fixed_axis;
+  StereoModel model = calib.model;   // with a pose: the cameras as the dots saw them just now
   if (line_test_s <= 0 && !pose_file.empty()) {
     if (!calib.turntable) {
       std::cerr << "scanner: scan: no turntable calibration in " << cf.string() << " (run turntable-calib)\n";
@@ -260,6 +262,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       std::cerr << "scanner: scan: no valid pose in " << pose_file.string() << ": run pose first\n";
       return kExitFail;
     }
+    model = turn_cam1(calib.model, read_cam1_turn(pose_file));
     fixed_axis = axis_pose(calib.turntable->rig_from_axis.inverse(), *fixed);
     std::printf("scan: fixed pose: turn %.3f deg, tilt %.3f deg, shift %.3f %.3f %.3f mm\n", fixed_axis.theta_deg, fixed_axis.tilt_deg,
                 fixed_axis.shift_mm[0], fixed_axis.shift_mm[1], fixed_axis.shift_mm[2]);
@@ -313,10 +316,10 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
         const double a = 2 * CV_PI * k / 90;
         rim.push_back(calib.turntable->rig_from_axis * cv::Vec3d(r * std::cos(a), r * std::sin(a), 0));
       }
-      roi0 = make_disc_roi(calib.model, 0, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
-      roi1 = make_disc_roi(calib.model, 1, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
+      roi0 = make_disc_roi(model, 0, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
+      roi1 = make_disc_roi(model, 1, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
       std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; laser search on the turntable (disc r %.0f mm, %.0f px margin; cut left, right and below it): %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                  r, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
+                  r, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
     } else if (cfg.profile.swept_laser) {
       std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; the whole image is searched (no turntable calibration)\n");
     } else if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
@@ -329,15 +332,15 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
           const cv::Vec3d a = axis_from_rig * X;
           return a[0] * a[0] + a[1] * a[1] <= r * r && a[2] >= z0 && a[2] <= z1;
         };
-        roi0 = make_laser_roi(calib.model, *calib.laser_plane, 0, cfg.profile.line_axis, inside, pp.roi_margin_px);
-        roi1 = make_laser_roi(calib.model, *calib.laser_plane, 1, cfg.profile.line_axis, inside, pp.roi_margin_px);
+        roi0 = make_laser_roi(model, *calib.laser_plane, 0, cfg.profile.line_axis, inside, pp.roi_margin_px);
+        roi1 = make_laser_roi(model, *calib.laser_plane, 1, cfg.profile.line_axis, inside, pp.roi_margin_px);
         std::printf("scan: laser search limited to the turntable volume (r %.0f mm, z %.0f..%.0f mm) + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                    r, z0, z1, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
+                    r, z0, z1, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
       } else {
-        roi0 = make_laser_roi(calib.model, *calib.laser_plane, 0, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
-        roi1 = make_laser_roi(calib.model, *calib.laser_plane, 1, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
+        roi0 = make_laser_roi(model, *calib.laser_plane, 0, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
+        roi1 = make_laser_roi(model, *calib.laser_plane, 1, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
         std::printf("scan: laser search limited to depth %.0f..%.0f mm + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                    pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(calib.model.cam0)), 100 * roi_area_share(*roi1, line_len(calib.model.cam1)));
+                    pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
       }
     }
     CamWorker cam1_worker;
@@ -362,7 +365,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       find0_ms += std::chrono::duration<double, std::milli>(clock::now() - a0).count();
       cam1_worker.wait();
       t_b = clock::now();
-      ProfileResult r = build_profile(calib.model, plane, pk0, pk1, cfg.profile);
+      ProfileResult r = build_profile(model, plane, pk0, pk1, cfg.profile);
       r.stats.stray = drop_stray(r.points, cfg.profile.line_radius_mm, cfg.profile.line_neighbors);
       r.stats.trimmed = trim_line_ends(r.points, cfg.profile.line_axis, cfg.profile.line_trim, cfg.profile.line_radius_mm);
       if (fixed) {   // into the turntable's frame, inside the crop
