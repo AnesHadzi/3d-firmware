@@ -7,6 +7,7 @@ int run_serve(const Config& cfg, const ServeOptions& o) {
   web::ServerOptions so;
   so.cfg = cfg;
   so.config_path = o.config_path;
+  so.config_error = o.config_error;
   so.cli = o.cli;
   so.web_root = o.web_root;
   so.three_root = o.three_root;

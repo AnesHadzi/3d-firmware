@@ -1,23 +1,17 @@
 import * as api from './api.js';
-import { RecordStream, PointCloud } from './cloud.js';
-import { stationsFromPoses, posesCsv, buildScanFile, parseScanFile, binaryStl } from './scanfile.js';
+import { RecordStream, PointCloud, addRecords } from './cloud.js';
+import { stationsFromPoses, posesCsv, posesReader, buildScanFile, parseScanFile, binaryStl, duration } from './scanfile.js';
+import { scanText, scanTime, jobClock, calibrated } from './status.js';
 
 const $ = (id) => document.getElementById(id);
-const MODES = {
-  auto: { label: 'Auto', desc: 'Recommended. A quick first pass picks the number of stops and the exposure for this object.' },
-  detailed: { label: 'Detailed', desc: 'More frames per stop. Slower, finest detail.' },
-  quick: { label: 'Quick', desc: 'Single frame per stop. Fast check that the object scans well.' },
-};
-const KIND = { scan: 'Scan', calib: 'Calibration', plane: 'Laser plane' };
-const INFO_ICON = '<span class="tip" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>';
+const KIND = { scan: 'Old scan', calib: 'Calibration', plane: 'Old laser plane' };   // the folders on the SD card, by name
 
 const S = {
-  view: 'scan', calMode: 'manual', mode: 'auto',
+  view: 'scan',
   status: null, calib: null, viewer: null, meshViewer: null, poller: null,
-  scanView: { id: null, n: 0, busy: false, meshed: null, file: null, mesh: null, inputs: null, build: 0, worker: null, add: null },
-  savedStops: {}, lastJobState: '', net: null, updating: false,
+  scanView: { id: null, n: 0, busy: false, meshed: null, file: null, mesh: null, inputs: null, build: 0, worker: null, add: null, saved: null },   // saved: id:points of the scan Save scan was used for
+  lastJobState: '', net: null, updating: false,
 };
-if (!MODES[S.mode]) S.mode = 'auto';
 
 // ---------- small helpers ----------
 function el(tag, props, ...kids) {
@@ -31,7 +25,6 @@ function setKv(box, rows) {
     el('div', { className: 'kv' }, el('span', { textContent: k }), el('span', { textContent: v, className: mono ? 'mono' : '' }))));
 }
 const fmtDate = (iso) => { const d = new Date(iso); return isNaN(d) ? (iso || '–') : d.toLocaleString(); };
-const project = () => (S.status && S.status.project) || null;
 const jobOf = () => (S.status && S.status.job) || { state: 'idle', log: [] };
 const running = () => jobOf().state === 'running';
 const scanning = () => running() && jobOf().name === 'scan';   // the points are still coming
@@ -58,41 +51,15 @@ async function act(fn) {
   }
 }
 
-// The scanner remembers the last scan mode, object finish and export format for every browser.
-const touched = new Set();   // keys changed on this page before the stored settings arrived win over them
-function saveSetting(key, value) { touched.add(key); api.post('/api/settings', { [key]: value }).catch(() => {}); }
 // The scanner's name (its host name) at the top left and in the browser tab.
 function setBrand(name) {
   if (!name) return;
   $('brandName').textContent = name;
   document.title = name;
 }
-async function loadSettings() {
-  let st;
-  try { st = await api.get('/api/settings'); } catch (e) { return; }
-  setBrand(st.name);
-  if (MODES[st.mode] && !touched.has('mode')) { S.mode = st.mode; renderModes(); renderScan(); }
-  if (st.finish && !touched.has('finish')) $('finish').value = st.finish;
-  const r = document.querySelector('input[name=fmt][value="' + st.export_format + '"]');
-  if (r && !r.disabled && !touched.has('export_format')) r.checked = true;
-}
 const fmtBytes = (n) => n == null ? '–' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' kB';
 
 // ---------- dialogs ----------
-function askName({ title, value = '', ok = 'OK', note = '' }) {
-  return new Promise((resolve) => {
-    const d = $('nameDialog');
-    $('nameTitle').textContent = title;
-    $('nameInput').value = value;
-    $('nameNote').textContent = note || 'Letters, digits, - and _ (up to 40 characters).';
-    $('nameOk').textContent = ok;
-    d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? $('nameInput').value.trim() : null), { once: true });
-    d.returnValue = 'cancel';
-    d.showModal();
-    $('nameInput').select();
-  });
-}
-$('nameCancel').addEventListener('click', () => $('nameDialog').close('cancel'));
 function confirmBox({ title, text, ok = 'OK', danger = false }) {
   return new Promise((resolve) => {
     const d = $('confirmDialog');
@@ -108,11 +75,12 @@ function confirmBox({ title, text, ok = 'OK', danger = false }) {
 }
 
 // ---------- navigation ----------
+const VIEWS = ['scan', 'network', 'settings', 'advanced', 'preview', 'about', 'calib'];
 function showView(v) {
   if (v !== 'preview' && PV.on) pvStop();
   S.view = v;
   if (v === 'preview' && S.status && !S.status.bench) v = 'advanced';
-  for (const id of ['scan', 'library', 'network', 'settings', 'advanced', 'preview', 'about', 'calib']) $('view-' + id).hidden = id !== v;
+  for (const id of VIEWS) $('view-' + id).hidden = id !== v;
   document.querySelectorAll('.navbtn').forEach((b) => {
     if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -123,7 +91,6 @@ function showView(v) {
 // Data for a view is only requested once the first status poll has made this tab the owner.
 function loadView() {
   if (!S.status) return;
-  if (S.view === 'library') loadLibrary();
   if (S.view === 'network') loadNetwork();
   if (S.view === 'settings') loadSettingsView();
   if (S.view === 'advanced') loadConfig();
@@ -141,9 +108,7 @@ function onStatus(st) {
   $('inUse').hidden = true;
   const firstTime = !S.status;
   S.status = st;
-  if (firstTime) { loadView(); loadSettings(); }
-  const p = st.project;
-  if (p && !(p.name in S.savedStops)) S.savedStops[p.name] = p.stops;
+  if (firstTime) { loadView(); loadName(); }
   renderHeader();
   renderScan();
   renderMaintenanceJob();
@@ -151,10 +116,7 @@ function onStatus(st) {
   if (!st.bench && S.view === 'preview') showView('advanced');
   renderPreviewState();
   const js = st.job.state;
-  if (S.lastJobState === 'running' && js !== 'running') {
-    S.covKey = null;   // the calibration views refresh after every job
-    if (S.view === 'library') loadLibrary();
-  }
+  if (S.lastJobState === 'running' && js !== 'running') S.covKey = null;   // the calibration views refresh after every job
   S.lastJobState = js;
   if (S.view === 'calib') loadCalib();
   syncViewer();
@@ -170,47 +132,31 @@ function renderInUse(st) {
   let status = 'Idle';
   if (j.state === 'running') status = 'Busy · ' + (j.name || 'job') + (j.log && j.log.length ? ' · ' + j.log[j.log.length - 1] : '');
   const rows = [['Used by', [u.agent, u.ip].filter(Boolean).join(' · ') || 'unknown'], ['Since', fmtDate(u.since), true], ['Status', status]];
-  if (st.project) rows.push(['Project', st.project.name, true]);
   setKv($('inUseInfo'), rows);
   $('inUse').hidden = false;
 }
 
 function renderHeader() {
-  const p = project();
-  $('projName').textContent = p ? p.name : 'No project';
-  const dirty = p && p.stops !== S.savedStops[p.name];
-  const d = $('projDirty');
-  d.textContent = !p ? '' : (dirty ? '● unsaved changes' : 'saved');
-  d.className = 'small ' + (dirty ? 'dirty' : 'muted');
-  for (const id of ['btnSave', 'btnSaveAs', 'btnExport']) $(id).disabled = !p;
-  const ok = S.status.calib && S.status.calib.cameras && S.status.calib.plane;
+  const ok = calibrated(S.status.calib), bad = S.status.config_error;
   $('calibChip').className = 'chip' + (ok ? ' ok' : '');
   $('calibChipText').textContent = ok ? 'Calibrated' : 'Requires calibration';
+  $('configError').hidden = !bad;
+  if (bad) $('configErrorText').textContent = bad;
 }
 
 // ---------- scan view ----------
-function renderModes() {
-  const box = $('modes');
-  box.replaceChildren(...Object.entries(MODES).map(([k, m]) => {
-    const b = el('button', { className: 'mode', title: m.desc, type: 'button' });
-    b.append(m.label);
-    b.insertAdjacentHTML('beforeend', INFO_ICON);
-    b.setAttribute('aria-pressed', String(S.mode === k));
-    b.setAttribute('aria-label', m.label + '. ' + m.desc);
-    b.addEventListener('click', () => {
-      S.mode = k; saveSetting('mode', k);
-      renderModes(); if (S.status) renderScan();
-    });
-    return b;
-  }));
-}
+// The scan on the scanner: which one, and whether it is saved.
+const scanKey = () => { const sc = S.status && S.status.scan; return sc ? sc.id + ':' + sc.points : null; };
+const scanSaved = () => scanKey() !== null && S.scanView.saved === scanKey();
 
-// How a scan job ended.
-function outcome(job) {
-  if (job.state === 'done') return 'Done · scan saved.';
-  const log = job.log || [], why = [...log].reverse().find((l) => /^scanner:/.test(l)) || log[log.length - 1] || '';
-  return (job.cancelled ? 'Stopped · scan saved' : 'Failed (exit code ' + job.exit_code + ')') + (why ? ' · ' + why : '');
+// The timer of a running scan, ticking on its own between two answers of the scanner.
+const clock = jobClock();
+function renderScanTime() {
+  const text = S.status ? scanTime(jobOf(), clock.now(performance.now())) : '';
+  $('scanTime').hidden = !text;
+  $('scanTime').textContent = text;
 }
+setInterval(renderScanTime, 1000);
 
 function renderScan() {
   const st = S.status;
@@ -220,42 +166,19 @@ function renderScan() {
   const poseRun = run && job.name === 'pose';
   const tiltRun = run && job.name === 'tilt';
   const homeRun = run && job.name === 'home';
-  const scanBefore = job.name === 'home' && st.last_scan ? outcome(st.last_scan) + ' · ' : '';
-  const p = project();
-  const lastLine = job.log && job.log.length ? job.log[job.log.length - 1] : '';
-  document.querySelectorAll('#modes .mode').forEach((b) => { b.disabled = run; });
-
   const btn = $('scanBtn');
   if (scanRun || poseRun || tiltRun || homeRun) { btn.textContent = 'Stop'; btn.className = 'btn big-btn danger'; btn.disabled = false; }
   else if (run) { btn.textContent = 'Busy: ' + (job.name || 'job'); btn.className = 'btn big-btn'; btn.disabled = true; }
-  else { btn.textContent = 'Scan · ' + MODES[S.mode].label; btn.className = 'btn big-btn primary'; btn.disabled = false; }
+  else { btn.textContent = 'Scan'; btn.className = 'btn big-btn primary'; btn.disabled = false; }
 
   const fill = $('scanBar');
   const done = !run && job.name === 'scan' && job.state === 'done';
   fill.className = 'bar-fill' + (run ? ' busy' : (done ? ' ok' : ''));
   fill.style.width = done ? '100%' : '';
 
-  let text;
-  const calOk = st.calib && st.calib.cameras && st.calib.plane;
-  // The full scan alternates pose, scan-pose and move (and tilts between turns): the last line with one of their prefixes says which is running.
-  const phase = [...(job.log || [])].reverse().find((l) => /^(pose|scan|move|tilt):/.test(l)) || '';
-  const why = [...(job.log || [])].reverse().find((l) => /^scanner:/.test(l)) || lastLine;   // `scanner off` logs after the error
-  const station = (job.log || []).map((l) => (l.match(/^station: (\d+\/\d+)/) || [])[1]).filter(Boolean).pop();
-  const at = station ? ' · station ' + station : '';
-  if (poseRun) text = 'Turning the disc…';
-  else if (tiltRun) text = 'Tilting…';
-  else if (homeRun) text = scanBefore + 'moving home…';
-  else if (job.name === 'home') text = scanBefore + (job.state === 'done' ? 'at home' : (job.cancelled ? 'home stopped' : 'home failed' + (why ? ' · ' + why : '')));
-  else if (scanRun && phase.startsWith('move:')) text = 'Turning' + at;
-  else if (scanRun && phase.startsWith('tilt:')) text = 'Tilting' + at;
-  else if (scanRun && !phase.startsWith('scan:')) text = 'Measuring the pose · laser off' + at + ' · ' + (lastLine || 'starting…');
-  else if (scanRun) text = 'Scanning · laser on' + at + ' · ' + (lastLine || 'starting…');
-  else if (run) text = 'Scanner is busy: ' + (job.name || 'job');
-  else if (job.name === 'pose' && job.state === 'failed') text = (job.cancelled ? 'Turn stopped' : 'Turn failed') + (why ? ' · ' + why : '');
-  else if (job.name === 'tilt' && job.state === 'failed') text = (job.cancelled ? 'Tilt stopped' : 'Tilt failed') + (why ? ' · ' + why : '');
-  else if (job.name === 'scan') text = outcome(job);
-  else text = calOk ? 'Ready' : 'Calibrate first for accurate results';
-  $('scanText').textContent = text;
+  $('scanText').textContent = scanText(st, scanSaved());
+  clock.set(job, performance.now());
+  renderScanTime();
 
   const logBox = $('scanLogBox');
   const showLog = ['scan', 'pose', 'tilt', 'home'].includes(job.name) && job.log && job.log.length > 0;
@@ -318,9 +241,14 @@ async function initViewer() {
 // The Mesh choice -> what buildMesh takes.
 const MESH_STYLES = { real: { voxel: 0.4, fine: 0.4, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
 
-const scannerInputs = () => Promise.all([api.getText('/files/poses.csv'), api.get('/api/scan/rig')]);
+// The poses of the scan on the scanner and where its cameras are.
+const readPoses = posesReader((from) => api.getText('/files/poses.csv?from=' + from));
+const scannerInputs = () => Promise.all([readPoses(S.status.scan && S.status.scan.id), api.get('/api/scan/rig')]);
 
-// When a scan has ended: the mesh is built in a worker from the cloud (two-camera points) and the poses of its frames.
+// The scanner builds the mesh of its own scan with the usual settings (src/mesh); everything else is built in this browser.
+const onScanner = (inputs) => inputs === scannerInputs && !S.scanView.add && $('useDots').checked && !$('useIcp').checked && $('meshStyle').value === 'real';
+
+// When a scan has ended: the mesh is built by the scanner or in a worker from the cloud (two-camera points) and the poses of its frames.
 async function buildMeshView(id, inputs = scannerInputs) {
   const sv = S.scanView;
   if (sv.meshed === id) return;
@@ -335,6 +263,20 @@ async function buildMeshView(id, inputs = scannerInputs) {
   try {
     const [poses, rig] = await inputs();
     if (run !== sv.build) return;
+    sv.seconds = rig.scan_s || 0;
+    showScanSize();
+    let device = null, why = '';
+    if (onScanner(inputs)) {
+      info.textContent = 'The scanner is building the mesh…';
+      try {
+        device = await api.postBuffer('/api/scan/mesh', { cut: Number($('cutMm').value) || 0, reflections: $('noReflect').checked });
+      } catch (e) {
+        if (run !== sv.build) return;
+        console.error(e);
+        why = ' · built here, the scanner could not: ' + e.message;
+      }
+      if (run !== sv.build) return;
+    }
     const worker = sv.worker = new Worker('./mesh_worker.js', { type: 'module' });
     const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
     const m = await new Promise((resolve, reject) => {
@@ -348,8 +290,8 @@ async function buildMeshView(id, inputs = scannerInputs) {
       };
       worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
       const add = sv.add && { cloud: sv.add.cloud, poses: sv.add.poses, rig: sv.add.rig, matches: sv.add.matches, index: sv.add.index };
-    const cut = Number($('cutMm').value) || 0;
-      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut, gaps: fillChoice(), reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+      const cut = Number($('cutMm').value) || 0;
+      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut, reflect: $('noReflect').checked, device }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer, ...(device ? [device] : [])]);
     });
     worker.terminate();
     if (run !== sv.build) return; // a newer build or a new scan has started meanwhile
@@ -361,16 +303,11 @@ async function buildMeshView(id, inputs = scannerInputs) {
     sv.mesh = m;
     renderFileButtons();
     $('meshEmpty').hidden = true;
-    info.textContent = 'Size ' + size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + (m.tris.length / 3).toLocaleString() + ' triangles · ' + (m.ms / 1000).toFixed(1) + ' s';
+    info.textContent = 'Size ' + size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + (m.tris.length / 3).toLocaleString() + ' triangles · ' + (m.ms / 1000).toFixed(1) + ' s' + (device ? ' on the scanner' : why);
   } catch (e) {
     console.error(e);
     if (run === sv.build) info.textContent = 'Mesh failed: ' + e.message;
   }
-}
-
-// The Fill lines choice, or null when it is off (fill.js).
-function fillChoice() {
-  return $('fillOn').checked ? { gap: Number($('fillGap').value) || 0, depth: Number($('fillDepth').value) || 0 } : null;
 }
 
 // Stops a mesh being built and drops the one on screen.
@@ -429,16 +366,9 @@ $('addScanFile').addEventListener('change', async () => {
   if (!f || !S.scanView.inputs) return;
   try {
     const scan = parseScanFile(await f.arrayBuffer());
-    const sv = S.scanView, points = new PointCloud(), dv = new DataView(scan.records), rec = scan.recordBytes;
-    for (let o = 0; o + rec <= scan.records.byteLength; o += rec) {
-      points.add(dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true), dv.getFloat32(o + 12, true),
-        0, 0, 0, dv.getUint8(o + 16), dv.getUint32(o + 17, true));
-    }
-    const n = points.n;
-    sv.add = {
-      name: f.name, poses: posesCsv(scan.meta.stations), rig: { ...scan.meta.rig, step_deg: scan.meta.step_deg }, matches: null, index: 0,
-      cloud: { pos: points.pos.slice(0, n * 3), w: points.w.slice(0, n), src: points.src.slice(0, n), frame: points.frame.slice(0, n), n },
-    };
+    const sv = S.scanView, points = new PointCloud();
+    addRecords(points, scan.records, scan.recordBytes);
+    sv.add = { name: f.name, poses: posesCsv(scan.meta.stations), rig: { ...scan.meta.rig, step_deg: scan.meta.step_deg }, matches: null, index: 0, cloud: points.copy() };
     $('mergeBar').hidden = false;
     $('mergeInfo').textContent = f.name + ' · matching…';
     $('nextMatch').disabled = true;
@@ -455,7 +385,7 @@ $('nextMatch').addEventListener('click', () => {
   rebuildMesh();
 });
 $('cutMm').addEventListener('change', rebuildMesh);
-for (const id of ['noReflect', 'fillOn', 'fillGap', 'fillDepth']) $(id).addEventListener('change', () => { rebuildMesh(); liveReset(); });
+$('noReflect').addEventListener('change', () => { rebuildMesh(); liveReset(); });
 $('removeScan').addEventListener('click', () => { S.scanView.add = null; $('mergeBar').hidden = true; rebuildMesh(); });
 
 // While a scan runs, the processed cloud is made anew every few seconds from the points so far: the finished stations
@@ -475,6 +405,7 @@ async function liveProcess() {
   live.still = still;
   live.at = Date.now();
   const worker = live.worker;
+  worker.onerror = (e) => { console.error(e.message || 'the filter worker failed'); if (live.worker === worker) { live.worker = null; live.busy = false; } };   // the next round starts a new one
   worker.onmessage = (e) => {
     live.busy = false;
     if (e.data.error) { console.error(e.data.error); return; }
@@ -487,7 +418,7 @@ async function liveProcess() {
     const cloud = S.viewer.scanCloud();
     if (!cloud || sv.id !== id || live.worker !== worker) { live.busy = false; return; }
     const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
-    worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still, gaps: fillChoice(), reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
+    worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still, reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
   } catch (e) {
     console.error(e);
     live.busy = false;
@@ -498,7 +429,8 @@ function liveReset() { if (live.worker) live.worker.terminate(); Object.assign(l
 
 function showScanSize() {
   const s = S.viewer.shown();
-  if (s) $('viewInfo').textContent = 'Size ' + s.size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + s.points.toLocaleString() + ' points';
+  if (s) $('viewInfo').textContent = 'Size ' + s.size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + s.points.toLocaleString() + ' points' +
+    (S.scanView.seconds > 0 ? ' · scanned in ' + duration(S.scanView.seconds) : '');
 }
 $('pointsShown').addEventListener('change', () => {
   if (!S.viewer) return;
@@ -522,10 +454,13 @@ const stamp = () => {
 
 $('saveScan').addEventListener('click', async () => {
   $('saveScan').disabled = true;
+  const key = scanKey();
   try {
     const [ply, [csv, rig]] = await Promise.all([api.getBuffer('/files/scan.ply'), scannerInputs()]);
-    const parts = buildScanFile(new Uint8Array(ply), { rig: { stereo: rig.stereo, axis: rig.axis }, step_deg: rig.step_deg, stations: stationsFromPoses(csv) });
+    const parts = buildScanFile(new Uint8Array(ply), { rig: { stereo: rig.stereo, axis: rig.axis }, step_deg: rig.step_deg, scan_s: rig.scan_s, stations: stationsFromPoses(csv) });
     api.saveBlob(new Blob(parts, { type: 'application/octet-stream' }), 'scan-' + stamp() + '.ply');
+    S.scanView.saved = key;
+    renderScan();
   } catch (e) {
     toast('Saving the scan failed: ' + e.message);
   }
@@ -542,7 +477,7 @@ $('openScanFile').addEventListener('change', async () => {
     const scan = parseScanFile(await f.arrayBuffer());
     const sc = S.status && S.status.scan;
     sv.file = { liveId: sc ? sc.id : null };
-    sv.id = 'file';
+    sv.id = 'file'; sv.seconds = 0;
     S.viewer.scanReset();
     clearMesh();
     sv.n = S.viewer.scanAppend(scan.records, scan.recordBytes, (S.status && S.status.calib && S.status.calib.fx) || 0);
@@ -550,7 +485,7 @@ $('openScanFile').addEventListener('change', async () => {
     showScanSize();
     S.viewer.fitScan();
     const csv = posesCsv(scan.meta.stations);
-    buildMeshView('file:' + f.name + ':' + Date.now(), async () => [csv, { ...scan.meta.rig, step_deg: scan.meta.step_deg }]);
+    buildMeshView('file:' + f.name + ':' + Date.now(), async () => [csv, { ...scan.meta.rig, step_deg: scan.meta.step_deg, scan_s: scan.meta.scan_s }]);
   } catch (e) {
     toast(e.message);
   }
@@ -577,13 +512,12 @@ async function syncViewer() {
   if (!sc || sc.id !== sv.id) {
     if (sv.n || sv.id !== null) S.viewer.scanReset();
     clearMesh();
-    sv.id = sc ? sc.id : null; sv.n = 0;
+    sv.id = sc ? sc.id : null; sv.n = 0; sv.seconds = 0;
     $('viewInfo').textContent = '';
   }
   if (!sc || sv.busy) return;
-  if (sv.n >= sc.points) {   // everything is here: once the job is over, make the mesh (the stream may end a poll before the job state does)
-    const key = sc.id + ':' + sc.points;   // a resumed scan has more points: the mesh is built again
-    if (sv.n && !scanning() && sv.meshed !== key) { S.viewer.fitScan(); buildMeshView(key); }
+  if (sv.n >= sc.points) {   // everything is here: once the job is over, aim at the whole cloud and make the mesh
+    if (sv.n && !scanning() && sv.meshed !== scanKey()) { S.viewer.fitScan(); buildMeshView(scanKey()); }
     return;
   }
   sv.busy = true;
@@ -598,86 +532,16 @@ async function syncViewer() {
       const whole = records.push(value);
       if (whole) {
         sv.n = S.viewer.scanAppend(whole, rec, fx);
-        const s = S.viewer.scanSize();
         showScanSize();
         liveProcess();
       }
     }
-    if (!sv.file && !scanning()) { S.viewer.fitScan(); buildMeshView(sc.id); } // finished: aim at the whole cloud, make the mesh
   } catch (e) {
     if (e.status !== 403 && e.status !== 409) console.error(e); // 409: another stream is still closing; retry next poll
   } finally {
     sv.busy = false;
   }
 }
-
-// ---------- header actions ----------
-$('btnSave').addEventListener('click', async () => {
-  const p = project(); if (!p) return;
-  if (await act(() => api.post('/api/project/save', { mode: S.mode }))) {
-    S.savedStops[p.name] = p.stops;
-    renderHeader();
-    toast('Saved ' + p.name, true);
-  }
-});
-$('btnSaveAs').addEventListener('click', async () => {
-  const p = project(); if (!p) return;
-  const to = await askName({ title: 'Save as', value: p.name + '_copy', ok: 'Save', note: 'Copies the project on the scanner: raw frames, stop clouds and settings.' });
-  if (to && await act(() => api.post('/api/projects/' + encodeURIComponent(p.name) + '/copy', { to }))) {
-    S.savedStops[to] = p.stops;
-    toast('Saved as ' + to, true);
-  }
-});
-$('btnExport').addEventListener('click', () => {
-  const p = project(); if (!p) return;
-  $('exportTitle').textContent = 'Export ' + p.name;
-  $('exportText').textContent = p.stops ? '' : 'This project has no stops yet';
-  $('exportDialog').showModal();
-});
-$('finish').addEventListener('change', () => saveSetting('finish', $('finish').value));
-document.querySelectorAll('input[name=fmt]').forEach((r) => r.addEventListener('change', () => { if (r.checked) saveSetting('export_format', r.value); }));
-$('exportGo').addEventListener('click', async () => {
-  const p = project(); if (!p) return;
-  const fmt = document.querySelector('input[name=fmt]:checked').value;
-  $('exportText').textContent = 'Preparing…';
-  try {
-    await api.download('/api/export?project=' + encodeURIComponent(p.name) + '&format=' + fmt, p.name + '.' + fmt);
-    $('exportText').textContent = 'Downloaded ' + p.name + '.' + fmt;
-  } catch (e) { $('exportText').textContent = e.message; }
-});
-
-// ---------- library ----------
-async function loadLibrary() {
-  let list;
-  try { list = await api.get('/api/projects'); } catch (e) { toast(e.message); return; }
-  const body = $('libBody');
-  if (!list.length) {
-    body.replaceChildren(el('tr', {}, el('td', { colSpan: 5, className: 'muted', textContent: 'No projects yet. Press New project.' })));
-    return;
-  }
-  body.replaceChildren(...list.map((p) => {
-    const link = (label, fn, cls) => { const b = el('button', { className: 'linkbtn ' + (cls || ''), textContent: label, type: 'button' }); b.setAttribute('aria-label', label + ' ' + p.name); b.addEventListener('click', fn); return b; };
-    return el('tr', {},
-      el('td', { className: 'mono', textContent: p.name }),
-      el('td', { textContent: KIND[p.kind] || p.kind }),
-      el('td', { textContent: String(p.stops) }),
-      el('td', { className: 'muted', textContent: fmtDate(p.modified) }),
-      el('td', {}, el('div', { className: 'acts' },
-        link('Open', async () => { if (await act(() => api.post('/api/projects/' + encodeURIComponent(p.name) + '/open'))) showView('scan'); }),
-        link('Rename', async () => {
-          const to = await askName({ title: 'Rename ' + p.name, value: p.name, ok: 'Rename' });
-          if (to && await act(() => api.post('/api/projects/' + encodeURIComponent(p.name) + '/rename', { to }))) loadLibrary();
-        }),
-        link('Delete', async () => {
-          if (await confirmBox({ title: 'Delete ' + p.name + '?', text: 'The project and all its frames are removed from the scanner. This cannot be undone.', ok: 'Delete', danger: true })
-            && await act(() => api.del('/api/projects/' + encodeURIComponent(p.name)))) loadLibrary();
-        }, 'bad'))));
-  }));
-}
-$('btnNewProject').addEventListener('click', async () => {
-  const name = await askName({ title: 'New project', value: '', ok: 'Create' });
-  if (name && await act(() => api.post('/api/projects', { name }))) showView('scan');
-});
 
 // ---------- advanced ----------
 const titleCase = (s) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -829,14 +693,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && PV.
 
 $('mHw').addEventListener('click', () => act(() => api.post('/api/hwcheck')));
 $('mOff').addEventListener('click', () => act(() => api.post('/api/off')).then((r) => r && toast('Laser and PWM off', true)));
-$('mLogs').addEventListener('click', async () => {
-  try {
-    const text = await api.getText('/api/logs');
-    const blob = new Blob([text], { type: 'text/plain' });
-    const a = el('a', { href: URL.createObjectURL(blob), download: 'scanner-web.log' });
-    document.body.append(a); a.click(); a.remove();
-  } catch (e) { toast(e.message); }
-});
+$('mLogs').addEventListener('click', () => api.download('/api/logs', 'scanner-web.log').catch((e) => toast(e.message)));
 for (const [id, action, label] of [['mReboot', 'reboot', 'Reboot'], ['mShutdown', 'shutdown', 'Shut down']]) {
   $(id).addEventListener('click', async () => {
     if (await confirmBox({ title: label + ' the scanner?', text: action === 'reboot' ? 'The scanner restarts. This page reconnects when it is back.' : 'The scanner powers down. You must switch it on again by hand.', ok: label, danger: true })) {
@@ -970,7 +827,7 @@ $('wifiScan').addEventListener('click', async () => {
 function loadSettingsView() { loadName(); loadStorage(); loadUpdate(); }
 async function loadName() {
   try {
-    const st = await api.get('/api/settings');
+    const st = await api.get('/api/scanner/name');
     setBrand(st.name);
     if (document.activeElement !== $('scannerName')) $('scannerName').value = st.name || '';
     $('scannerNameUrl').textContent = $('scannerName').value || 'name';
@@ -1008,10 +865,10 @@ async function loadStorage() {
     el('span', { className: 'ssid', textContent: p.name }),
     el('span', { className: 'muted small', textContent: (KIND[p.kind] || p.kind) + ' · ' + fmtBytes(p.bytes) }),
     el('button', { className: 'linkbtn bad', textContent: 'Delete', onclick: async () => {
-      if (await confirmBox({ title: 'Delete ' + p.name + '?', text: 'The project and all its frames are removed from the scanner. This cannot be undone.', ok: 'Delete', danger: true })
+      if (await confirmBox({ title: 'Delete ' + p.name + '?', text: 'The folder and all its pictures are removed from the scanner. This cannot be undone.', ok: 'Delete', danger: true })
         && await act(() => api.del('/api/projects/' + encodeURIComponent(p.name)))) loadStorage();
     } })));
-  $('storageList').replaceChildren(...(rows.length ? rows : [el('div', { className: 'muted small', textContent: 'No projects yet.' })]));
+  $('storageList').replaceChildren(...(rows.length ? rows : [el('div', { className: 'muted small', textContent: 'Nothing saved.' })]));
 }
 $('storageRefresh').addEventListener('click', loadStorage);
 function renderUpdate(u) {
@@ -1042,7 +899,7 @@ $('updFile').addEventListener('change', async () => {
   const f = $('updFile').files[0];
   if (!f) return;
   if (running()) { toast('Wait until the running job has finished'); return; }
-  if (!(await confirmBox({ title: 'Install ' + f.name + '?', text: 'The scanner checks the file, installs the new app and restarts it. This page reconnects by itself. Your projects, calibration and settings are kept.', ok: 'Install' }))) return;
+  if (!(await confirmBox({ title: 'Install ' + f.name + '?', text: 'The scanner checks the file, installs the new app and restarts it. This page reconnects by itself. The calibration and the settings are kept.', ok: 'Install' }))) return;
   S.updating = true;
   $('updPick').disabled = true;
   $('updStatus').textContent = 'Uploading and checking ' + f.name + '…';
@@ -1081,7 +938,7 @@ let aboutText = '';
 async function loadAbout() {
   let s;
   try { s = await api.get('/api/system'); } catch (e) { toast(e.message); return; }
-  const hw = [['Computer', (s.model || 'unknown') + (s.ram_gb ? ' · ' + s.ram_gb + ' GB' : '')], ['Cameras', '2 × InnoMaker IMX296 mono'], ['Laser', '450 nm line'], ['Motion controller', 'SKR Pico · not connected'], ['Serial number', s.serial || 'unknown', true], ['Hostname', s.hostname || 'unknown', true]];
+  const hw = [['Computer', (s.model || 'unknown') + (s.ram_gb ? ' · ' + s.ram_gb + ' GB' : '')], ['Cameras', '2 × IMX296 mono'], ['Laser', 'Red line, swept by a servo'], ['Motor board', 'SKR Pico · ' + (S.status && S.status.motor ? 'connected' : 'not connected')], ['Serial number', s.serial || 'unknown', true], ['Hostname', s.hostname || 'unknown', true]];
   const sw = [['OS image', s.image || 'unknown', true], ['Base', s.base || 'unknown'], ['Kernel', s.kernel || 'unknown', true], ['scanner', s.scanner || 'unknown', true], ['libcamera', s.libcamera || 'unknown', true], ['OpenCV', s.opencv || 'unknown', true], ['libgpiod', s.libgpiod || 'unknown', true]];
   setKv($('aboutHw'), hw);
   setKv($('aboutSw'), sw);
@@ -1101,8 +958,7 @@ $('copyInfo').addEventListener('click', async () => {
 });
 
 // ---------- calibration ----------
-const POSES_MAX = 40, PLANE_MAX = 6;
-const MIN_POSES = 10, MIN_PLANE = 3;
+const POSES_MAX = 40, MIN_POSES = 10;
 async function loadCalib() {
   try { S.calib = await api.get('/api/calib/state'); } catch (e) { return; }
   renderCalib();
@@ -1116,14 +972,13 @@ const r0Key = (c) => (c.report ? c.report.created : '') + '|' + (c.turntable ? c
 function renderCalib() {
   const c = S.calib; if (!c) return;
   const busy = running();
-  const poses = c.poses || 0, pos = c.plane_positions || 0;
+  const poses = c.poses || 0, b = c.board;
+  $('boardText').textContent = b.cols + ' × ' + b.rows + ', ' + +b.square_mm.toFixed(2) + ' mm';
   $('poseCount').textContent = poses + ' / ' + POSES_MAX;
   const pb = $('poseBar');
   pb.style.width = Math.min(100, poses / POSES_MAX * 100) + '%';
   pb.className = 'bar-fill' + (poses >= 25 ? ' ok' : '');
-  $('planeCount').textContent = pos + ' / ' + PLANE_MAX;
   stepBadge($('camStep'), c.cameras_ok);
-  stepBadge($('planeStep'), c.plane_ok);
   stepBadge($('ttStep'), c.turntable_ok);
   const ttRun = busy && jobOf().name === 'calib-turntable';
   $('btnTurntable').disabled = !ttRun && (busy || !c.cameras_ok);
@@ -1138,18 +993,13 @@ function renderCalib() {
   if (S.covKey !== covKey) { S.covKey = covKey; loadCoverage(); loadReport(); }
   $('btnPose').disabled = busy;
   $('btnNewCalib').disabled = busy;
-  $('btnNewPlane').disabled = busy;
   $('btnCalib').disabled = busy || poses < MIN_POSES;
   $('btnCalib').className = 'btn big-btn' + (poses >= MIN_POSES && !c.cameras_ok ? ' ok' : '');
-  $('btnPlanePos').disabled = busy || !c.cameras_ok;
-  $('btnFit').disabled = busy || pos < MIN_PLANE;
-  $('btnFit').className = 'btn big-btn' + (pos >= MIN_PLANE && !c.plane_ok ? ' ok' : '');
   const r = c.report || {};
   $('rmsText').textContent = [num(r.rms0, 2), num(r.rms1, 2), num(r.rms_stereo, 2)].join(' · ') + ' px';
-  $('residualText').textContent = num(r.plane_rms_mm, 2) + ' mm';
   const job = jobOf();
   const box = $('calJobBox');
-  box.hidden = !/^(calib|plane)-/.test(job.name || '');
+  box.hidden = !/^calib-/.test(job.name || '');
   if (!box.hidden) {
     $('calJobHead').textContent = job.name + ' · ' + job.state + (job.exit_code != null && job.state !== 'running' ? ' (exit ' + job.exit_code + ')' : '');
     $('calJobLog').textContent = (job.log || []).join('\n');
@@ -1230,35 +1080,20 @@ function renderTurntableDetail() {
   box.hidden = !s.length;
   box.replaceChildren(...s.map((v, i) => el('i', { className: v < 0.3 * mx ? 'weak' : '', title: 'dot ' + i + ': ' + v + ' frames', style: 'height:' + Math.max(5, v / mx * 100) + '%' })));
 }
-function setCalMode(m) {
-  S.calMode = m;
-  $('calManual').className = m === 'manual' ? 'on' : '';
-  $('calAuto').className = m === 'auto' ? 'on' : '';
-  $('calManual').setAttribute('aria-pressed', String(m === 'manual'));
-  $('calAuto').setAttribute('aria-pressed', String(m === 'auto'));
-  $('calManualBox').hidden = m !== 'manual';
-  $('calAutoBox').hidden = m !== 'auto';
-  $('calModeText').textContent = m === 'manual' ? 'Hold and move the board by hand' : 'Motors move the board (needs turntable)';
-}
-$('calManual').addEventListener('click', () => setCalMode('manual'));
-$('calAuto').addEventListener('click', () => setCalMode('auto'));
-for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnPlanePos', '/api/plane/position'], ['btnFit', '/api/plane/fit'], ['btnTurntable', '/api/turntable/calib']]) {
+for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnTurntable', '/api/turntable/calib']]) {
   // The turntable button reads Stop while its job runs.
   $(id).addEventListener('click', () => act(() => api.post(id === 'btnTurntable' && running() && jobOf().name === 'calib-turntable' ? '/api/job/cancel' : path)));
 }
 
-for (const [id, kind, label] of [['btnNewCalib', 'calib', 'camera calibration poses'], ['btnNewPlane', 'plane', 'laser plane positions']]) {
-  $(id).addEventListener('click', async () => {
-    if (confirm('Start over? This begins a new, empty set of ' + label + '. The old set stays in the Library.')) {
-      await act(() => api.post('/api/calib/new', { kind }));
-      loadCalib();
-    }
-  });
-}
+$('btnNewCalib').addEventListener('click', async () => {
+  if (await confirmBox({ title: 'Start over?', text: 'This begins a new, empty set of camera calibration poses. The old set stays on the scanner: Settings, Storage.', ok: 'Start over' })) {
+    await act(() => api.post('/api/calib/new'));
+    loadCalib();
+  }
+});
 
 // ---------- start ----------
-renderModes();
 const first = location.hash.slice(1);
-showView(['scan', 'library', 'network', 'settings', 'advanced', 'preview', 'about', 'calib'].includes(first) ? first : 'scan');
+showView(VIEWS.includes(first) ? first : 'scan');
 S.poller = api.startPolling(onStatus, onStatusError);
 initViewer();

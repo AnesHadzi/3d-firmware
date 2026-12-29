@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 namespace scanner {
 class PulseSource {
@@ -12,7 +13,10 @@ public:
   virtual void start(double fps, double exposure_us) = 0;
   virtual void stop() = 0;   // idempotent
 };
-// Linux sysfs PWM. Finds pwmchipN whose 'device' link resolves to a path ending in device_suffix.
+// pwmchipN under sysfs_root whose 'device' link resolves to a path ending in device_suffix, or nullopt; `seen` gets the
+// chips there are. Only reads.
+std::optional<std::filesystem::path> find_pwm_chip(const std::filesystem::path& sysfs_root, const std::string& device_suffix, std::string* seen = nullptr);
+// Linux sysfs PWM on the chip find_pwm_chip finds.
 class SysfsPwm : public PulseSource {
 public:
   SysfsPwm(std::filesystem::path sysfs_root, std::string device_suffix, int channel);

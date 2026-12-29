@@ -8,9 +8,11 @@
 #include "calib/calib_file.hpp"
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
-#include "cli/hardware.hpp"
 #include "cli/hw_lock.hpp"
+#include "common/util.hpp"
 #include "common/version.hpp"
+#include "io/output_pin.hpp"
+#include "io/pulse_source.hpp"
 #include "io/trigger_mode.hpp"
 #include "storage/session.hpp"
 #ifdef SCANNER_WITH_LIBCAMERA
@@ -73,27 +75,31 @@ int run_status(const Config& cfg, const fs::path& config_file) {
   lines.push_back({Level::Fail, "cameras: this build has no libcamera support"});
 #endif
   check(lines, "PWM", [&]() -> Line {   // read-only: constructing SysfsPwm would stop a capture in another process
-    auto chip = find_pwm_chip_readonly(cfg.io.pwm_sysfs, cfg.io.pwm_device_suffix);
+    auto chip = find_pwm_chip(cfg.io.pwm_sysfs, cfg.io.pwm_device_suffix);
     if (!chip)
       return {Level::Fail, "no pwmchip whose device ends in '" + cfg.io.pwm_device_suffix + "' under " + cfg.io.pwm_sysfs +
                                " (dtoverlay=pwm,pin=18,func=2?)"};
     const fs::path ch = *chip / ("pwm" + std::to_string(cfg.io.pwm_channel));
     std::string state = fs::is_directory(ch) ? "channel " + std::to_string(cfg.io.pwm_channel) + " exported, enable=" +
-                                                   read_pwm_enable(ch)
+                                                   read_word(ch / "enable")
                                              : "channel " + std::to_string(cfg.io.pwm_channel) + " not exported";
     return {Level::Ok, chip->string() + " (" + state + ")"};
   });
   check(lines, "PWM export", [&]() -> Line {   // read-only: access(W_OK), no write
-    auto chip = find_pwm_chip_readonly(cfg.io.pwm_sysfs, cfg.io.pwm_device_suffix);
+    auto chip = find_pwm_chip(cfg.io.pwm_sysfs, cfg.io.pwm_device_suffix);
     if (!chip) return {Level::Fail, "no pwmchip (see PWM)"};
     const fs::path e = *chip / "export";
     if (::access(e.c_str(), W_OK) == 0) return {Level::Ok, e.string() + " writable"};
     return {Level::Fail, e.string() + " not writable: " + std::strerror(errno) +
                              " (user not in group gpio, or udev pwm rule missing?)"};
   });
+#ifdef SCANNER_WITH_GPIOD
   check(lines, "GPIO", [&]() -> Line {
-    return {Level::Ok, find_gpio_chip_readonly(cfg.io.gpio_chip_label) + " labeled '" + cfg.io.gpio_chip_label + "'"};
+    return {Level::Ok, find_gpio_chip(cfg.io.gpio_chip_label) + " labeled '" + cfg.io.gpio_chip_label + "'"};
   });
+#else
+  lines.push_back({Level::Fail, "GPIO: this build has no libgpiod support"});
+#endif
   check(lines, "disk", [&]() -> Line {
     const double gb = free_space_gb(cfg.capture.sessions_dir);
     return {gb >= cfg.capture.min_free_gb ? Level::Ok : Level::Fail,
@@ -101,11 +107,11 @@ int run_status(const Config& cfg, const fs::path& config_file) {
   });
   check(lines, "calib", [&]() -> Line {
     const fs::path f = calib_file(cfg);
-    if (!fs::exists(f)) return {Level::Warn, f.string() + " missing: run 'scanner calibrate <session>'"};
+    if (!fs::exists(f)) return {Level::Warn, f.string() + " missing: calibrate the cameras and the turntable"};
     const CalibFile c = load_calib(f);
     Line l{Level::Ok, f.string() + " (created " + c.created + fmt(", stereo rms %.3f px)", c.rms_stereo)};
-    if (c.laser_plane) l.text += fmt("; laser plane rms %.3f mm", c.laser_plane->rms_mm) + " (" + c.plane_date + ")";
-    else { l.level = Level::Warn; l.text += "; no laser plane: run 'scanner fit-plane <session>'"; }
+    if (c.turntable) l.text += fmt("; turntable rms %.3f px", c.turntable->rms_px) + " (" + c.turntable->date + ")";
+    else { l.level = Level::Warn; l.text += "; no turntable calibration: run 'scanner turntable-calib'"; }
     return l;
   });
   bool all_ok = true;

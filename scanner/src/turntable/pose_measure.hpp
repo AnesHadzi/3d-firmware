@@ -36,15 +36,9 @@ std::optional<Rigid> pose_from_json(const nlohmann::json& j);   // nullopt if it
 std::optional<Rigid> read_pose_file(const std::filesystem::path& f);
 cv::Vec3d cam1_turn_from_json(const nlohmann::json& j);   // rad; 0 if the pose has none
 cv::Vec3d read_cam1_turn(const std::filesystem::path& f);
-// A pose file for a pose that was not measured (the scan's later stations).
-void write_pose_file(const std::filesystem::path& f, const Rigid& axis_from_rig, const Rigid& rig_from_tt);
 // How far the disc moved between two poses: the total rotation in degrees and the shift of the turntable origin in mm.
 struct PoseMove { double deg = 0, mm = 0; };
 PoseMove pose_move(const Rigid& from, const Rigid& to);
-// The same with its parts, for two measurements of one station (before and after the sweep): tilt, turn and shift are
-// differences against the calibrated axis (after - before), so they stay in a frame that does not turn with the disc.
-struct PoseChange { double deg = 0, mm = 0, tilt_x_deg = 0, tilt_y_deg = 0, turn_deg = 0, dx_mm = 0, dy_mm = 0, dz_mm = 0; };
-PoseChange pose_change(const Rigid& axis_from_rig, const Rigid& before, const Rigid& after);
 // How much repeated measurements of one unmoved pose differ: standard deviations.
 struct PoseNoise { int n = 0; double turn_deg = 0, tilt_deg = 0, shift_mm = 0; };
 PoseNoise pose_noise(const Rigid& axis_from_rig, const std::vector<Rigid>& poses);

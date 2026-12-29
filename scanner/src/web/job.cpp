@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <string_view>
 #include "web/iso_time.hpp"
 extern char** environ;
 namespace scanner::web {
@@ -33,6 +34,7 @@ bool JobRunner::start(const std::string& name, std::vector<Argv> commands, bool 
   if (!worker_done_ || cancelling_) return false;
   if (thread_.joinable()) thread_.join();   // the previous worker has finished
   st_ = JobStatus{name, JobState::Running, std::nullopt, {}, iso8601_now()};
+  started_ = std::chrono::steady_clock::now();
   log_.clear();
   cancel_requested_ = false;
   worker_done_ = false;
@@ -59,14 +61,19 @@ void JobRunner::worker(std::vector<Argv> commands, bool off_on_failure) {
   if (off) run_off();
   std::lock_guard<std::mutex> g(mu_);
   st_.exit_code = code;
+  st_.elapsed_s = elapsed();
   st_.state = code == 0 && !cancel_requested_ ? JobState::Done : JobState::Failed;
   worker_done_ = true;
   cv_.notify_all();
 }
 
+double JobRunner::elapsed() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count(); }
+
 void JobRunner::append_log(const std::string& line) {
   std::lock_guard<std::mutex> g(mu_);
   log_.push_back(line);
+  constexpr std::string_view kStation = "station: ";
+  if (line.starts_with(kStation)) { st_.station = line.substr(kStation.size()); st_.station_s = elapsed(); }
   while (log_.size() > kLogLines) log_.pop_front();
 }
 
@@ -189,6 +196,7 @@ bool JobRunner::running() const {
 JobStatus JobRunner::status() const {
   std::lock_guard<std::mutex> g(mu_);
   JobStatus s = st_;
+  if (s.state == JobState::Running) s.elapsed_s = elapsed();
   s.log.assign(log_.begin(), log_.end());
   return s;
 }

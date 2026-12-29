@@ -52,7 +52,7 @@ public:
   // Combines both cameras into the pose (main thread). `acquire` as given to observe().
   PoseEstimate update(int64_t ts_ns, const Rigid& predicted, bool acquire, const CamObs& c0, const CamObs& c1);
   // What the last search for the turntable found (for the message when it fails): blobs per camera, stereo points, ring inliers.
-  struct AcquireInfo { int blobs0 = 0, blobs1 = 0, paired = 0, ring = 0, matched = 0, geo = 0; double ratio_sum = 0; };
+  struct AcquireInfo { int blobs0 = 0, blobs1 = 0, paired = 0, ring = 0, matched = 0; };
   AcquireInfo acquire_info() const { return info_; }
   void reset() { locked_ = false; rebase_ = false; have_theta_ = false; rate_deg_s_ = 0; have_prev_ = false; have_prev2_ = false; lost_ = 0; }
   // Calibration: measure the turn about this axis frame (axis <- rig) from now on; the turn counter restarts at 0.

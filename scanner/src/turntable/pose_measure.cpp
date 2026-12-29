@@ -2,17 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include "common/util.hpp"
 namespace scanner {
 namespace {
 constexpr double kDeg = 180.0 / CV_PI;
-double median(std::vector<double> v) {
-  if (v.empty()) return 0;
-  const size_t m = v.size() / 2;
-  std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(m), v.end());
-  const double hi = v[m];
-  if (v.size() % 2) return hi;
-  return 0.5 * (hi + *std::max_element(v.begin(), v.begin() + std::ptrdiff_t(m)));
-}
 double angle_deg(const Rigid& a, const Rigid& b) { return cv::norm(rot_log(a.R.t() * b.R)) * kDeg; }
 }  // namespace
 
@@ -100,24 +93,9 @@ cv::Vec3d read_cam1_turn(const std::filesystem::path& f) {
   return j.is_discarded() ? cv::Vec3d(0, 0, 0) : cam1_turn_from_json(j);
 }
 
-void write_pose_file(const std::filesystem::path& f, const Rigid& axis_from_rig, const Rigid& rig_from_tt) {
-  PoseMeasurement m;
-  m.ok = true;
-  m.pose = rig_from_tt;
-  m.axis = axis_pose(axis_from_rig, rig_from_tt);
-  std::ofstream(f) << pose_to_json(m).dump(2) << "\n";
-}
-
 PoseMove pose_move(const Rigid& from, const Rigid& to) {
   const Rigid d = from.inverse() * to;   // the new pose in the old turntable frame
   return {cv::norm(rot_log(d.R)) * kDeg, cv::norm(d.t)};
-}
-
-PoseChange pose_change(const Rigid& axis_from_rig, const Rigid& before, const Rigid& after) {
-  const PoseMove mv = pose_move(before, after);
-  const AxisPose a = axis_pose(axis_from_rig, before), b = axis_pose(axis_from_rig, after);
-  return {mv.deg, mv.mm, b.tilt_x_deg - a.tilt_x_deg, b.tilt_y_deg - a.tilt_y_deg, std::remainder(b.theta_deg - a.theta_deg, 360.0),
-          b.shift_mm[0] - a.shift_mm[0], b.shift_mm[1] - a.shift_mm[1], b.shift_mm[2] - a.shift_mm[2]};
 }
 
 void PoseCollector::add(const PoseEstimate& e) {

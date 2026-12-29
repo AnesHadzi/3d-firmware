@@ -45,6 +45,24 @@ TEST(JobRunner, RunsCommandsInOrderAndSucceeds) {
   EXPECT_FALSE(s.started_at.empty());
 }
 
+// The log keeps 50 lines and a scan prints more than that at one station: the station is remembered apart from it.
+TEST(JobRunner, RemembersTheStationAndWhenItBegan) {
+  JobRunner r;
+  ASSERT_TRUE(r.start("scan", {sh("echo 'station: 1/3'; sleep 0.3; echo 'station: 2/3'; for i in $(seq 60); do echo x; done; sleep 0.3")}));
+  r.wait();
+  const JobStatus s = r.status();
+  EXPECT_EQ(s.log.front(), "x");
+  EXPECT_EQ(s.station, "2/3");
+  EXPECT_GE(s.station_s, 0.3);
+  EXPECT_GE(s.elapsed_s, s.station_s + 0.25);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(r.status().elapsed_s, s.elapsed_s);   // stands still once the job is over
+  ASSERT_TRUE(r.start("pose", {sh("true")}));
+  r.wait();
+  EXPECT_EQ(r.status().station, "");
+  EXPECT_LT(r.status().elapsed_s, s.elapsed_s);
+}
+
 TEST(JobRunner, FailureStopsTheSequence) {
   JobRunner r;
   ASSERT_TRUE(r.start("f", {sh("echo a; exit 3"), sh("echo never")}));

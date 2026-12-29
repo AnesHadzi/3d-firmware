@@ -2,8 +2,10 @@
 #include <unistd.h>
 #include "common/config.hpp"
 #include "common/errors.hpp"
+#include "storage/config_json.hpp"
 #include <cmath>
 #include <fstream>
+#include <nlohmann/json.hpp>
 using namespace scanner;
 static std::filesystem::path write_tmp(const std::string& s) {
   auto p = std::filesystem::temp_directory_path() / ("cfg_" + std::to_string(getpid()) + ".json")   /* tests run in parallel, one process each */;
@@ -11,13 +13,13 @@ static std::filesystem::path write_tmp(const std::string& s) {
 }
 TEST(Config, DefaultsWhenEmptyObject) {
   auto c = load_config(write_tmp("{}"));
-  EXPECT_EQ(c.capture.frames_per_set, 3);
+  EXPECT_DOUBLE_EQ(c.capture.fps, 10);
   EXPECT_DOUBLE_EQ(c.board.square_x_mm, 22.0);
   EXPECT_EQ(c.io.laser_gpio, 23);
 }
 TEST(Config, UnknownKeyIsErrorNamingKey) {
-  try { load_config(write_tmp(R"({"capture":{"frames_per_sett":3}})")); FAIL(); }
-  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("capture.frames_per_sett"), std::string::npos); }
+  try { load_config(write_tmp(R"({"capture":{"exposure":3}})")); FAIL(); }
+  catch (const ConfigError& e) { EXPECT_NE(std::string(e.what()).find("capture.exposure"), std::string::npos); }
 }
 TEST(Config, UnknownSectionIsError) {
   try { load_config(write_tmp(R"({"captur":{}})")); FAIL(); }
@@ -34,11 +36,22 @@ TEST(Config, MissingFileIsErrorNamingPath) {
 TEST(Config, ShippedDefaultFileLoads) {
   Config c;
   ASSERT_NO_THROW(c = load_config(std::filesystem::path(SCANNER_TEST_DATA) / "../../config/scanner.json"));
-  Config d;  // shipped file equals compiled-in defaults
-  EXPECT_EQ(c.profile.line_axis, d.profile.line_axis);
   EXPECT_TRUE(std::isnan(c.peaks.sat_max_fwhm));
-  EXPECT_EQ(c.peaks.method, PeakMethod::Auto);   // the shipped file turns the Gaussian fit on for thin lines
-  EXPECT_EQ(c.capture.sessions_dir, d.capture.sessions_dir);
+  EXPECT_EQ(c.peaks.method, PeakMethod::Steger);
+  EXPECT_DOUBLE_EQ(c.board.square_x_mm, 15.04);   // the board that comes with the scanner
+  EXPECT_DOUBLE_EQ(c.board.square_y_mm, 15.04);
+}
+// The shipped file is where a user sees what can be set: it names every setting, and none that is gone.
+TEST(Config, ShippedDefaultFileNamesEverySetting) {
+  const auto file = std::filesystem::path(SCANNER_TEST_DATA) / "../../config/scanner.json";
+  const nlohmann::json shipped = nlohmann::json::parse(std::ifstream(file)), all = config_to_json(load_config(file));
+  auto keys = [](const nlohmann::json& j) {
+    std::vector<std::string> k;
+    for (const auto& [section, values] : j.items())
+      for (const auto& [name, value] : values.items()) k.push_back(section + "." + name);
+    return k;
+  };
+  EXPECT_EQ(keys(shipped), keys(all));
 }
 TEST(Config, EnumsParse) {
   auto c = load_config(write_tmp(R"({"peaks":{"method":"gauss3"},"profile":{"line_axis":"rows"}})"));
@@ -54,8 +67,11 @@ TEST(Config, WebBench) {
   EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
   EXPECT_FALSE(load_config(write_tmp(R"({"web":{"bench":false}})")).web.bench);
 }
-TEST(Config, LegacyRotateDegIsIgnored) {   // removed in 0.2.20; config files from before still carry it
-  EXPECT_NO_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":0}})")));
+TEST(Config, SettingsThatAreGoneAreIgnored) {   // a settings file on a scanner outlives the updates
+  EXPECT_NO_THROW(load_config(write_tmp(R"({"capture":{"rotate_deg":0,"frames_per_set":3,"rgb_camera":false},
+    "peaks":{"roi_z_min_mm":250,"roi_z_max_mm":520},
+    "profile":{"plane_reject_sigma":3.0,"plane_reject_mm":0.5,"swept_laser":false,"ransac_inlier_mm":0.1,"ransac_iters":500},
+    "turntable":{"min_step_deg":0.08,"wobble_smooth_s":0.4,"roi_extra_mm":20.0}})")));
 }
 
 TEST(Config, ServoProbeExposureDefaultsTo16msAndZeroTurnsItOff) {
@@ -89,4 +105,16 @@ TEST(Config, ScanTiltsAreAListOfAnglesWithinLimits) {
   for (const char* bad : {R"({"motor":{"scan_tilts_deg":[0]}})", R"({"motor":{"scan_tilts_deg":[50]}})", R"({"motor":{"scan_tilts_deg":[5,10,15,20,25]}})",
                           R"({"motor":{"scan_tilts_deg":15}})", R"({"motor":{"scan_tilts_deg":["a"]}})", R"({"motor":{"tilt_scan_cycles":0}})"})
     EXPECT_THROW(load_config(write_tmp(bad)), ConfigError) << bad;
+}
+
+TEST(Config, TheServerStartsWithDefaultsWhenTheFileIsBroken) {
+  const auto f = std::filesystem::temp_directory_path() / ("cfg_broken_" + std::to_string(::getpid()) + ".json");
+  std::ofstream(f) << R"({"peaks": {"method": "tomorrow"}, "motor": {"step_deg": 24}})";
+  std::string error;
+  EXPECT_EQ(load_config_or_defaults(f, error).motor.step_deg, Config{}.motor.step_deg);
+  EXPECT_NE(error.find("peaks.method"), std::string::npos) << error;
+  std::ofstream(f) << R"({"motor": {"step_deg": 24}})";
+  EXPECT_EQ(load_config_or_defaults(f, error).motor.step_deg, 24);
+  EXPECT_EQ(error, "");
+  std::filesystem::remove(f);
 }

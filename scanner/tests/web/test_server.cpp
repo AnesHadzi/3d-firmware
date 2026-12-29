@@ -2,10 +2,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <thread>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
+#include "calib/calib_file.hpp"
 #include "geometry/ply.hpp"
 #include "web/server.hpp"
 namespace fs = std::filesystem;
@@ -20,29 +24,25 @@ std::string slurp(const fs::path& f) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 // A running server on an ephemeral port with a fake CLI (shell script logging its arguments to calls.txt).
-// If the file `slow` exists, the fake CLI's stop-set waits until it is removed (or SIGTERM).
+// While the file `slow` exists, the fake CLI's scan and preview wait (until it is removed, or SIGTERM).
 struct Fixture {
   fs::path dir;
   std::unique_ptr<Server> server;
   std::thread thread;
   int port = 0;
-  explicit Fixture(std::chrono::milliseconds lock_timeout = 10s) {
+  explicit Fixture(std::chrono::milliseconds lock_timeout = 10s, const std::function<void(ServerOptions&)>& change = {}) {
     char t[] = "/tmp/scanner_web_srv_XXXXXX";
     dir = mkdtemp(t);
     fs::create_directories(dir / "www");
     std::ofstream(dir / "www/index.html") << "<html>scanner</html>";
     fs::create_directories(dir / "three/build");
     std::ofstream(dir / "three/build/three.module.js") << "export const R = 111;";
-    std::ofstream(dir / "scanner.json") << R"({"capture": {"frames_per_set": 4}})";
+    std::ofstream(dir / "scanner.json") << R"({"capture": {"fps": 7}})";
     const fs::path cli = dir / "fake_cli.sh";
     std::ofstream(cli) << "#!/bin/sh\n"
                           "echo \"$*\" >> '" << (dir / "calls.txt").string() << "'\n"
                           "echo \"fake $3\"\n"
-                          "if [ \"$3\" = preview ]; then\n"
-                          "  trap 'echo terminated; exit 143' TERM\n"
-                          "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
-                          "fi\n"
-                          "if [ \"$3\" = stop-set ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; then\n"
+                          "if [ \"$3\" = preview ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; then\n"
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
@@ -51,17 +51,21 @@ struct Fixture {
                           "  case \"$out\" in *.json) echo '{\"ok\": false}' > \"$out\";; esac\n"
                           "  if [ -f '" << (dir / "fail_pose").string() << "' ]; then echo 'pose failed' >&2; exit 1; fi\n"
                           "  case \"$out\" in *.json) echo '{\"ok\": true, \"turn_deg\": 1.5, \"rig_from_turntable\": {}}' > \"$out\";; esac\n"
-                          "  if [ \"$4\" = --hold ]; then trap 'echo terminated; exit 143' TERM; while true; do sleep 0.05; done; fi\n"
+                          "fi\n"
+                          "if [ \"$3\" = mesh ]; then\n"
+                          "  trap 'echo terminated; exit 143' TERM\n"
+                          "  while [ -f '" << (dir / "slow_mesh").string() << "' ]; do sleep 0.05; done\n"
+                          "  if [ -f '" << (dir / "fail_mesh").string() << "' ]; then echo 'no memory' >&2; exit 1; fi\n"
+                          "  printf 'MESH %s' \"$8\" > \"$7\"\n"
                           "fi\n"
                           "if [ \"$3\" = move ] && [ -f '" << (dir / "fail_move").string() << "' ]; then exit 1; fi\n"
                           "if [ \"$3\" = calibrate ]; then echo 'calib failed' >&2; exit 4; fi\n"
-                          "if { [ \"$3\" = stop-set ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; } && [ -f '" << (dir / "fail_stop_set").string() << "' ]; then exit 1; fi\n"
+                          "if { [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; } && [ -f '" << (dir / "fail_scan").string() << "' ]; then exit 1; fi\n"
                           "exit 0\n";
     fs::permissions(cli, fs::perms::owner_all);
     ServerOptions o;
     o.cfg.capture.sessions_dir = (dir / "sessions").string();
     o.cfg.capture.calib_dir = (dir / "calib").string();
-    o.cfg.capture.frames_per_set = 4;
     o.config_path = dir / "scanner.json";
     o.cli = cli.string();
     o.web_root = dir / "www";
@@ -75,7 +79,6 @@ struct Fixture {
     o.net.hostnamectl = cli.string();
     o.net.sed = cli.string();
     o.net.systemctl = cli.string();
-    o.settings_path = dir / "settings.json";
     o.preview_dir = dir / "preview";
     o.cfg.motor.device = (dir / "motor").string();   // absent: no motor board, unless a test creates it
     o.scan_dir = dir / "scan";
@@ -94,6 +97,7 @@ struct Fixture {
     o.update_state = dir / "update-state";
     o.update_launch = {launch.string()};
     o.update_active = {"test", "-f", (dir / "installing").string()};
+    if (change) change(o);
     server = std::make_unique<Server>(o);
     port = server->bind_to_any_port("127.0.0.1");
     thread = std::thread([this] { server->listen_after_bind(); });
@@ -115,7 +119,26 @@ struct Fixture {
   }
   std::string calls() const { return slurp(dir / "calls.txt"); }
   void wait_idle() const { server->jobs().wait(); }
+  Projects folders() const { return Projects(dir / "sessions"); }
 };
+// The answer to a request of which only the head is sent: what the server says before it has read any of the body.
+std::string answer_to_head(int port, const std::string& client, const std::string& path, size_t body_bytes) {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(uint16_t(port));
+  inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+  const timeval wait{5, 0};
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+  std::string got;
+  const std::string head = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Client-Id: " + client + "\r\nContent-Length: " + std::to_string(body_bytes) + "\r\n\r\n";
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0 && ::send(fd, head.data(), head.size(), 0) == ssize_t(head.size())) {
+    char buf[1024];
+    for (ssize_t n; got.find('}') == std::string::npos && (n = ::recv(fd, buf, sizeof buf, 0)) > 0;) got.append(buf, size_t(n));
+  }
+  ::close(fd);
+  return got;
+}
 json J(const httplib::Result& r) { return json::parse(r->body); }
 httplib::Result post(httplib::Client& c, const std::string& path, const json& body = json::object()) {
   return c.Post(path, body.dump(), "application/json");
@@ -143,8 +166,6 @@ TEST(WebServer, StatusOwnerAndInUse) {
   EXPECT_TRUE(j["in_use"].is_null());
   EXPECT_EQ(j["job"]["state"], "idle");
   EXPECT_EQ(j["calib"]["cameras"], false);
-  EXPECT_EQ(j["calib"]["plane"], false);
-  EXPECT_TRUE(j["project"].is_null());
 
   j = J(b.Get("/api/status"));
   EXPECT_FALSE(j["owner"]);
@@ -153,10 +174,9 @@ TEST(WebServer, StatusOwnerAndInUse) {
   EXPECT_TRUE(j["in_use"]["since"].is_string());
   EXPECT_EQ(j["job"]["state"], "idle");
   EXPECT_TRUE(j["calib"].is_null());
-  EXPECT_TRUE(j["project"].is_null());
 
   EXPECT_EQ(none.Get("/api/status")->status, 400);
-  EXPECT_EQ(b.Get("/api/projects")->status, 403);
+  EXPECT_EQ(b.Get("/api/storage")->status, 403);
   EXPECT_EQ(post(b, "/api/scan")->status, 403);
 }
 
@@ -173,7 +193,6 @@ TEST(WebServer, LockExpiresAndOtherClientTakesOver) {
 TEST(WebServer, LockExpiryCancelsRunningJob) {
   Fixture f(300ms);
   auto a = f.client("A");
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
   std::ofstream(f.dir / "slow") << "";
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   EXPECT_TRUE(f.server->jobs().running());
@@ -185,42 +204,30 @@ TEST(WebServer, LockExpiryCancelsRunningJob) {
   fs::remove(f.dir / "slow");
 }
 
-TEST(WebServer, ProjectsLifecycle) {
-  Fixture f;
-  auto a = f.client();
-  EXPECT_EQ(J(a.Get("/api/projects")), json::array());
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
-  EXPECT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 409);
-  EXPECT_EQ(post(a, "/api/projects", {{"name", "../x"}})->status, 400);
-  EXPECT_EQ(post(a, "/api/projects", {{"nom", "x"}})->status, 400);
-  EXPECT_EQ(a.Post("/api/projects", "not json", "application/json")->status, 400);
-  json st = J(a.Get("/api/status"));
-  EXPECT_EQ(st["project"], (json{{"name", "vase"}, {"stops", 0}, {"kind", "scan"}}));
+// A full scan ends by itself, so it does not need its page: a closed laptop must not cost ten minutes of scanning.
+TEST(WebServer, AFullScanGoesOnWithoutItsPage) {
+  Fixture f(300ms);
+  auto a = f.client("A"), b = f.client("B");
+  std::ofstream(f.dir / "motor") << "";
+  std::ofstream(f.dir / "slow") << "";
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
+  std::this_thread::sleep_for(1500ms);
+  EXPECT_TRUE(f.server->jobs().running());
+  EXPECT_EQ(f.calls().find(" off\n"), std::string::npos);
+  EXPECT_TRUE(J(b.Get("/api/status"))["owner"]);   // whoever opens the page next takes it over ...
+  ASSERT_EQ(post(b, "/api/job/cancel")->status, 200);   // ... and can stop it
+  EXPECT_FALSE(f.server->jobs().running());
+  fs::remove(f.dir / "slow");
+}
 
-  ASSERT_EQ(post(a, "/api/projects/vase/rename", {{"to", "jug"}})->status, 200);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "jug");
-  ASSERT_EQ(post(a, "/api/projects/jug/copy", {{"to", "jug2"}})->status, 200);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "jug2");
-  ASSERT_EQ(post(a, "/api/projects/jug/open")->status, 200);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "jug");
-  EXPECT_EQ(post(a, "/api/projects/missing/open")->status, 404);
-  EXPECT_EQ(post(a, "/api/projects/bad.name/open")->status, 400);
-  EXPECT_EQ(post(a, "/api/projects/jug/rename", {{"to", "a/b"}})->status, 400);
-
-  ASSERT_EQ(post(a, "/api/project/save", {{"mode", "auto"}})->status, 200);
-  EXPECT_EQ(json::parse(slurp(f.dir / "sessions/jug/project.json"))["mode"], "auto");
-
-  const json list = J(a.Get("/api/projects"));
-  ASSERT_EQ(list.size(), 2u);
-  EXPECT_EQ(list[0]["name"], "jug");
-  EXPECT_EQ(list[0]["kind"], "scan");
-  EXPECT_EQ(list[0]["stops"], 0);
-  EXPECT_TRUE(list[0]["modified"].is_string());
-
-  EXPECT_EQ(a.Delete("/api/projects/jug")->status, 200);
-  EXPECT_EQ(a.Delete("/api/projects/jug")->status, 404);
-  EXPECT_TRUE(J(a.Get("/api/status"))["project"].is_null());
-  EXPECT_EQ(post(a, "/api/project/save", {{"mode", "auto"}})->status, 400);
+TEST(WebServer, AMoveIsStoppedWhenThePageIsGone) {
+  Fixture f(300ms);
+  auto a = f.client("A");
+  std::ofstream(f.dir / "slow") << "";
+  ASSERT_EQ(post(a, "/api/preview/start")->status, 200);
+  for (int i = 0; i < 300 && f.server->jobs().running(); ++i) std::this_thread::sleep_for(10ms);
+  EXPECT_FALSE(f.server->jobs().running());
+  EXPECT_TRUE(f.server->jobs().status().cancelled);
 }
 
 TEST(WebServer, ScanRunsContinuousScanInRam) {
@@ -257,32 +264,15 @@ TEST(WebServer, ScanRunsContinuousScanInRam) {
   EXPECT_EQ(a.Get("/files/scan.ply")->status, 404);
 }
 
-// Without the motor board Scan measures the pose, then scans until Stop. The resume route stays for debugging.
-TEST(WebServer, ResumeContinuesAStoppedScan) {
+TEST(WebServer, StatusShowsTheDiscsPose) {
   Fixture f;
   auto a = f.client();
-  const std::string cfg = (f.dir / "scanner.json").string(), scan_dir = (f.dir / "scan").string(), pose = scan_dir + "/pose.json";
-  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);   // nothing to resume
-  std::ofstream(f.dir / "slow") << "1";                   // the fake scan runs until it is stopped
-  ASSERT_EQ(post(a, "/api/scan")->status, 200);
-  for (int i = 0; i < 100 && J(a.Get("/api/status"))["job"]["log"].size() < 2; ++i) std::this_thread::sleep_for(50ms);
-  {
-    PlyAppender p(f.dir / "scan/scan.ply");   // what the running scan has written so far
-    p.append({{{1, 2, 3}, 0.5f, 2, 0, 1.f, 2.f}});
-  }
-  EXPECT_EQ(post(a, "/api/scan/resume")->status, 409);   // a scan is running
-  ASSERT_EQ(post(a, "/api/job/cancel")->status, 200);
-  f.wait_idle();
-  const int id = J(a.Get("/api/status"))["scan"]["id"];
-  std::ofstream(pose) << R"({"ok": true, "turn_deg": 1.5, "rig_from_turntable": {}})";
-  fs::remove(f.dir / "slow");
-  const json st = J(a.Get("/api/status"));
-  EXPECT_EQ(st["pose"]["turn_deg"], 1.5);
-  EXPECT_FALSE(st["pose"].contains("rig_from_turntable"));
-  ASSERT_EQ(post(a, "/api/scan/resume")->status, 200);
-  f.wait_idle();
-  EXPECT_EQ(J(a.Get("/api/status"))["scan"]["id"], id);   // the same scan: the viewer keeps its cloud
-  EXPECT_NE(f.calls().find(" scan-pose --out " + scan_dir + " --pose " + pose + " --append\n"), std::string::npos);
+  EXPECT_TRUE(J(a.Get("/api/status"))["pose"].is_null());
+  fs::create_directories(f.dir / "scan");
+  std::ofstream(f.dir / "scan/pose.json") << R"({"ok": true, "turn_deg": 1.5, "rig_from_turntable": {}})";
+  const json pose = J(a.Get("/api/status"))["pose"];
+  EXPECT_EQ(pose["turn_deg"], 1.5);
+  EXPECT_FALSE(pose.contains("rig_from_turntable"));
 }
 
 TEST(WebServer, ScanRunsTheFullScanWhenTheMotorIsThere) {
@@ -291,6 +281,20 @@ TEST(WebServer, ScanRunsTheFullScanWhenTheMotorIsThere) {
   EXPECT_FALSE(J(a.Get("/api/status"))["motor"].get<bool>());
   std::ofstream(f.dir / "motor") << "";
   EXPECT_TRUE(J(a.Get("/api/status"))["motor"].get<bool>());
+  ASSERT_EQ(post(a, "/api/scan")->status, 200);
+  f.wait_idle();
+  const std::string dir = (f.dir / "scan").string();
+  std::this_thread::sleep_for(1500ms);   // the arm did not tilt: it stays where it is
+  EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " scan --out " + dir + " --pose " + dir + "/pose.json\n");
+  EXPECT_EQ(J(a.Get("/api/status"))["job"]["name"], "scan");
+}
+
+const auto kTilts = [](ServerOptions& o) { o.cfg.motor.scan_tilts_deg = {15}; };
+
+TEST(WebServer, AScanWithTiltGoesHome) {
+  Fixture f(10s, kTilts);
+  auto a = f.client();
+  std::ofstream(f.dir / "motor") << "";
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string dir = (f.dir / "scan").string();
@@ -331,9 +335,9 @@ TEST(WebServer, TiltRunsTheTiltCommand) {
   EXPECT_EQ(f.calls(), "--config " + (f.dir / "scanner.json").string() + " tilt -2.5\n");
 }
 
-TEST(WebServer, StoppedScanGoesHomeButAllOffDoesNot) {
+TEST(WebServer, StoppedScanWithTiltGoesHomeButAllOffDoesNot) {
   for (const char* route : {"/api/job/cancel", "/api/off"}) {
-    Fixture f;
+    Fixture f(10s, kTilts);
     auto a = f.client();
     std::ofstream(f.dir / "motor") << "";
     std::ofstream(f.dir / "slow") << "";
@@ -384,6 +388,11 @@ TEST(WebServer, ScanPosesAndRigForTheMesh) {
   EXPECT_EQ(rig["axis"]["t"], (json{1, 2, 3}));
   EXPECT_EQ(rig["step_deg"], 30);   // a saved scan needs the motor's step
   EXPECT_FALSE(rig.contains("turntable"));   // only what the mesh needs
+  EXPECT_FALSE(rig.contains("scan_s"));      // a scan without its time
+  std::ofstream(f.dir / "scan/scan_time.json") << "{\"seconds\": 492.5}\n";
+  EXPECT_EQ(J(a.Get("/api/scan/rig"))["scan_s"], 492.5);
+  std::ofstream(f.dir / "scan/scan_time.json") << "{\"sec";
+  EXPECT_EQ(a.Get("/api/scan/rig")->status, 200);
   std::ofstream(f.dir / "calib/calib.json") << R"({"stereo": {"R": [1,0,0,0,1,0,0,0,1], "T": [-190,0,0]}})";
   EXPECT_EQ(a.Get("/api/scan/rig")->status, 404);   // a calibration without the turntable
 }
@@ -391,12 +400,11 @@ TEST(WebServer, ScanPosesAndRigForTheMesh) {
 TEST(WebServer, JobConflictAndCancel) {
   Fixture f;
   auto a = f.client();
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
+  f.folders().create("vase", Config{});
   std::ofstream(f.dir / "slow") << "";
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   EXPECT_EQ(J(a.Get("/api/status"))["job"]["state"], "running");
   EXPECT_EQ(post(a, "/api/scan")->status, 409);
-  EXPECT_EQ(post(a, "/api/projects", {{"name", "other"}})->status, 409);
   EXPECT_EQ(a.Delete("/api/projects/vase")->status, 409);
   EXPECT_EQ(post(a, "/api/calib/pose")->status, 409);
   ASSERT_EQ(post(a, "/api/job/cancel")->status, 200);
@@ -405,7 +413,6 @@ TEST(WebServer, JobConflictAndCancel) {
   EXPECT_EQ(st["job"]["cancelled"], true);
   const std::string calls = f.calls();
   EXPECT_NE(calls.find(" off\n"), std::string::npos);
-  EXPECT_EQ(calls.find("profile"), std::string::npos);
   fs::remove(f.dir / "slow");
 }
 
@@ -421,9 +428,7 @@ TEST(WebServer, OffRunsOffOrCancels) {
 TEST(WebServer, CalibrationFlow) {
   Fixture f;
   auto a = f.client();
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
   EXPECT_EQ(post(a, "/api/calib/run")->status, 400);   // no poses yet
-  EXPECT_EQ(post(a, "/api/plane/fit")->status, 400);
   json cs = J(a.Get("/api/calib/state"));
   EXPECT_EQ(cs["poses"], 0);
   EXPECT_EQ(cs["cameras_ok"], false);
@@ -431,19 +436,16 @@ TEST(WebServer, CalibrationFlow) {
 
   ASSERT_EQ(post(a, "/api/calib/pose")->status, 200);
   f.wait_idle();
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "vase");   // calibration never changes the open project
-  const json list = J(a.Get("/api/projects"));
-  ASSERT_EQ(list.size(), 2u);
-  const std::string calib = list[0]["name"];
+  ASSERT_EQ(f.folders().list().size(), 1u);
+  const std::string calib = f.folders().list()[0].name;
   EXPECT_EQ(calib.rfind("calib-", 0), 0u);
   const std::string cdir = (f.dir / "sessions" / calib).string();
   EXPECT_NE(f.calls().find("calib-pair --session " + cdir + "\n"), std::string::npos);
   EXPECT_EQ(f.server->jobs().status().name, "calib-pose");
   fs::create_directories(f.dir / "sessions" / calib / "0001_calib_0");
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "other"}})->status, 200);   // the user opens something else
-  ASSERT_EQ(post(a, "/api/calib/pose")->status, 200);                       // still the newest calib project
+  ASSERT_EQ(post(a, "/api/calib/pose")->status, 200);   // the next pose goes into the same folder
   f.wait_idle();
-  EXPECT_EQ(J(a.Get("/api/projects")).size(), 3u);
+  EXPECT_EQ(f.folders().list().size(), 1u);
   fs::create_directories(f.dir / "sessions" / calib / "0002_calib_1");
   EXPECT_EQ(J(a.Get("/api/calib/state"))["poses"], 2);
   // Coverage: the corners of each pose (corners.json) gathered per camera; a pose without the file shows as unknown.
@@ -460,6 +462,13 @@ TEST(WebServer, CalibrationFlow) {
   EXPECT_EQ(cov["cams"][0]["cells"][15], 1);   // bottom-right cell
   EXPECT_EQ(cov["cams"][1]["pts"].size(), 0u);   // 5 corners are fewer than a camera needs: not counted
   EXPECT_DOUBLE_EQ(cov["cams"][0]["coverage"].get<double>(), 2.0 / 16.0);
+  for (const char* broken : {R"({"w":1456,"h":1088,"cam0":{"n":40,"pts":[[100]]},"cam1":[]})", "{\"w\": 14", "[]"}) {   // a damaged file: that pose is unknown, the others stay
+    std::ofstream(f.dir / "sessions" / calib / "0001_calib_0" / "corners.json") << broken;
+    const auto r = a.Get("/api/calib/coverage");
+    ASSERT_EQ(r->status, 200) << broken << r->body;
+    EXPECT_TRUE(J(r)["poses"][0]["n0"].is_null()) << broken;
+    EXPECT_EQ(J(r)["cams"][0]["pts"].size(), 2u) << broken;
+  }
   EXPECT_TRUE(J(a.Get("/api/calib/report")).is_null());   // no calibration has run
 
   ASSERT_EQ(post(a, "/api/calib/run")->status, 200);
@@ -473,9 +482,8 @@ TEST(WebServer, CalibrationFlow) {
 
   // Turntable calibration needs the camera calibration first; with one it starts the job.
   EXPECT_EQ(post(a, "/api/turntable/calib")->status, 400);
-  // Start over: a fresh, empty calibration project becomes the newest one.
-  EXPECT_EQ(post(a, "/api/calib/new", {{"kind", "bogus"}})->status, 400);
-  auto r = post(a, "/api/calib/new", {{"kind", "calib"}});
+  // Start over: the poses go into a fresh, empty folder from now on.
+  auto r = post(a, "/api/calib/new");
   ASSERT_EQ(r->status, 200);
   const std::string fresh = J(r)["name"];
   EXPECT_NE(fresh, calib);
@@ -483,35 +491,14 @@ TEST(WebServer, CalibrationFlow) {
   ASSERT_EQ(post(a, "/api/calib/pose")->status, 200);
   f.wait_idle();
   EXPECT_NE(f.calls().find("calib-pair --session " + (f.dir / "sessions" / fresh).string()), std::string::npos);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "other");
-
-  ASSERT_EQ(post(a, "/api/plane/position")->status, 200);
-  f.wait_idle();
-  const std::string plane = *Projects(f.dir / "sessions").latest_of_kind("plane");
-  const std::string pdir = (f.dir / "sessions" / plane).string();
-  EXPECT_NE(f.calls().find("stop-set --step 0 --session " + pdir + "\n"), std::string::npos);
-  EXPECT_EQ(f.server->jobs().status().name, "plane-position");
-  fs::create_directories(f.dir / "sessions" / plane / "0001_laser_on_step000_0");
-  ASSERT_EQ(post(a, "/api/plane/position")->status, 200);
-  f.wait_idle();
-  EXPECT_NE(f.calls().find("stop-set --step 1 --session " + pdir + "\n"), std::string::npos);
-  EXPECT_EQ(J(a.Get("/api/calib/state"))["plane_positions"], 1);
-  ASSERT_EQ(post(a, "/api/plane/fit")->status, 200);
-  f.wait_idle();
-  EXPECT_NE(f.calls().find("fit-plane " + pdir), std::string::npos);
-  EXPECT_EQ(f.server->jobs().status().name, "plane-fit");
-  ASSERT_EQ(post(a, "/api/calib/new", {{"kind", "plane"}})->status, 200);
-  EXPECT_EQ(J(a.Get("/api/calib/state"))["plane_positions"], 0);
-  EXPECT_EQ(J(a.Get("/api/status"))["project"]["name"], "other");
 }
 
-TEST(WebServer, PayloadLimitAndJsonErrors) {
+TEST(WebServer, JsonErrors) {
   Fixture f;
   auto a = f.client();
-  auto r = a.Post("/api/projects", std::string(1024 * 1024, 'x'), "application/json");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 413);
-  r = a.Get("/api/nope");
+  EXPECT_EQ(a.Post("/api/tilt", "not json", "application/json")->status, 400);
+  EXPECT_EQ(a.Post("/api/tilt", "[1]", "application/json")->status, 400);
+  const auto r = a.Get("/api/nope");
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 404);
   EXPECT_EQ(J(r)["error"], "not found");
@@ -521,50 +508,11 @@ TEST(WebServer, PayloadLimitAndJsonErrors) {
 TEST(WebServer, FailedCaptureRunsOff) {
   Fixture f;
   auto a = f.client();
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
-  std::ofstream(f.dir / "fail_stop_set") << "";
+  std::ofstream(f.dir / "fail_scan") << "";
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
-  const std::string calls = f.calls();
-  EXPECT_NE(calls.find(" off\n"), std::string::npos);
-  EXPECT_EQ(calls.find("profile"), std::string::npos);
+  EXPECT_NE(f.calls().find(" off\n"), std::string::npos);
   EXPECT_FALSE(J(a.Get("/api/status"))["job"]["cancelled"]);
-}
-
-TEST(WebServer, StopsFilesAndExport) {
-  Fixture f;
-  auto a = f.client();
-  ASSERT_EQ(post(a, "/api/projects", {{"name", "vase"}})->status, 200);
-  const fs::path prof = f.dir / "sessions/vase/profiles";
-  fs::create_directories(prof);
-  write_ply(prof / "step000.ply", {{cv::Vec3f(1, 2, 3), 1.0f, 2}});
-  write_ply(prof / "step001.ply", {{cv::Vec3f(4, 5, 6), 1.0f, 1}});
-  EXPECT_EQ(J(a.Get("/api/projects/vase/stops")),
-            (json{"/files/vase/profiles/step000.ply", "/files/vase/profiles/step001.ply"}));
-  EXPECT_EQ(a.Get("/api/projects/..%2Fx/stops")->status, 404);   // decoded path has a slash: no route
-  EXPECT_EQ(a.Get("/api/projects/../stops")->status, 400);
-  EXPECT_EQ(a.Get("/api/projects/a.b/stops")->status, 400);
-
-  auto plain = f.client("");
-  auto r = plain.Get("/files/vase/profiles/step000.ply");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 200);
-  EXPECT_EQ(r->body, slurp(prof / "step000.ply"));
-  EXPECT_EQ(plain.Get("/files/vase/profiles/step009.ply")->status, 404);
-  EXPECT_EQ(plain.Get("/files/vase/session.json")->status, 404);
-  EXPECT_EQ(plain.Get("/files/../sessions/vase/profiles/step000.ply")->status, 404);
-
-  r = plain.Get("/api/export?project=vase&format=xyz");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 200);
-  EXPECT_EQ(r->body, "1.0000 2.0000 3.0000\n4.0000 5.0000 6.0000\n");
-  EXPECT_EQ(r->get_header_value("Content-Disposition"), "attachment; filename=\"vase.xyz\"");
-  r = plain.Get("/api/export?project=vase&format=ply");
-  EXPECT_EQ(r->status, 200);
-  EXPECT_EQ(r->body.rfind("ply\n", 0), 0u);
-  EXPECT_EQ(plain.Get("/api/export?project=vase&format=stl")->status, 400);
-  EXPECT_EQ(plain.Get("/api/export?project=..&format=ply")->status, 400);
-  EXPECT_EQ(plain.Get("/api/export?project=nope&format=ply")->status, 404);
 }
 
 TEST(WebServer, StaticFilesConfigAndSystem) {
@@ -580,7 +528,7 @@ TEST(WebServer, StaticFilesConfigAndSystem) {
   EXPECT_EQ(r->body, "export const R = 111;");
   EXPECT_EQ(a.Get("/three/../scanner.json")->status, 404);
 
-  EXPECT_EQ(J(a.Get("/api/config"))["capture"]["frames_per_set"], 4);
+  EXPECT_EQ(J(a.Get("/api/config"))["capture"]["fps"], 7);
   const json sys = J(a.Get("/api/system"));
   for (const char* k : {"model", "serial", "hostname", "image", "base", "kernel", "scanner", "libcamera", "opencv", "libgpiod"})
     EXPECT_TRUE(sys[k].is_string()) << k;
@@ -649,22 +597,6 @@ TEST(WebServer, NetworkRoutes) {
   EXPECT_EQ(r->status, 403);
 }
 
-TEST(WebServer, SettingsRoutes) {
-  Fixture f;
-  auto a = f.client();
-  json j = J(a.Get("/api/settings"));
-  EXPECT_EQ(j["mode"], "auto");
-  EXPECT_TRUE(j["name"].is_string());
-  auto r = a.Post("/api/settings", R"({"mode": "detailed", "export_format": "xyz"})", "application/json");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 200);
-  EXPECT_EQ(J(a.Get("/api/settings"))["export_format"], "xyz");
-  r = a.Post("/api/settings", R"({"mode": "turbo"})", "application/json");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 400);
-  EXPECT_TRUE(fs::exists(f.dir / "settings.json"));
-}
-
 TEST(WebServer, RenameAcceptsNewHostName) {
   Fixture f;
   httplib::Client c("127.0.0.1", f.port);
@@ -685,11 +617,18 @@ TEST(WebServer, RenameAcceptsNewHostName) {
   EXPECT_EQ(r->status, 400);
 }
 
-TEST(WebServer, StorageListsProjectsBySize) {
+TEST(WebServer, ScannerNameIsTheHostName) {
+  Fixture f;
+  char host[256] = {0};
+  ::gethostname(host, sizeof host - 1);
+  EXPECT_EQ(J(f.client().Get("/api/scanner/name")), (json{{"name", host}}));
+}
+
+TEST(WebServer, StoredFoldersAreListedBySizeAndCanBeDeleted) {
   Fixture f;
   auto a = f.client();
-  ASSERT_EQ(a.Post("/api/projects", R"({"name": "small"})", "application/json")->status, 200);
-  ASSERT_EQ(a.Post("/api/projects", R"({"name": "big"})", "application/json")->status, 200);
+  f.folders().create("small", Config{});
+  f.folders().create("big", Config{});
   std::ofstream(f.dir / "sessions/big/blob.bin") << std::string(100000, 'x');
   const json j = J(a.Get("/api/storage"));
   EXPECT_GT(j["total_bytes"].get<double>(), 0);
@@ -698,6 +637,11 @@ TEST(WebServer, StorageListsProjectsBySize) {
   EXPECT_EQ(j["projects"][0]["name"], "big");
   EXPECT_GE(j["projects"][0]["bytes"].get<double>(), 100000);
   EXPECT_EQ(j["projects"][1]["kind"], "scan");
+  EXPECT_EQ(a.Delete("/api/projects/big")->status, 200);
+  EXPECT_FALSE(fs::exists(f.dir / "sessions/big"));
+  EXPECT_EQ(a.Delete("/api/projects/big")->status, 404);
+  EXPECT_EQ(a.Delete("/api/projects/bad.name")->status, 400);
+  EXPECT_EQ(J(a.Get("/api/storage"))["projects"].size(), 1u);
 }
 
 TEST(WebServer, UpdateUploadVerifyAndLaunch) {
@@ -733,7 +677,7 @@ TEST(WebServer, UpdateUploadVerifyAndLaunch) {
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 200);
   f.wait_idle();
-  r = a.Post("/api/projects", R"({"name": "during"})", "application/json");
+  r = a.Post("/api/scan", "{}", "application/json");
   ASSERT_TRUE(r);
   EXPECT_EQ(r->status, 409);
   u = J(a.Get("/api/update"));
@@ -745,15 +689,12 @@ TEST(WebServer, UpdateUploadVerifyAndLaunch) {
 TEST(WebServer, BodyLimitExceptUpdate) {
   Fixture f;
   auto a = f.client();
-  auto b = f.client("B");   // not the owner: its update body is refused before it is read
   ASSERT_TRUE(a.Get("/api/status"));
-  auto rb = b.Post("/api/update", std::string(200000, 'G'), "application/octet-stream");
-  ASSERT_TRUE(rb);
-  EXPECT_EQ(rb->status, 403);
-  auto r = a.Post("/api/settings", std::string(70 * 1024, ' '), "application/json");
-  ASSERT_TRUE(r);
-  EXPECT_EQ(r->status, 413);
-  EXPECT_EQ(J(r)["error"], "request body too large");
+  const std::string other = answer_to_head(f.port, "B", "/api/update", 200000);   // not the owner: its update is refused before it is read
+  EXPECT_NE(other.find(" 403 "), std::string::npos) << other;
+  const std::string big = answer_to_head(f.port, "A", "/api/tilt", 70 * 1024);
+  EXPECT_NE(big.find(" 413 "), std::string::npos) << big;
+  EXPECT_NE(big.find("request body too large"), std::string::npos) << big;
 }
 
 TEST(WebServer, PreviewStartSettingsViewStop) {
@@ -836,7 +777,6 @@ TEST(WebServer, PreviewRoutesOffWithoutBench) {
   o.cli = "/bin/false";
   o.web_root = dir / "www";
   o.three_root = dir / "three";
-  o.settings_path = dir / "settings.json";
   o.preview_dir = dir / "preview";
   o.update_active = {};
   Server server(o);
@@ -854,4 +794,124 @@ TEST(WebServer, PreviewRoutesOffWithoutBench) {
   th.join();
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+TEST(WebServer, TheScannerBuildsTheMesh) {
+  Fixture f;
+  auto a = f.client(), b = f.client("B");
+  a.set_read_timeout(10s);
+  const auto ask = [](httplib::Client& c, const char* body = "{}") { return c.Post("/api/scan/mesh", body, "application/json"); };
+  EXPECT_EQ(ask(a)->status, 404);   // no scan yet
+  fs::create_directories(f.dir / "scan");
+  write_ply(f.dir / "scan/scan.ply", {ProfilePoint{{1, 2, 3}, 1, 2, 0, 0, 0, {}}});
+  EXPECT_EQ(ask(b)->status, 403);
+  EXPECT_EQ(ask(a, R"({"cut": -1})")->status, 400);
+  auto r = ask(a, R"({"cut": 2.5, "reflections": false})");
+  ASSERT_EQ(r->status, 200);
+  EXPECT_EQ(r->body, "MESH --cut");
+  EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 2.5 --keep-reflections"), std::string::npos);
+  std::ofstream(f.dir / "fail_mesh") << "1";
+  r = ask(a);
+  EXPECT_EQ(r->status, 500);
+  EXPECT_NE(r->body.find("no memory"), std::string::npos);
+  fs::remove(f.dir / "fail_mesh");
+  // a new scan ends it
+  std::ofstream(f.dir / "slow_mesh") << "1";
+  int status = 0;
+  std::thread waiting([&] { auto c = f.client(); c.set_read_timeout(10s); if (auto q = ask(c)) status = q->status; });
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(a.Post("/api/scan", "{}", "application/json")->status, 200);
+  waiting.join();
+  EXPECT_EQ(status, 409);
+  f.server->jobs().wait();
+  EXPECT_TRUE(fs::is_empty(f.dir / "scan") || !fs::exists(f.dir / "scan/mesh-1.bin"));
+}
+
+TEST(WebServer, PosesAreSentAsTheyAre) {   // packing them took the scanner seconds, again and again during a scan
+  Fixture f;
+  fs::create_directories(f.dir / "scan");
+  const std::string csv(200000, '1');
+  std::ofstream(f.dir / "scan/poses.csv") << csv;
+  auto a = f.client();
+  a.set_decompress(false);
+  const auto r = a.Get("/files/poses.csv", httplib::Headers{{"Accept-Encoding", "gzip, deflate, br, zstd"}});
+  ASSERT_EQ(r->status, 200);
+  EXPECT_FALSE(r->has_header("Content-Encoding"));
+  EXPECT_EQ(r->body, csv);
+}
+
+// What a scan needs is the camera and the turntable calibration.
+TEST(WebServer, StatusSaysWhichCalibrationIsThere) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(J(a.Get("/api/status"))["calib"]["turntable"], false);
+  CalibFile c;
+  c.model.cam0.K = c.model.cam1.K = cv::Matx33d(1800, 0, 700, 0, 1800, 500, 0, 0, 1);
+  c.model.cam0.size = c.model.cam1.size = {1456, 1088};
+  save_calib(f.dir / "calib/calib.json", c);
+  json st = J(a.Get("/api/status"));
+  EXPECT_EQ(st["calib"]["cameras"], true);
+  EXPECT_EQ(st["calib"]["turntable"], false);
+  EXPECT_EQ(st["calib"]["fx"], 1800);
+  c.turntable = TurntableCalib{};
+  c.turntable->table.dots.resize(72);
+  std::this_thread::sleep_for(20ms);
+  save_calib(f.dir / "calib/calib.json", c);
+  EXPECT_EQ(J(a.Get("/api/status"))["calib"]["turntable"], true);
+  EXPECT_EQ(J(a.Get("/api/calib/state"))["board"], (json{{"cols", 11}, {"rows", 8}, {"square_mm", 22.0}}));
+}
+
+// A settings file the program cannot read must not take the page away: the update that fixes it comes through the page.
+TEST(WebServer, StatusTellsABrokenSettingsFile) {
+  Fixture ok, f(10s, [](ServerOptions& o) { o.config_error = "key 'peaks.method': expected ..."; });
+  auto a = ok.client(), b = f.client();
+  EXPECT_TRUE(J(a.Get("/api/status"))["config_error"].is_null());
+  EXPECT_EQ(J(b.Get("/api/status"))["config_error"], "key 'peaks.method': expected ...");
+}
+
+TEST(WebServer, PosesAreSentFromWhereThePageIs) {
+  Fixture f;
+  auto a = f.client();
+  fs::create_directories(f.dir / "scan");
+  std::ofstream(f.dir / "scan/poses.csv") << "frame,turn_deg\n0,1.5\n1,1.5\n";
+  EXPECT_EQ(a.Get("/files/poses.csv?from=15")->body, "0,1.5\n1,1.5\n");
+  EXPECT_EQ(a.Get("/files/poses.csv?from=21")->body, "1,1.5\n");
+  auto r = a.Get("/files/poses.csv?from=27");   // nothing new
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(r->body, "");
+  EXPECT_EQ(a.Get("/files/poses.csv?from=99")->status, 416);   // another scan's place
+  EXPECT_EQ(a.Get("/files/poses.csv?from=x")->status, 400);
+}
+
+// The scan is sent from its file piece by piece: header and points as they were when asked, also while a scan adds to it.
+TEST(WebServer, TheScanFileIsSentAsItWasWhenAsked) {
+  Fixture f;
+  auto a = f.client();
+  fs::create_directories(f.dir / "scan");
+  std::vector<ProfilePoint> pts(200000);
+  for (size_t i = 0; i < pts.size(); ++i) pts[i].X = {float(i), 1, 2};
+  PlyAppender p(f.dir / "scan/scan.ply");
+  p.append(pts);
+  const std::string before = slurp(f.dir / "scan/scan.ply");
+  std::string got;
+  bool added = false;
+  const auto r = a.Get("/files/scan.ply", [&](const char* d, size_t n) {
+    if (!added) { added = true; p.append(pts); }
+    got.append(d, n);
+    return true;
+  });
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->status, 200);
+  EXPECT_EQ(got.size(), before.size());
+  EXPECT_TRUE(got == before);
+}
+
+TEST(WebServer, FilesNeedAKnownHostToo) {
+  Fixture f;
+  fs::create_directories(f.dir / "scan");
+  { PlyAppender p(f.dir / "scan/scan.ply"); p.append({{{1, 2, 3}, 0.5f, 2, 0, 1.f, 2.f}}); }
+  std::ofstream(f.dir / "scan/poses.csv") << "frame\n";
+  httplib::Client c("127.0.0.1", f.port);
+  c.set_default_headers({{"X-Client-Id", "A"}, {"Host", "rebind.evil.example"}});
+  for (const char* path : {"/files/scan.ply", "/files/poses.csv", "/api/scan/rig"}) EXPECT_EQ(c.Get(path)->status, 403) << path;
 }

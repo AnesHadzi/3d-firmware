@@ -114,19 +114,6 @@ TEST(PoseFile, RoundTripsThePoseAndMeasuresTheMove) {
   EXPECT_NEAR(slid.mm, 0.5, 1e-9);
 }
 
-TEST(PoseCheck, SaysHowTheDiscMovedBetweenTwoMeasurementsOfOneStation) {
-  const Rigid a = pose_of(10, 0, 0, {1, 2, 3}), b = pose_of(10, 0, 0, {1, 2, 3.5});
-  const PoseChange same = pose_change(Rigid{}, a, a), slid = pose_change(Rigid{}, a, b);
-  EXPECT_NEAR(same.deg, 0, 1e-9);
-  EXPECT_NEAR(same.mm, 0, 1e-9);
-  EXPECT_NEAR(slid.mm, 0.5, 1e-9);
-  EXPECT_NEAR(slid.dz_mm, 0.5, 1e-9);
-  const PoseChange tipped = pose_change(Rigid{}, a, pose_of(10, 0.3, 0, {1, 2, 3}));
-  EXPECT_NEAR(tipped.deg, 0.3, 1e-3);
-  EXPECT_NEAR(std::hypot(tipped.tilt_x_deg, tipped.tilt_y_deg), 0.3, 1e-3);
-  EXPECT_NEAR(tipped.turn_deg, 0, 1e-2);
-}
-
 TEST(PoseCollector, GivesTheDotsOfTheFramesInItsWindow) {
   PoseCollector c(PoseMeasureParams{3, 0.1, 0.2, 90}, Rigid{});
   for (int i = 0; i < 5; ++i) {

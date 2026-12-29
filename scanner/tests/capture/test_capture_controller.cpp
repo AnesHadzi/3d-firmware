@@ -21,7 +21,6 @@ CaptureConfig fast_cfg() {
   c.fps = 50;                 // 20 ms period: 2n+5 periods = 220 ms for n = 3
   c.exposure_us = 2000;
   c.frame_timeout_ms = 400;
-  c.frames_per_set = 3;
   c.min_free_gb = 0.0;
   return c;
 }
@@ -62,32 +61,6 @@ TEST(CaptureController, GrabCollectsPairsAndStopsPulses) {
   auto res2 = r.ctl.grab(2);
   ASSERT_EQ(res2.pairs.size(), 2u);
   EXPECT_GT(res2.pairs[0].f0.ts_ns, res.pairs[2].f0.ts_ns);
-}
-
-TEST(CaptureController, StopSetSavesBlocksInOrderWithPinStates) {
-  TmpDir d;
-  Rig r;
-  Session s = Session::create(d.p / "sessions", "scan", Config{}, "test");
-  auto folders = r.ctl.stop_set(s, 4, 2);
-  ASSERT_EQ(folders.size(), 6u);
-  const char* names[] = {"0001_laser_on_step004_0", "0002_laser_on_step004_1", "0003_laser_off_step004_0",
-                         "0004_laser_off_step004_1", "0005_marker_step004_0", "0006_marker_step004_1"};
-  const uint16_t expect_px[] = {1, 1, 0, 0, 2, 2};   // laser*1 + led*2 at the pulse
-  for (size_t i = 0; i < 6; ++i) {
-    EXPECT_EQ(folders[i], s.dir() / names[i]);
-    EXPECT_EQ(read_png16(folders[i] / "cam0.png").at(0, 0), expect_px[i]) << names[i];
-    EXPECT_EQ(read_png16(folders[i] / "cam1.png").at(0, 0), expect_px[i]) << names[i];
-  }
-  EXPECT_EQ(r.pulses.starts(), 3);
-  r.expect_all_off();
-}
-
-TEST(CaptureController, StopSetDefaultCountFromConfig) {
-  TmpDir d;
-  CaptureConfig c = fast_cfg(); c.frames_per_set = 1;
-  Rig r(c);
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
-  EXPECT_EQ(r.ctl.stop_set(s, 0).size(), 3u);
 }
 
 TEST(CaptureController, Cam1DroppingEvery3rdFrameNeverHangs) {
@@ -141,12 +114,19 @@ TEST(CaptureController, DeadCam1NamesCam1) {
   EXPECT_FALSE(r.pulses.running());
 }
 
-TEST(CaptureController, CameraThrowsMidStopSetLeavesAllOff) {
-  TmpDir d;
+TEST(CaptureController, SnapshotSwitchesWhatIsAskedForAndOffAgain) {
   Rig r;
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
-  r.c0.set_throw_after(3);   // fails during the laser-off block
-  EXPECT_THROW(r.ctl.stop_set(s, 1, 2), HardwareError);
+  EXPECT_EQ(r.ctl.snapshot(true, false).f0.img.at(0, 0), 1);   // laser * 1 + led * 2 at the pulse
+  r.expect_all_off();
+  EXPECT_EQ(r.ctl.snapshot(false, true).f1.img.at(0, 0), 2);
+  r.expect_all_off();
+}
+
+TEST(CaptureController, CameraThrowsDuringACaptureLeavesAllOff) {
+  Rig r;
+  r.ctl.snapshot(true, true);
+  r.c0.set_throw_after(0);
+  EXPECT_THROW(r.ctl.snapshot(true, true), HardwareError);
   r.expect_all_off();
   // The rig is usable again afterwards.
   r.c0.set_throw_after(-1);
@@ -158,10 +138,8 @@ TEST(CaptureController, CalibPairRefusedWhenDiskFull) {
   TmpDir d;
   CaptureConfig c = fast_cfg(); c.min_free_gb = 1e9;
   Rig r(c);
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
+  Session s = Session::create(d.p / "s", Config{}, "t");
   EXPECT_THROW(r.ctl.calib_pair(s), CaptureError);
-  EXPECT_EQ(r.pulses.pulses(), 0);
-  EXPECT_THROW(r.ctl.stop_set(s, 0, 1), CaptureError);
   EXPECT_EQ(r.pulses.pulses(), 0);
 }
 
@@ -169,7 +147,7 @@ TEST(CaptureController, CalibPairSavesOnePairWithLedFromConfig) {
   TmpDir d;
   CaptureConfig c = fast_cfg(); c.led_for_calib = true;
   Rig r(c);
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
+  Session s = Session::create(d.p / "s", Config{}, "t");
   fs::path f = r.ctl.calib_pair(s);
   EXPECT_EQ(f, s.dir() / "0001_calib_0");
   EXPECT_EQ(read_png16(f / "cam0.png").at(0, 0), 2);   // LED on, laser off
@@ -180,7 +158,7 @@ TEST(CaptureController, CalibPairUsesCalibExposureOthersUseScanExposure) {
   TmpDir d;
   CaptureConfig c = fast_cfg(); c.calib_exposure_us = 9000;
   Rig r(c);
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
+  Session s = Session::create(d.p / "s", Config{}, "t");
   r.ctl.calib_pair(s);
   EXPECT_EQ(r.pulses.last_exposure_us(), 9000);
   r.ctl.snapshot(false, false);

@@ -1,0 +1,55 @@
+#include <gtest/gtest.h>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <unistd.h>
+#include "calib/calib_file.hpp"
+#include "cli/commands.hpp"
+#include "geometry/ply.hpp"
+namespace fs = std::filesystem;
+using namespace scanner;
+TEST(CmdMesh, WritesTheMeshAndWhichPointsWereKept) {
+  char t[] = "/tmp/scanner_mesh_XXXXXX";
+  const fs::path dir = mkdtemp(t);
+  Config cfg;
+  cfg.capture.calib_dir = (dir / "calib").string();
+  fs::create_directories(cfg.capture.calib_dir);
+  MeshCmdOptions o;
+  o.scan = dir; o.out = dir / "mesh.bin";
+  EXPECT_EQ(run_mesh(cfg, o), kExitNoCalib);
+  CalibFile c;
+  c.model.T = {-100, 0, 0};
+  save_calib(fs::path(cfg.capture.calib_dir) / "calib.json", c);
+  EXPECT_EQ(run_mesh(cfg, o), kExitNoCalib);   // no turntable
+  c.turntable.emplace();
+  c.turntable->rig_from_axis.R = cv::Matx33d(1, 0, 0, 0, -1, 0, 0, 0, -1);   // the cameras look down on the disc from 300 mm
+  c.turntable->rig_from_axis.t = {0, 0, 300};
+  save_calib(fs::path(cfg.capture.calib_dir) / "calib.json", c);
+  EXPECT_EQ(run_mesh(cfg, o), kExitFail);      // no poses
+  std::ofstream(dir / "poses.csv") << "frame,valid,theta_deg,tilt_x_deg,tilt_y_deg,shift_x_mm,shift_y_mm,shift_z_mm\n0,1,0,0,0,0,0,0\n1,1,90,0,0,0,0,0\n";
+  std::vector<ProfilePoint> pts;
+  for (uint32_t f = 0; f < 2; f++) for (float x = -15; x <= 15; x += 0.2f) for (float y = -15; y <= 15; y += 0.2f) pts.push_back({{x, y, 10}, 0.01f, 2, f, 0, 0, {}});
+  pts.push_back({{0, 0, 0.5f}, 0.01f, 2, 0, 0, 0, {}});   // the disc
+  write_ply(dir / "scan.ply", pts);
+  ASSERT_EQ(run_mesh(cfg, o), kExitOk);
+  std::ifstream f(o.out, std::ios::binary);
+  const std::string b(std::istreambuf_iterator<char>(f), {});
+  ASSERT_GT(b.size(), 32u);
+  EXPECT_EQ(b.substr(0, 8), kMeshMagic);
+  uint32_t h[6];
+  std::memcpy(h, b.data() + 8, 24);
+  EXPECT_EQ(h[0], pts.size());
+  EXPECT_EQ(h[1], pts.size() - 1);
+  EXPECT_GT(h[3], 10000u);
+  ASSERT_EQ(b.size(), 32 + size_t(h[2]) * 12 + size_t(h[3]) * 12 + (pts.size() + 7) / 8);
+  const size_t last = pts.size() - 1, bits = 32 + size_t(h[2]) * 12 + size_t(h[3]) * 12;
+  EXPECT_FALSE(b[bits + last / 8] >> (last % 8) & 1);
+  EXPECT_TRUE(b[bits] & 1);
+  float v[3];
+  std::memcpy(v, b.data() + 32, 12);
+  EXPECT_NEAR(v[2], 10, 0.05);
+  fs::resize_file(dir / "scan.ply", fs::file_size(dir / "scan.ply") - 5);
+  EXPECT_THROW(run_mesh(cfg, o), std::runtime_error);
+  fs::remove_all(dir);
+}

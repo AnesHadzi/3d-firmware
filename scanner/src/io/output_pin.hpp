@@ -16,6 +16,8 @@ public:
 private:
   bool state_ = false; int writes_ = 0;
 };
+// Device path of the GPIO chip with this label; throws HardwareError listing the chips there are. Only built with SCANNER_WITH_GPIOD.
+std::string find_gpio_chip(const std::string& label);
 // libgpiod v2 line on the chip whose label equals chip_label; initial state off. Only built with SCANNER_WITH_GPIOD.
 std::unique_ptr<OutputPin> make_gpiod_pin(const std::string& chip_label, int line, const std::string& consumer);
 }

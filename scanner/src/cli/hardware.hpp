@@ -1,7 +1,6 @@
 #pragma once
 #include <filesystem>
 #include <memory>
-#include <optional>
 #include <string>
 #include "camera/camera.hpp"
 #include "common/config.hpp"
@@ -15,14 +14,6 @@ struct Hardware {
 // ensure_trigger_mode, GPIO pins (off), PWM, cameras. Throws HardwareError naming the missing part.
 Hardware open_hardware(const Config& cfg);
 
-// Read-only probes for `status` (never write to sysfs or request lines).
-// pwmchipN under sysfs_root whose 'device' link ends in device_suffix (same rule as SysfsPwm), or nullopt.
-std::optional<std::filesystem::path> find_pwm_chip_readonly(const std::filesystem::path& sysfs_root,
-                                                            const std::string& device_suffix);
-// Device path of the GPIO chip with this label; throws HardwareError listing the chips found.
-std::string find_gpio_chip_readonly(const std::string& label);
-// Contents of <channel_dir>/enable ("" if unreadable).
-std::string read_pwm_enable(const std::filesystem::path& channel_dir);
 // For `scanner off`: disables the PWM channel if it is exported and enabled (writes enable=0 only if it reads 1;
 // never exports or constructs SysfsPwm). Returns true if the channel is off afterwards (or there is no such
 // chip/channel); `what` describes what was found or done, or the error.

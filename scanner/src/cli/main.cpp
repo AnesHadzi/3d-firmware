@@ -14,9 +14,7 @@ int main(int argc, char** argv) {
   CLI::App app{"3D scanner control program"};
   app.set_version_flag("--version", SCANNER_VERSION);
   std::string config_path = "/etc/scanner/scanner.json";
-  bool verbose = false;
   app.add_option("--config", config_path, "Path to scanner.json")->capture_default_str();
-  app.add_flag("--verbose", verbose, "Verbose logging");
   app.require_subcommand(1);
 
   auto* status = app.add_subcommand("status", "Check cameras, trigger mode, PWM, GPIO, disk and calibration");
@@ -24,7 +22,7 @@ int main(int argc, char** argv) {
   auto* off = app.add_subcommand("off", "Laser and LED off, PWM disabled (after a crash); needs no cameras");
 
   std::string servo_arg;
-  auto* servo = app.add_subcommand("servo", "Move the laser servo (GPIO12, 50 Hz PWM) to an angle, or switch it off");
+  auto* servo = app.add_subcommand("servo", "Move the laser servo (GPIO12) to an angle, or switch it off");
   servo->add_option("angle", servo_arg, "Angle in degrees (0..io.servo_range_deg), or 'off' to stop the pulses")->required();
 
   SnapshotOptions snap;
@@ -46,34 +44,13 @@ int main(int argc, char** argv) {
   preview->add_option("--dir", prev_dir, "Directory for the views and control.json (tmpfs)")->capture_default_str();
   preview->add_option("--save-dir", prev_save, "Directory for full-resolution saves (default: <sessions_dir>/../frames)");
 
-  auto* session = app.add_subcommand("session", "Manage sessions");
-  session->require_subcommand(1);
-  std::string session_name;
-  auto* session_new = session->add_subcommand("new", "Create and select a session");
-  session_new->add_option("name", session_name, "Session name")->required();
-  auto* session_list = session->add_subcommand("list", "List sessions (* = current)");
-  auto* session_use = session->add_subcommand("use", "Select an existing session");
-  session_use->add_option("name", session_name, "Session folder name (as shown by 'session list')")->required();
-
-  auto* calib_pair = app.add_subcommand("calib-pair", "One calibration pair (laser off) into the current session");
-  std::string capture_dir;
-  auto* o_cp_session = calib_pair->add_option("--session", capture_dir, "Session directory (default: the current session)");
-
-  int step = -1, n = 0;
-  auto* stop_set = app.add_subcommand("stop-set", "N laser-on, N laser-off, N LED pairs into the current session");
-  stop_set->add_option("--step", step, "Stop number K")->required()->check(CLI::NonNegativeNumber);
-  stop_set->add_option("--n", n, "Pairs per block (default: capture.frames_per_set)")->check(CLI::PositiveNumber);
-  auto* o_ss_session = stop_set->add_option("--session", capture_dir, "Session directory (default: the current session)");
+  std::string calib_dir;
+  auto* calib_pair = app.add_subcommand("calib-pair", "One picture pair of the calibration board (laser off)");
+  calib_pair->add_option("--session", calib_dir, "Folder for the pairs of this calibration, made if it is not there")->required();
 
   std::string session_dir;
-  auto* calibrate = app.add_subcommand("calibrate", "Stereo calibration from the session's calib pairs -> calib.json");
-  calibrate->add_option("session", session_dir, "Session directory")->required();
-  auto* fit_plane = app.add_subcommand("fit-plane", "Laser plane from the session's stop-sets -> calib.json");
-  fit_plane->add_option("session", session_dir, "Session directory")->required();
-  int profile_step = -1;
-  auto* profile = app.add_subcommand("profile", "Profiles per stop -> <session>/profiles/stepKKK.{ply,json}");
-  profile->add_option("session", session_dir, "Session directory")->required();
-  auto* o_pstep = profile->add_option("--step", profile_step, "Only this stop")->check(CLI::NonNegativeNumber);
+  auto* calibrate = app.add_subcommand("calibrate", "Camera calibration from the pairs in a folder -> calib.json");
+  calibrate->add_option("session", session_dir, "The folder given to calib-pair")->required();
 
   std::string scan_out = "/run/scanner/scan";
   auto* scan = app.add_subcommand("scan-pose", "Continuous scan until stopped (SIGTERM/Ctrl-C) -> <out>/scan.ply, scan.json");
@@ -82,12 +59,8 @@ int main(int argc, char** argv) {
   scan->add_option("--max-points", scan_max_points, "The scan ends by itself at this many points (RAM limit)")->capture_default_str();
   double scan_line_test = 0;
   scan->add_option("--line-test", scan_line_test, "Line test: this many seconds on a flat target that does not move; no turntable, writes line_test.json (peak noise per row)")->check(CLI::NonNegativeNumber);
-  bool scan_swept = false;
-  scan->add_flag("--swept-laser", scan_swept, "The laser is moved by hand or a mechanism: no laser plane, two-camera points only, laser searched in the whole turntable volume (same as profile.swept_laser)");
   std::string scan_pose_file;
   scan->add_option("--pose", scan_pose_file, "The disc's fixed pose (from `scanner pose --out`): points go into the turntable's frame; without it they stay in the rig frame");
-  bool scan_append = false;
-  scan->add_flag("--append", scan_append, "Continue the scan in --out (scan.ply, poses.csv) instead of starting a new one");
   bool scan_bench = false;
   scan->add_flag("--bench", scan_bench, "Only grab and pair frames, print the rate (capture limit)");
 
@@ -112,11 +85,18 @@ int main(int argc, char** argv) {
   auto* pose_cmd = app.add_subcommand("pose", "Pose of the disc standing still (laser off): waits until it is still, prints turn, tilt and shift");
   std::string pose_out;
   pose_cmd->add_option("--out", pose_out, "Also write the pose to this JSON file (ok = the disc stands still)");
-  bool pose_hold = false;
-  pose_cmd->add_flag("--hold", pose_hold, "Keep measuring after the disc is still, until stopped: the file follows the disc");
 
   auto* tt_calib = app.add_subcommand("turntable-calib", "Turntable dot table and axis from one hand-turned revolution of the empty disc -> calib.json");
 
+  std::string mesh_scan = "/run/scanner/scan", mesh_out;
+  MeshCmdOptions mesh_opt;
+  bool mesh_all = false;
+  auto* mesh_cmd = app.add_subcommand("mesh", "Mesh of a scan (scan.ply, poses.csv) -> a file for the web page; needs no cameras");
+  mesh_cmd->add_option("--scan", mesh_scan, "Scan directory")->capture_default_str();
+  mesh_cmd->add_option("--out", mesh_out, "File to write")->required();
+  mesh_cmd->add_option("--cut", mesh_opt.cut, "Points lower than this (mm) are the disc")->capture_default_str()->check(CLI::Range(0.0, 100.0));
+  mesh_cmd->add_flag("--keep-reflections", mesh_all, "Do not look for reflections");
+  mesh_cmd->add_option("--threads", mesh_opt.threads, "Processor cores to use")->capture_default_str()->check(CLI::Range(1, 64));
   ServeOptions serve_opt;
   std::string web_root = serve_opt.web_root.string(), three_root = serve_opt.three_root.string();
   auto* serve = app.add_subcommand("serve", "Web UI: HTTP server on the given port (hardware actions run this CLI)");
@@ -132,11 +112,13 @@ int main(int argc, char** argv) {
     const int r = app.exit(e);   // prints help / version / the error
     return r == 0 ? kExitOk : kExitUsage;
   }
-  (void)verbose;
 
   Config cfg;
   try {
-    cfg = load_config(config_path);
+    if (serve->parsed()) {   // the page must come up in any case: an update that fixes the file comes through it
+      cfg = load_config_or_defaults(config_path, serve_opt.config_error);
+      if (!serve_opt.config_error.empty()) std::cerr << "scanner: config error: " << serve_opt.config_error << " (serving the page with default settings)\n";
+    } else cfg = load_config(config_path);
   } catch (const std::exception& e) {
     std::cerr << "scanner: config error: " << e.what() << "\n";
     return kExitConfig;
@@ -170,33 +152,24 @@ int main(int argc, char** argv) {
       prev.save_dir = prev_save;
       return run_preview_cmd(cfg, prev);
     }
-    if (session_new->parsed()) return run_session_new(cfg, session_name);
-    if (session_list->parsed()) return run_session_list(cfg);
-    if (session_use->parsed()) return run_session_use(cfg, session_name);
     if (serve->parsed()) {
       serve_opt.config_path = config_path;
       serve_opt.web_root = web_root;
       serve_opt.three_root = three_root;
       return run_serve(cfg, serve_opt);
     }
-    if (calib_pair->parsed())
-      return run_calib_pair(cfg, o_cp_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
-    if (stop_set->parsed())
-      return run_stop_set(cfg, step, n,
-                          o_ss_session->count() ? std::optional<std::filesystem::path>(capture_dir) : std::nullopt);
+    if (calib_pair->parsed()) return run_calib_pair(cfg, calib_dir);
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
-    if (fit_plane->parsed()) return run_fit_plane(cfg, session_dir);
     if (tt_calib->parsed()) return run_turntable_calib(cfg);
-    if (pose_cmd->parsed()) return run_pose(cfg, pose_out, pose_hold);
-    if (scan->parsed()) { if (scan_swept) cfg.profile.swept_laser = true; return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file, scan_append); }
+    if (pose_cmd->parsed()) return run_pose(cfg, pose_out);
+    if (scan->parsed()) return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file);
+    if (mesh_cmd->parsed()) { mesh_opt.scan = mesh_scan; mesh_opt.out = mesh_out; mesh_opt.reflections = !mesh_all; return run_mesh(cfg, mesh_opt); }
     if (full->parsed()) return run_scan(cfg, full_out, full_pose);
     if (move_cmd->parsed()) return run_move(cfg, move_deg);
     if (tilt_cmd->parsed() && tilt_home) return run_tilt_home(cfg);
     if (tilt_cmd->parsed() && !o_tilt_deg->count()) { std::cerr << "scanner: tilt: give an angle or --home\n"; return kExitUsage; }
     if (tilt_cmd->parsed()) return run_tilt(cfg, tilt_deg, o_ratio->count() ? tilt_ratio : cfg.motor.tilt_ratio,
                                            o_speed->count() ? tilt_speed : cfg.motor.tilt_deg_per_s);
-    if (profile->parsed())
-      return run_profile(cfg, session_dir, o_pstep->count() ? std::optional<int>(profile_step) : std::nullopt);
   } catch (const HwBusyError& e) {
     std::cerr << "scanner: " << e.what() << "\n";
     return kExitFail;

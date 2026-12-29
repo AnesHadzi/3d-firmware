@@ -10,6 +10,7 @@ struct Rigid {
   Rigid operator*(const Rigid& o) const { return Rigid{R * o.R, R * o.t + t}; }   // this after o
   Rigid inverse() const { const cv::Matx33d Rt = R.t(); return Rigid{Rt, -(Rt * t)}; }
 };
+cv::Matx33d skew(const cv::Vec3d& v);              // skew(v) * x = v cross x
 cv::Matx33d rot_exp(const cv::Vec3d& w);           // rotation vector -> matrix (Rodrigues, small-angle safe)
 cv::Vec3d rot_log(const cv::Matx33d& R);           // matrix -> rotation vector
 Rigid rigid_from_columns(const cv::Vec3d& x, const cv::Vec3d& y, const cv::Vec3d& z, const cv::Vec3d& origin);

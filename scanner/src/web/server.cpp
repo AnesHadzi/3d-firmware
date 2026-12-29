@@ -3,10 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
-#include <ctime>
 #include <algorithm>
 #include <fstream>
-#include <sstream>
 #include <thread>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
@@ -18,8 +16,9 @@
 #include "calib/calib_file.hpp"
 #include "calib/calib_report.hpp"
 #include "common/version.hpp"
+#include "common/util.hpp"
 #include "geometry/ply.hpp"
-#include "web/iso_time.hpp"
+#include "storage/session.hpp"
 namespace fs = std::filesystem;
 using nlohmann::json;
 using httplib::Request;
@@ -44,18 +43,10 @@ std::string body_string(const json& j, const char* key) {
   if (!j.contains(key) || !j[key].is_string()) throw ProjectError(400, std::string("missing string field '") + key + "'");
   return j[key].get<std::string>();
 }
-std::string read_file(const fs::path& f) {
-  std::ifstream in(f, std::ios::binary);
-  if (!in) return "";
-  std::ostringstream s;
-  s << in.rdbuf();
-  return s.str();
-}
-std::string trim(std::string s) {
-  while (!s.empty() && (s.back() == '\0' || std::isspace(static_cast<unsigned char>(s.back())))) s.pop_back();
-  size_t i = 0;
-  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-  return s.substr(i);
+std::string host_name() {
+  char host[256] = {0};
+  ::gethostname(host, sizeof host - 1);
+  return host;
 }
 std::string or_unknown(const std::string& s) { return s.empty() ? "unknown" : s; }
 // Output of a fixed shell command (no user input ever reaches it).
@@ -70,20 +61,15 @@ std::string run_text(const std::string& cmd, int* exit_code = nullptr) {
   if (exit_code) *exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
   return out;
 }
-std::string local_stamp() {
-  std::time_t t = std::time(nullptr);
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  char buf[32];
-  std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
-  return buf;
-}
 json job_json(const JobStatus& s) {
   return {{"name", s.name.empty() ? json() : json(s.name)},
           {"state", to_string(s.state)},
           {"exit_code", s.exit_code ? json(*s.exit_code) : json()},
           {"log", s.log},
           {"started_at", s.started_at.empty() ? json() : json(s.started_at)},
+          {"elapsed_s", s.elapsed_s},
+          {"station", s.station},
+          {"station_s", s.station_s},
           {"cancelled", s.cancelled}};
 }
 // Preview control file (see capture/preview.hpp): written atomically, read back for partial updates.
@@ -101,27 +87,19 @@ PreviewCtl preview_ctl_from(const json& j, PreviewCtl c) {
   if (!std::isfinite(c.gain) || c.gain < 1 || c.gain > 16) throw ProjectError(400, "gain must be 1..16");
   return c;
 }
+void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
+  write_file(dir / "control.json", json{{"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save}, {"mark_clipped", c.mark_clipped}, {"zoom", c.zoom}}.dump());
+}
 json read_preview_ctl(const fs::path& dir) {
   try { return json::parse(read_file(dir / "control.json")); } catch (const json::exception&) { return json::object(); }
 }
-void write_preview_ctl(const fs::path& dir, const PreviewCtl& c) {
-  const fs::path f = dir / "control.json", tmp = dir / "control.json.tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    out << json{{"exp_us", c.exp_us}, {"gain", c.gain}, {"save", c.save}, {"mark_clipped", c.mark_clipped}, {"zoom", c.zoom}}.dump();
-    if (!out) throw ProjectError(500, "cannot write " + tmp.string());
-  }
-  std::error_code ec;
-  fs::rename(tmp, f, ec);
-  if (ec) throw ProjectError(500, "cannot write " + f.string() + ": " + ec.message());
-}
-// Vertex count and the byte offset of the first vertex of a PLY written by PlyAppender; nullopt if there is none.
-struct ScanFile { size_t points = 0, body = 0; };
 std::optional<json> read_json_file(const fs::path& f) {
   if (!fs::is_regular_file(f)) return std::nullopt;
   try { return json::parse(read_file(f)); } catch (const std::exception&) { return std::nullopt; }
 }
 
+// Header, vertex count and the byte offset of the first vertex of a PLY written by PlyAppender; nullopt if there is none.
+struct ScanFile { size_t points = 0, body = 0; std::string header; };
 std::optional<ScanFile> scan_file_info(const fs::path& f) {
   std::ifstream in(f, std::ios::binary);
   if (!in) return std::nullopt;
@@ -130,7 +108,21 @@ std::optional<ScanFile> scan_file_info(const fs::path& f) {
   const std::string head(buf, size_t(in.gcount()));
   const size_t e = head.find("end_header\n"), v = head.find("element vertex ");
   if (e == std::string::npos || v == std::string::npos) return std::nullopt;
-  return ScanFile{size_t(std::strtoull(head.c_str() + v + 15, nullptr, 10)), e + 11};
+  return ScanFile{size_t(std::strtoull(head.c_str() + v + 15, nullptr, 10)), e + 11, head.substr(0, e + 11)};
+}
+
+// Answers with `head` and `size` bytes of an open file from `from` on, read piece by piece: a scan of 200 MB is never held in memory.
+void send_file(Response& res, std::shared_ptr<std::ifstream> in, size_t from, size_t size, std::string head = {}) {
+  res.set_header("Cache-Control", "no-store");
+  // not as text: the HTTP library would pack it with its slowest compression, 9.5 s for 2.5 MB on a Pi 5
+  res.set_content_provider(head.size() + size, "application/octet-stream", [in, from, head](size_t at, size_t left, httplib::DataSink& sink) {
+    if (at < head.size()) return sink.write(head.data() + at, std::min(left, head.size() - at));
+    std::string buf(std::min<size_t>(left, 256 * 1024), '\0');
+    in->clear();
+    in->seekg(std::streamoff(from + at - head.size()));
+    in->read(buf.data(), std::streamsize(buf.size()));
+    return size_t(in->gcount()) == buf.size() && sink.write(buf.data(), buf.size());
+  });
 }
 
 void touch_file(const fs::path& f) {
@@ -154,10 +146,12 @@ bool saved_frame_name_ok(const std::string& n) {
   }
   return true;
 }
-std::optional<CalibFile> try_load_calib(const Config& cfg) {
-  const fs::path f = fs::path(cfg.capture.calib_dir) / "calib.json";
-  if (!fs::exists(f)) return std::nullopt;
-  try { return load_calib(f); } catch (const std::exception&) { return std::nullopt; }
+// One camera's corners in one calibration picture (corners.json).
+struct Corners { int n = 0; std::vector<std::pair<double, double>> pts; };
+Corners corners_of(const json& c) {
+  Corners out{c.value("n", 0), {}};
+  for (const auto& q : c.at("pts")) out.pts.emplace_back(q.at(0).get<double>(), q.at(1).get<double>());
+  return out;
 }
 }  // namespace
 
@@ -191,12 +185,10 @@ Server::Server(ServerOptions o)
       projects_(o_.cfg.capture.sessions_dir),
       lock_([] { return std::chrono::steady_clock::now(); }, o_.lock_timeout),
       jobs_(cli({"off"}), o_.kill_after),
+      mesh_jobs_({}, o_.kill_after),
       net_(o_.net),
-      settings_(o_.settings_path),
       http_(std::make_unique<httplib::Server>()) {
-  char host[256] = {0};
-  ::gethostname(host, sizeof host - 1);
-  names_.push_back(host);
+  names_.push_back(host_name());
   // Every API body is a small JSON object, except an update file. The pre-routing check runs before the body is read.
   http_->set_payload_max_length(o_.update_max_bytes);
   http_->set_pre_routing_handler([this](const Request& req, Response& res) {
@@ -254,10 +246,26 @@ std::vector<std::string> Server::cli(std::vector<std::string> args) const {
 }
 
 void Server::check_expiry() {
-  if (lock_.release_if_expired() && jobs_.running()) jobs_.cancel();   // the owner went away mid-job
+  if (!lock_.release_if_expired() || !jobs_.running()) return;
+  if (full_scan_ && jobs_.status().name == "scan") return;   // ends by itself: it goes on without its page, and whoever opens the page next can stop it
+  jobs_.cancel();   // the owner went away mid-job
 }
 
-// Once the scan job is over, however it ended, the tilt returns to level.
+// calib.json, read again only when it has changed: the page asks for it every second. nullptr: none, or not readable.
+std::shared_ptr<const CalibFile> Server::calib() {
+  const fs::path f = fs::path(o_.cfg.capture.calib_dir) / "calib.json";
+  std::error_code ec;
+  const auto time = fs::last_write_time(f, ec);
+  std::lock_guard<std::mutex> g(calib_mu_);
+  if (ec) return nullptr;
+  if (!calib_time_ || *calib_time_ != time) {
+    calib_time_ = time;
+    try { calib_ = std::make_shared<const CalibFile>(load_calib(f)); } catch (const std::exception&) { calib_ = nullptr; }
+  }
+  return calib_;
+}
+
+// Once a scan with tilt is over, however it ended, the arm returns to level.
 void Server::go_home_after_scan() {
   std::lock_guard<std::mutex> ops(ops_mu_);
   if (!home_due_) return;
@@ -324,14 +332,6 @@ bool Server::update_running() const {
 
 fs::path Server::pose_file() const { return o_.scan_dir / "pose.json"; }
 
-// A scan can go on when its pose file says the disc stands still, with nothing else running (a pose measurement is stopped by Resume).
-bool Server::can_resume() const {
-  if (!scan_file_info(o_.scan_dir / "scan.ply")) return false;
-  if (jobs_.running() && jobs_.status().name != "pose") return false;
-  const auto pj = read_json_file(pose_file());
-  return pj && pj->value("ok", false);   // the pose command writes ok only while the disc stands still
-}
-
 void Server::require_bench() const {
   if (!o_.cfg.web.bench) throw ProjectError(404, "bench tools are off (web.bench in scanner.json)");
 }
@@ -351,19 +351,12 @@ fs::path Server::preview_save_dir() const {
                                      : o_.preview_save_dir;
 }
 
-std::string Server::newest(const std::string& kind) const { return projects_.latest_of_kind(kind).value_or(""); }
-
-std::string Server::create_calib_project(const std::string& kind) {
-  const std::string base = kind + "-" + local_stamp();
+std::string Server::new_calib_folder() {
+  const std::string base = "calib-" + local_time("%Y%m%d-%H%M%S");
   std::string name = base;   // "-2", "-3" within the same second; still sorts after base (newest = last by name)
   for (int k = 2; fs::exists(projects_.dir(name)); ++k) name = base + "-" + std::to_string(k);
-  projects_.create(name, o_.cfg, false);   // the user's open project stays open
+  projects_.create(name, o_.cfg);
   return name;
-}
-
-std::string Server::newest_or_create(const std::string& kind) {
-  const std::string n = newest(kind);
-  return n.empty() ? create_calib_project(kind) : n;
 }
 
 void Server::routes() {
@@ -381,14 +374,13 @@ void Server::routes() {
     if (id.empty()) return send_error(res, 400, "missing X-Client-Id header");
     const bool owner = lock_.acquire_or_refresh(id, req.remote_addr, describe_agent(req.get_header_value("User-Agent")));
     json j{{"owner", owner}, {"in_use", nullptr}, {"job", job_json(jobs_.status())}, {"calib", nullptr},
-           {"project", nullptr}, {"bench", o_.cfg.web.bench}};
+           {"bench", o_.cfg.web.bench}, {"config_error", o_.config_error.empty() ? json() : json(o_.config_error)}};
     if (!owner) {
       if (const auto o = lock_.owner_info()) j["in_use"] = {{"ip", o->ip}, {"agent", o->agent}, {"since", o->since}};
       return send_json(res, j);
     }
     if (const auto sf = scan_file_info(o_.scan_dir / "scan.ply")) j["scan"] = {{"points", sf->points}, {"id", scan_id_.load()}, {"record_bytes", kPlyVertexBytes}};   // record: x y z float first, rgb last 3 bytes
     else j["scan"] = nullptr;
-    j["can_resume"] = can_resume();
     j["motor"] = fs::exists(o_.cfg.motor.device);
     if (jobs_.status().name == "home") {   // how the scan before it ended
       std::lock_guard<std::mutex> g(last_scan_mu_);
@@ -396,30 +388,30 @@ void Server::routes() {
     }
     if (auto pj = read_json_file(pose_file())) { pj->erase("rig_from_turntable"); j["pose"] = *pj; }   // turn, tilt, shift, quality and how far the disc moved since the last pose
     else j["pose"] = nullptr;
-    const auto c = try_load_calib(o_.cfg);
-    j["calib"] = {{"cameras", c.has_value()}, {"plane", c && c->laser_plane.has_value()},
+    const auto c = calib();
+    j["calib"] = {{"cameras", c != nullptr}, {"turntable", c && c->turntable},
                   {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
-    if (const auto cur = projects_.current()) {
-      try {
-        const ProjectInfo p = projects_.info(*cur);
-        j["project"] = {{"name", p.name}, {"stops", p.stops}, {"kind", p.kind}};
-      } catch (const std::exception&) {}
-    }
     send_json(res, j);
   });
 
   // Scan: with the motor board `scan` (a full turn: pose, scan-pose and move at every station), without it one pose
-  // measurement and then scan-pose until Stop. The resume route continues such a scan (debugging from a terminal).
+  // measurement and then scan-pose until Stop.
   s.Post("/api/scan", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
+    {
+      std::lock_guard<std::mutex> g(mesh_mu_);   // the scan gets the whole processor
+      ++mesh_run_;
+      mesh_jobs_.cancel();
+    }
     // One scan replaces the previous one; it lives in RAM only.
     std::error_code ec;
     fs::remove_all(o_.scan_dir, ec);
     fs::create_directories(o_.scan_dir, ec);
     ++scan_id_;
     const std::string out = o_.scan_dir.string(), pose = pose_file().string();
-    if (fs::exists(o_.cfg.motor.device)) home_due_ = start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true);   // a full turn
+    full_scan_ = fs::exists(o_.cfg.motor.device);
+    if (full_scan_) home_due_ = start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true) && !o_.cfg.motor.scan_tilts_deg.empty();
     else start_job(res, "scan", {cli({"pose", "--out", pose}), cli({"scan-pose", "--out", out, "--pose", pose})}, true);   // no motor: until Stop
   }));
   // Turns the disc one step (debug). The job is named "pose" after its button.
@@ -445,43 +437,84 @@ void Server::routes() {
     if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
     start_job(res, "home", {cli({"tilt", "--home"})});
   }));
-  s.Post("/api/scan/resume", owner_only([this](const Request&, Response& res) {
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and wait until the pose is stable");
-    if (jobs_.running()) jobs_.cancel();   // the pose measurement ends; its file holds the last stable pose
-    require_no_job();
-    if (!can_resume()) throw ProjectError(409, "nothing to resume: start a scan and measure the pose first");
-    start_job(res, "scan", {cli({"scan-pose", "--out", o_.scan_dir.string(), "--pose", pose_file().string(), "--append"})}, true);
-  }));
   // Read-only, like /files: the live cloud for the viewer (a snapshot, valid at any moment) ...
-  s.Get("/files/scan.ply", [this](const Request&, Response& res) {
+  s.Get("/files/scan.ply", [this](const Request& req, Response& res) {
+    if (!check_host(req, res)) return;
     const fs::path f = o_.scan_dir / "scan.ply";
-    if (!fs::is_regular_file(f)) return send_error(res, 404, "no scan");
-    res.set_header("Cache-Control", "no-store");
-    res.set_content(read_file(f), "application/octet-stream");
+    const auto info = scan_file_info(f);
+    auto in = std::make_shared<std::ifstream>(f, std::ios::binary);
+    if (!info || !*in) return send_error(res, 404, "no scan");
+    send_file(res, in, info->body, info->points * kPlyVertexBytes, info->header);   // the points the header counts, however many are added meanwhile
   });
   // The turntable pose of every frame (one CSV line each, frame = the number in the cloud's records): the PC needs it
-  // to know where the cameras were for each point.
-  s.Get("/files/poses.csv", [this](const Request&, Response& res) {
+  // to know where the cameras were for each point. The file only grows: ?from=N sends what comes after the first N bytes.
+  s.Get("/files/poses.csv", [this](const Request& req, Response& res) {
+    if (!check_host(req, res)) return;
+    const std::string at = req.has_param("from") ? req.get_param_value("from") : "0";
+    if (at.empty() || at.size() > 12 || at.find_first_not_of("0123456789") != std::string::npos) return send_error(res, 400, "from must be a number of bytes");
+    const size_t from = std::stoull(at);
     const fs::path f = o_.scan_dir / "poses.csv";
-    if (!fs::is_regular_file(f)) return send_error(res, 404, "no scan");
-    res.set_header("Cache-Control", "no-store");
-    res.set_content(read_file(f), "text/csv");
+    auto in = std::make_shared<std::ifstream>(f, std::ios::binary);
+    if (!fs::is_regular_file(f) || !*in) return send_error(res, 404, "no scan");
+    const size_t size = size_t(in->seekg(0, std::ios::end).tellg());
+    if (from > size) return send_error(res, 416, "the file is shorter");
+    send_file(res, in, from, size - from);
   });
   // The cameras' place in the rig and the turntable axis in the rig (calib.json): with the poses, the PC gets each
   // camera's position in the turntable's frame.
-  s.Get("/api/scan/rig", [this](const Request&, Response& res) {
+  s.Get("/api/scan/rig", [this](const Request& req, Response& res) {
+    if (!check_host(req, res)) return;
     const fs::path f = fs::path(o_.cfg.capture.calib_dir) / "calib.json";
     if (!fs::is_regular_file(f)) return send_error(res, 404, "no calibration");
     try {
       const json c = json::parse(read_file(f));
-      send_json(res, {{"stereo", {{"R", c.at("stereo").at("R")}, {"T", c.at("stereo").at("T")}}},
-                      {"axis", {{"R", c.at("turntable").at("axis_R")}, {"t", c.at("turntable").at("axis_t")}}},
-                      {"step_deg", o_.cfg.motor.step_deg}});
+      const fs::path time = o_.scan_dir / kScanTimeFile;
+      const json took = fs::is_regular_file(time) ? json::parse(read_file(time), nullptr, false) : json();
+      json rig = {{"stereo", {{"R", c.at("stereo").at("R")}, {"T", c.at("stereo").at("T")}}},
+                  {"axis", {{"R", c.at("turntable").at("axis_R")}, {"t", c.at("turntable").at("axis_t")}}},
+                  {"step_deg", o_.cfg.motor.step_deg}};
+      if (took.is_object() && took.contains("seconds")) rig["scan_s"] = took["seconds"];   // a scan made before 0.2.115 has none
+      send_json(res, rig);
     } catch (const std::exception&) {
       send_error(res, 404, "no turntable calibration");
     }
   });
+  // Builds the mesh of the scan here and answers with it (web/device_mesh.js reads the file). Takes seconds; a newer request or scan ends it.
+  s.Post("/api/scan/mesh", owner_only([this](const Request& req, Response& res) {
+    const json body = body_json(req);
+    const double cut = body.contains("cut") && body["cut"].is_number() ? body["cut"].get<double>() : 1.5;
+    if (!(cut >= 0 && cut <= 100)) throw ProjectError(400, "cut must be 0..100 mm");
+    const bool keep = body.contains("reflections") && body["reflections"].is_boolean() && !body["reflections"].get<bool>();
+    unsigned run;
+    fs::path out;
+    {
+      std::lock_guard<std::mutex> g(mesh_mu_);
+      const std::string job = jobs_.status().name;
+      if (jobs_.running() && (job == "scan" || job == "pose")) throw ProjectError(409, "a scan is running");
+      if (!scan_file_info(o_.scan_dir / "scan.ply")) throw ProjectError(404, "no scan");
+      run = ++mesh_run_;
+      out = o_.scan_dir / ("mesh-" + std::to_string(run) + ".bin");
+      mesh_jobs_.cancel();
+      std::vector<std::string> args{"mesh", "--scan", o_.scan_dir.string(), "--out", out.string(), "--cut", num(cut)};
+      if (keep) args.push_back("--keep-reflections");
+      if (!mesh_jobs_.start("mesh", {cli(args)})) throw ProjectError(409, "the mesh is being built");
+    }
+    while (run == mesh_run_ && mesh_jobs_.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    auto file = std::make_shared<std::ifstream>();
+    std::uintmax_t size = 0;
+    std::error_code ec;
+    {
+      std::lock_guard<std::mutex> g(mesh_mu_);
+      if (run != mesh_run_) { fs::remove(out, ec); throw ProjectError(409, "a newer mesh was asked for"); }
+      const JobStatus st = mesh_jobs_.status();
+      if (st.state != JobState::Done) { fs::remove(out, ec); throw ProjectError(500, st.log.empty() ? "the mesh could not be built" : st.log.back()); }
+      size = fs::file_size(out, ec);
+      file->open(out, std::ios::binary);
+      if (ec || !size || !*file) throw ProjectError(500, "the mesh could not be read");
+      fs::remove(out, ec);   // the open file stays readable
+    }
+    send_file(res, file, 0, size);
+  }));
   // ... and for the viewer and the PC: raw vertex records (kPlyVertexBytes each, layout in the PLY header of
   // /files/scan.ply), from vertex ?from=N, sent as they are produced; the response ends when the scan job ends.
   // Owner only, and one stream at a time: an open stream holds one of the server's threads until the scan ends.
@@ -537,52 +570,35 @@ void Server::routes() {
   s.Post("/api/calib/pose", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
-    const std::string p = newest_or_create("calib");
+    std::string p = projects_.newest_calib().value_or("");
+    if (p.empty()) p = new_calib_folder();
     start_job(res, "calib-pose", {cli({"calib-pair", "--session", projects_.dir(p).string()})}, true);
   }));
   s.Post("/api/calib/run", owner_only([this](const Request&, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
-    const std::string p = newest("calib");
-    if (p.empty()) throw ProjectError(400, "no calibration project: capture poses first");
-    start_job(res, "calib-run", {cli({"calibrate", projects_.dir(p).string()})});
-  }));
-  s.Post("/api/plane/position", owner_only([this](const Request&, Response& res) {
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    const std::string p = newest_or_create("plane");
-    start_job(res, "plane-position", {cli({"stop-set", "--step", std::to_string(projects_.next_step(p)), "--session",
-                                           projects_.dir(p).string()})}, true);
-  }));
-  s.Post("/api/plane/fit", owner_only([this](const Request&, Response& res) {
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    const std::string p = newest("plane");
-    if (p.empty()) throw ProjectError(400, "no laser plane project: capture positions first");
-    start_job(res, "plane-fit", {cli({"fit-plane", projects_.dir(p).string()})});
+    const auto p = projects_.newest_calib();
+    if (!p) throw ProjectError(400, "no calibration pictures: capture poses first");
+    start_job(res, "calib-run", {cli({"calibrate", projects_.dir(*p).string()})});
   }));
   s.Post("/api/turntable/calib", owner_only([this](const Request&, Response& res) {   // one hand-turned revolution
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
-    if (!try_load_calib(o_.cfg)) throw ProjectError(400, "calibrate the cameras first");
+    if (!calib()) throw ProjectError(400, "calibrate the cameras first");
     start_job(res, "calib-turntable", {cli({"turntable-calib"})}, true);
   }));
-  s.Post("/api/calib/new", owner_only([this](const Request& req, Response& res) {   // "Start over"
-    const std::string kind = body_string(body_json(req), "kind");
-    if (kind != "calib" && kind != "plane") throw ProjectError(400, "unknown kind '" + kind + "'");
+  s.Post("/api/calib/new", owner_only([this](const Request&, Response& res) {   // "Start over"
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
-    send_json(res, {{"ok", true}, {"name", create_calib_project(kind)}});
+    send_json(res, {{"ok", true}, {"name", new_calib_folder()}});
   }));
   s.Get("/api/calib/state", owner_only([this](const Request&, Response& res) {
-    const std::string cp = newest("calib"), pp = newest("plane");
-    const auto c = try_load_calib(o_.cfg);
+    const auto cp = projects_.newest_calib();
+    const auto c = calib();
     json report = nullptr;
     if (c) {
       report = {{"created", c->created}, {"rms0", c->rms0}, {"rms1", c->rms1}, {"rms_stereo", c->rms_stereo},
-                {"baseline_mm", c->baseline_mm}, {"axis_angle_deg", c->axis_angle_deg},
-                {"plane_rms_mm", c->laser_plane ? json(c->laser_plane->rms_mm) : json()},
-                {"plane_date", c->laser_plane ? json(c->plane_date) : json()}};
+                {"baseline_mm", c->baseline_mm}, {"axis_angle_deg", c->axis_angle_deg}};
     }
     json tt = nullptr;
     if (c && c->turntable)
@@ -590,39 +606,31 @@ void Server::routes() {
             {"frames", c->turntable->frames}, {"ring_radius_mm", c->turntable->ring_radius_mm},
             {"tilt_std_deg", c->turntable->tilt_std_deg}, {"shift_std_mm", c->turntable->shift_std_mm},
             {"dot_sights", c->turntable->dot_sights}};
-    send_json(res, {{"turntable_ok", c && c->turntable.has_value()}, {"turntable", tt},
-                    {"poses", cp.empty() ? 0 : projects_.calib_pairs(cp)},
-                    {"cameras_ok", c.has_value()},
-                    {"plane_positions", pp.empty() ? 0 : projects_.stops(pp)},
-                    {"plane_ok", c && c->laser_plane.has_value()},
+    send_json(res, {{"turntable_ok", c && c->turntable}, {"turntable", tt},
+                    {"board", {{"cols", o_.cfg.board.cols}, {"rows", o_.cfg.board.rows}, {"square_mm", o_.cfg.board.square_x_mm}}},
+                    {"poses", cp ? Session::open(projects_.dir(*cp)).pairs().size() : 0},
+                    {"cameras_ok", c != nullptr},
                     {"report", report}});
   }));
 
   // What the poses captured so far cover: the corners found in each pose (corners.json, written by calib-pair) gathered per camera.
   s.Get("/api/calib/coverage", owner_only([this](const Request&, Response& res) {
-    const std::string cp = newest("calib");
+    const auto cp = projects_.newest_calib();
     json poses = json::array(), pts[2] = {json::array(), json::array()};
     std::vector<std::pair<double, double>> pp[2];
     int w = 0, h = 0;
-    if (!cp.empty()) {
-      std::vector<fs::path> dirs;
-      std::error_code ec;
-      for (const auto& e : fs::directory_iterator(projects_.dir(cp), ec))
-        if (e.is_directory() && e.path().filename().string().find("_calib_") != std::string::npos) dirs.push_back(e.path());
-      std::sort(dirs.begin(), dirs.end());
-      for (const fs::path& d : dirs) {
+    if (cp) {
+      for (const fs::path& d : Session::open(projects_.dir(*cp)).pairs()) {
         json one = {{"name", d.filename().string()}, {"n0", nullptr}, {"n1", nullptr}};
-        std::ifstream in(d / "corners.json");
-        json cj;
-        if (in && (in >> cj, !cj.is_discarded())) {
-          w = cj.value("w", w); h = cj.value("h", h);
+        if (const auto cj = read_json_file(d / "corners.json")) try {
+          const Corners seen[2] = {corners_of(cj->at("cam0")), corners_of(cj->at("cam1"))};
+          w = cj->value("w", w); h = cj->value("h", h);
           for (int ci = 0; ci < 2; ++ci) {
-            const json& c = cj[ci == 0 ? "cam0" : "cam1"];
-            one[ci == 0 ? "n0" : "n1"] = c.value("n", 0);
-            if (c.value("n", 0) >= o_.cfg.limits.min_corners)   // only poses the calibration can use count for the coverage
-              for (const auto& q : c["pts"]) { pts[ci].push_back(q); pp[ci].emplace_back(q[0].get<double>(), q[1].get<double>()); }
+            one[ci == 0 ? "n0" : "n1"] = seen[ci].n;
+            if (seen[ci].n >= o_.cfg.limits.min_corners)   // only poses the calibration can use count for the coverage
+              for (const auto& [x, y] : seen[ci].pts) { pts[ci].push_back({x, y}); pp[ci].emplace_back(x, y); }
           }
-        }
+        } catch (const json::exception&) {}   // a damaged file: the pose is shown as unknown
         poses.push_back(one);
       }
     }
@@ -650,77 +658,13 @@ void Server::routes() {
     send_json(res, j);
   }));
 
-  s.Get("/api/projects", owner_only([this](const Request&, Response& res) {
-    json a = json::array();
-    for (const ProjectInfo& p : projects_.list())
-      a.push_back({{"name", p.name}, {"kind", p.kind}, {"stops", p.stops}, {"modified", p.modified}});
-    send_json(res, a);
-  }));
-  s.Post("/api/projects", owner_only([this](const Request& req, Response& res) {
-    const std::string name = body_string(body_json(req), "name");
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    projects_.create(name, o_.cfg);
-    send_json(res, {{"ok", true}});
-  }));
-  s.Post(R"(/api/projects/([^/]+)/open)", owner_only([this](const Request& req, Response& res) {
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    projects_.open(req.matches[1]);
-    send_json(res, {{"ok", true}});
-  }));
-  s.Post(R"(/api/projects/([^/]+)/rename)", owner_only([this](const Request& req, Response& res) {
-    const std::string to = body_string(body_json(req), "to");
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    projects_.rename(req.matches[1], to);
-    send_json(res, {{"ok", true}});
-  }));
-  s.Post(R"(/api/projects/([^/]+)/copy)", owner_only([this](const Request& req, Response& res) {
-    const std::string to = body_string(body_json(req), "to");
-    std::lock_guard<std::mutex> ops(ops_mu_);
-    require_no_job();
-    projects_.copy(req.matches[1], to);
-    send_json(res, {{"ok", true}});
-  }));
+  // The stored folders (listed by /api/storage): old calibrations, and scans of versions before 1.0.0.
   s.Delete(R"(/api/projects/([^/]+))", owner_only([this](const Request& req, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
     projects_.remove(req.matches[1]);
     send_json(res, {{"ok", true}});
   }));
-  s.Post("/api/project/save", owner_only([this](const Request& req, Response& res) {
-    const std::string mode = body_string(body_json(req), "mode");
-    const auto cur = projects_.current();
-    if (!cur) throw ProjectError(400, "no open project");
-    projects_.save(*cur, mode);
-    send_json(res, {{"ok", true}});
-  }));
-  s.Get(R"(/api/projects/([^/]+)/stops)", owner_only([this](const Request& req, Response& res) {
-    const std::string name = req.matches[1];
-    json a = json::array();
-    for (const std::string& f : projects_.stop_files(name)) a.push_back("/files/" + name + "/profiles/" + f);
-    send_json(res, a);
-  }));
-
-  // Read-only downloads: plain GETs (three.js loader, <a download>) without the X-Client-Id header.
-  s.Get(R"(/files/([A-Za-z0-9_-]{1,40})/profiles/(step[0-9]{3}\.ply))", [this](const Request& req, Response& res) {
-    const fs::path f = projects_.root() / req.matches[1].str() / "profiles" / req.matches[2].str();
-    if (!fs::is_regular_file(f)) return send_error(res, 404, "not found");
-    res.set_content(read_file(f), "application/octet-stream");
-  });
-  s.Get("/api/export", [this](const Request& req, Response& res) {
-    try {
-      const std::string name = req.get_param_value("project"), format = req.get_param_value("format");
-      const fs::path d = projects_.dir(name);
-      if (!fs::is_regular_file(d / "session.json")) return send_error(res, 404, "no project '" + name + "'");
-      const std::string data = merge_export(d, format);
-      res.set_header("Content-Disposition", "attachment; filename=\"" + name + "." + format + "\"");
-      res.set_content(data, format == "ply" ? "application/octet-stream" : "text/plain");
-    } catch (const ProjectError& e) {
-      send_error(res, e.status, e.what());
-    }
-  });
 
   s.Get("/api/system", owner_only([](const Request&, Response& res) {
     std::string ram;
@@ -746,8 +690,6 @@ void Server::routes() {
       std::ifstream rel("/etc/scanner3d-release");
       std::getline(rel, image);
     }
-    char host[256] = {0};
-    ::gethostname(host, sizeof host - 1);
     utsname u{};
     ::uname(&u);
     auto pkg = [](const char* name) {
@@ -756,7 +698,7 @@ void Server::routes() {
     send_json(res, {{"model", or_unknown(trim(read_file("/proc/device-tree/model")))},
                     {"ram_gb", ram.empty() ? json() : json(std::stod(ram))},
                     {"serial", or_unknown(trim(read_file("/proc/device-tree/serial-number")))},
-                    {"hostname", or_unknown(host)},
+                    {"hostname", or_unknown(host_name())},
                     {"image", or_unknown(trim(image))},
                     {"base", or_unknown(base)},
                     {"kernel", or_unknown(u.release)},
@@ -858,17 +800,7 @@ void Server::routes() {
     net_.set_country(body_string(body_json(req), "code"));
     send_json(res, {{"ok", true}});
   }));
-  // Settings: last-used scan mode / finish / export format, scanner name, storage, app updates.
-  s.Get("/api/settings", owner_only([this](const Request&, Response& res) {
-    json j = settings_.get();
-    char host[256] = {0};
-    ::gethostname(host, sizeof host - 1);
-    j["name"] = host;
-    send_json(res, j);
-  }));
-  s.Post("/api/settings", owner_only([this](const Request& req, Response& res) {
-    send_json(res, settings_.update(body_json(req)));
-  }));
+  s.Get("/api/scanner/name", owner_only([](const Request&, Response& res) { send_json(res, {{"name", host_name()}}); }));
   s.Post("/api/scanner/name", owner_only([this](const Request& req, Response& res) {
     const std::string name = net_.set_hostname(body_string(body_json(req), "name"));
     {

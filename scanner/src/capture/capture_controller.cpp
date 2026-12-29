@@ -212,27 +212,7 @@ std::filesystem::path CaptureController::calib_pair(Session& s) {
   ExitCall off{this, &CaptureController::switch_off};
   set_pins(false, cfg_.led_for_calib);
   GrabResult r = grab(1, cfg_.calib_exposure_us);   // the board is static: expose longer than for the laser line
-  PairMeta m{FrameType::Calib, -1, 0, cfg_.calib_exposure_us, cfg_.gain, fps_for(cfg_.calib_exposure_us)};
-  return s.save_pair(r.pairs.front(), m);
-}
-
-std::vector<std::filesystem::path> CaptureController::stop_set(Session& s, int step, int n) {
-  const int count = n > 0 ? n : cfg_.frames_per_set;
-  if (count <= 0) throw CaptureError("stop_set: frames per set must be > 0");
-  check_free_space(s, cfg_.min_free_gb);
-  ExitCall off{this, &CaptureController::switch_off};
-  struct Block { FrameType type; bool laser, led; };
-  const Block blocks[] = {{FrameType::LaserOn, true, false}, {FrameType::LaserOff, false, false}, {FrameType::Marker, false, true}};
-  std::vector<std::filesystem::path> saved;
-  for (const Block& b : blocks) {
-    set_pins(b.laser, b.led);
-    GrabResult r = grab(count);
-    for (int i = 0; i < count; ++i) {
-      PairMeta m{b.type, step, i, cfg_.exposure_us, cfg_.gain, fps_for(cfg_.exposure_us)};
-      saved.push_back(s.save_pair(r.pairs[size_t(i)], m));
-    }
-  }
-  return saved;
+  return s.save_pair(r.pairs.front(), {cfg_.calib_exposure_us, cfg_.gain, fps_for(cfg_.calib_exposure_us)});
 }
 
 void CaptureController::switch_off() noexcept {

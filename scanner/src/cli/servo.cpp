@@ -4,8 +4,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <thread>
-#include "cli/hardware.hpp"
 #include "common/errors.hpp"
+#include "common/util.hpp"
+#include "io/pulse_source.hpp"
 #include "io/servo.hpp"
 namespace fs = std::filesystem;
 namespace scanner {
@@ -19,13 +20,10 @@ bool put(const fs::path& file, const std::string& v) {
   }
   return false;
 }
-std::string get(const fs::path& file) {
-  std::ifstream in(file); std::string s; if (in) in >> s; return s;
-}
 }  // namespace
 
 Servo::Servo(const IoConfig& io) : io_(io) {
-  const auto chip = find_pwm_chip_readonly(io.pwm_sysfs, io.pwm_device_suffix);
+  const auto chip = find_pwm_chip(io.pwm_sysfs, io.pwm_device_suffix);
   if (!chip) throw HardwareError("servo: no PWM chip '" + io.pwm_device_suffix + "' under " + io.pwm_sysfs);
   chip_ = *chip;
   dir_ = chip_ / ("pwm" + std::to_string(io.servo_pwm_channel));
@@ -33,9 +31,9 @@ Servo::Servo(const IoConfig& io) : io_(io) {
 
 void Servo::write_pulse(double pulse_us) {
   const std::string period = std::to_string(std::llround(1e9 / io_.servo_pwm_hz));
-  if (get(dir_ / "enable") == "1") {   // running: the servo moves without a glitch
+  if (read_word(dir_ / "enable") == "1") {   // running: the servo moves without a glitch
     // Left running at another frequency: the pulse (at most 2.6 ms) fits every allowed period, so it can change now.
-    if (get(dir_ / "period") != period && !put(dir_ / "period", period))
+    if (read_word(dir_ / "period") != period && !put(dir_ / "period", period))
       throw HardwareError("servo: cannot write " + (dir_ / "period").string());
     if (!put(dir_ / "duty_cycle", std::to_string(std::llround(pulse_us * 1000.0))))
       throw HardwareError("servo: cannot write " + (dir_ / "duty_cycle").string());

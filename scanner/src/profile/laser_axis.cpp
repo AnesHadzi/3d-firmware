@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include "common/util.hpp"
 namespace scanner {
 namespace {
 constexpr size_t kMinPoints = 12;           // for an angle
@@ -33,10 +34,6 @@ struct Form {
   cv::Vec3d g(const cv::Vec3d& X) const { const cv::Vec3d q = X - a; return {n0.dot(q) - c, n1.dot(q), n2.dot(q)}; }
 };
 double at(const cv::Vec3d& g, double co, double si) { return g[0] + co * g[1] + si * g[2]; }
-double median(std::vector<double> v) {
-  std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
-  return v[v.size() / 2];
-}
 double wrap(double t) { return std::remainder(t, 2 * CV_PI); }
 
 // The four points of a plane against the axis: the angle that fits them best, and what is left.
@@ -325,8 +322,6 @@ void LaserSheet::save(const std::filesystem::path& file, const std::string& cali
   const LaserAxis& x = *axis_;
   const nlohmann::json j = {{"calib_created", calib_created}, {"d", {x.d[0], x.d[1], x.d[2]}}, {"lean", x.lean}, {"a", {x.a[0], x.a[1], x.a[2]}}, {"c", x.c},
                             {"t_mid", x.t_mid}, {"t_span", x.t_span}, {"err_median_mm", x.err_median_mm}, {"err_p95_mm", x.err_p95_mm}, {"planes", x.planes}};
-  const std::filesystem::path tmp = file.string() + ".new";
-  { std::ofstream f(tmp, std::ios::trunc); f << j.dump(2) << "\n"; if (!f.flush()) throw std::runtime_error("cannot write " + tmp.string()); }
-  std::filesystem::rename(tmp, file);
+  write_file(file, j.dump(2) + "\n");
 }
 }  // namespace scanner

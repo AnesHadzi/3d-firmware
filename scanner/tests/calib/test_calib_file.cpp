@@ -31,10 +31,6 @@ CalibFile sample() {
   cv::Rodrigues(cv::Vec3d(0.01, 1.04, -0.02), c.model.R);
   c.model.T = cv::Vec3d(0.5, 206.98, 119.5);
   c.rms0 = 0.11; c.rms1 = 0.12; c.rms_stereo = 0.21; c.baseline_mm = 239.0; c.axis_angle_deg = 60.1;
-  Plane p;
-  p.n = cv::Vec3d(0.5, 0, -0.8660254037844386); p.d = 119.5; p.rms_mm = 0.021; p.n_points = 4321;
-  c.laser_plane = p;
-  c.plane_date = "2026-12-08";
   return c;
 }
 void expect_mat_eq(const cv::Matx33d& a, const cv::Matx33d& b) {
@@ -65,12 +61,6 @@ TEST(CalibFile, RoundTripAllFields) {
   for (int i = 0; i < 3; ++i) EXPECT_DOUBLE_EQ(b.model.T[i], a.model.T[i]);
   EXPECT_DOUBLE_EQ(b.rms0, a.rms0); EXPECT_DOUBLE_EQ(b.rms1, a.rms1); EXPECT_DOUBLE_EQ(b.rms_stereo, a.rms_stereo);
   EXPECT_DOUBLE_EQ(b.baseline_mm, a.baseline_mm); EXPECT_DOUBLE_EQ(b.axis_angle_deg, a.axis_angle_deg);
-  ASSERT_TRUE(b.laser_plane.has_value());
-  for (int i = 0; i < 3; ++i) EXPECT_DOUBLE_EQ(b.laser_plane->n[i], a.laser_plane->n[i]);
-  EXPECT_DOUBLE_EQ(b.laser_plane->d, a.laser_plane->d);
-  EXPECT_DOUBLE_EQ(b.laser_plane->rms_mm, a.laser_plane->rms_mm);
-  EXPECT_EQ(b.laser_plane->n_points, a.laser_plane->n_points);
-  EXPECT_EQ(b.plane_date, a.plane_date);
 }
 
 TEST(CalibFile, LayoutMatchesSpec) {
@@ -78,14 +68,13 @@ TEST(CalibFile, LayoutMatchesSpec) {
   save_calib(f, sample());
   std::ifstream in(f);
   const auto j = nlohmann::json::parse(in);
-  for (const char* k : {"version", "created", "software_version", "board", "cam0", "cam1", "stereo", "laser_plane"})
+  for (const char* k : {"version", "created", "software_version", "board", "cam0", "cam1", "stereo"})
     EXPECT_TRUE(j.contains(k)) << k;
   EXPECT_EQ(j["cam0"]["K"].size(), 9u);                       // row-major
   EXPECT_DOUBLE_EQ(j["cam0"]["K"][2].get<double>(), 727.5);
   EXPECT_DOUBLE_EQ(j["cam0"]["K"][5].get<double>(), 543.5);
   EXPECT_EQ(j["cam0"]["size"][0].get<int>(), 1456);
   EXPECT_EQ(j["board"]["dict"].get<std::string>(), "DICT_4X4_1000");
-  EXPECT_EQ(j["laser_plane"]["date"].get<std::string>(), "2026-12-08");
 }
 
 TEST(CalibFile, SaveKeepsPreviousFile) {
@@ -125,18 +114,13 @@ TEST(CalibFile, BrokenFileThrowsNamingPath) {
   catch (const CalibError& e) { EXPECT_NE(std::string(e.what()).find(f.string()), std::string::npos) << e.what(); }
 }
 
-TEST(CalibFile, NoLaserPlaneGivesNullopt) {
-  const fs::path dir = fresh_dir("noplane");
-  CalibFile c = sample();
-  c.laser_plane.reset();
-  save_calib(dir / "a.json", c);   // written as null
-  EXPECT_FALSE(load_calib(dir / "a.json").laser_plane.has_value());
-  nlohmann::json j;
-  { std::ifstream in(dir / "a.json"); j = nlohmann::json::parse(in); }
-  EXPECT_TRUE(j["laser_plane"].is_null());
-  j.erase("laser_plane");          // key absent altogether
-  std::ofstream(dir / "b.json") << j.dump();
-  EXPECT_FALSE(load_calib(dir / "b.json").laser_plane.has_value());
+TEST(CalibFile, AFileWithALaserPlaneStillLoads) {   // written before 1.0.0
+  const fs::path f = fresh_dir("plane") / "calib.json";
+  save_calib(f, sample());
+  auto j = nlohmann::json::parse(std::ifstream(f));
+  j["laser_plane"] = {{"n", {0.5, 0, -0.866}}, {"d", 119.5}, {"rms_mm", 0.02}, {"n_points", 4321}, {"date", "2026-12-08"}};
+  std::ofstream(f) << j.dump();
+  EXPECT_DOUBLE_EQ(load_calib(f).baseline_mm, 239.0);
 }
 
 TEST(CalibFile, FrameSizeMustMatchTheCalibration) {

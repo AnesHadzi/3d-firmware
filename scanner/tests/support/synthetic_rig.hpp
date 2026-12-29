@@ -16,14 +16,14 @@
 #include <cstdint>
 #include <vector>
 #include "geometry/camera_model.hpp"
-#include "geometry/plane.hpp"
 #include "laser/peaks.hpp"
+#include "plane.hpp"
 namespace scanner::test {
 struct SyntheticRig { StereoModel model; Plane plane; cv::Vec3d aim_point; };
 SyntheticRig make_rig(bool distortion = true);
 // Points on the laser plane (a vertical line of a cylinder of radius r around the aim point's vertical axis), mm.
 // Concretely: world points (0, y, -r(y)) with r(y) = 25 + 10 (y / half_height)^2 (a slightly bulging "vase"
-// front line, so the points are not collinear and also suit plane fits). Each point is placed on an exact
+// front line, so the points are not collinear). Each point is placed on an exact
 // integer cam0 image row (so it is also exactly on a row in cam1); the n rows are spread evenly over
 // y in [-half_height, half_height]. Duplicate rows are dropped, so fewer than n points can come back when n
 // exceeds the number of rows covered (about 4.9 rows per mm of height). Returned in the rig frame.

@@ -21,7 +21,6 @@ CaptureConfig fast_cfg() {
   c.fps = 100;
   c.exposure_us = 2000;
   c.frame_timeout_ms = 300;
-  c.frames_per_set = 2;
   c.min_free_gb = 0.0;
   return c;
 }
@@ -37,8 +36,8 @@ struct Rig {
 TEST(CaptureShutdown, ActionsAfterAllOffThrowWithoutSwitchingOn) {
   TmpDir d;
   Rig r;
-  Session s = Session::create(d.p / "s", "x", Config{}, "t");
-  r.ctl.stop_set(s, 0, 1);   // works before the latch
+  Session s = Session::create(d.p / "s", Config{}, "t");
+  r.ctl.snapshot(true, true);   // works before the latch
   r.ctl.all_off();
   const int starts = r.pulses.starts(), pulses = r.pulses.pulses();
   const int laser_writes = r.laser.writes(), led_writes = r.led.writes();
@@ -46,7 +45,6 @@ TEST(CaptureShutdown, ActionsAfterAllOffThrowWithoutSwitchingOn) {
     try { f(); FAIL() << "expected CaptureError"; }
     catch (const CaptureError& e) { EXPECT_NE(std::string(e.what()).find("shutting down"), std::string::npos) << e.what(); }
   };
-  expect_shutdown([&] { r.ctl.stop_set(s, 1, 1); });
   expect_shutdown([&] { r.ctl.grab(1); });
   expect_shutdown([&] { r.ctl.snapshot(true, true); });
   expect_shutdown([&] { r.ctl.calib_pair(s); });
@@ -62,22 +60,20 @@ TEST(CaptureShutdown, ActionsAfterAllOffThrowWithoutSwitchingOn) {
   EXPECT_FALSE(r.laser.get());
 }
 
-TEST(CaptureShutdown, ConcurrentAllOffDuringStopSetLoopEndsAllOff) {
-  TmpDir d;
+TEST(CaptureShutdown, ConcurrentAllOffDuringACaptureLoopEndsAllOff) {
   for (int it = 0; it < 50; ++it) {
     Rig r;
-    Session s = Session::create(d.p / ("s" + std::to_string(it)), "x", Config{}, "t");
     std::atomic<bool> stopped_by_shutdown{false};
     std::thread capture([&] {
       for (int k = 0; k < 1000; ++k) {
-        try { r.ctl.stop_set(s, k, 1); }
+        try { r.ctl.snapshot(k % 2 == 0, true); }
         catch (const CaptureError& e) {
           stopped_by_shutdown = std::string(e.what()).find("shutting down") != std::string::npos;
           return;
         }
       }
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(it % 25));   // lands in different phases of the set
+    std::this_thread::sleep_for(std::chrono::milliseconds(it % 25));   // lands in different phases of a capture
     r.ctl.all_off();
     capture.join();
     EXPECT_TRUE(stopped_by_shutdown) << "iteration " << it;

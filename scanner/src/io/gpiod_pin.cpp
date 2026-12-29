@@ -25,7 +25,9 @@ private:
   gpiod_line_request* req_; unsigned offset_; std::string name_; bool state_ = false;
 };
 
-gpiod_chip* open_chip_by_label(const std::string& label, std::string& path_out) {
+}  // namespace
+
+std::string find_gpio_chip(const std::string& label) {
   std::string seen;
   std::error_code ec;
   for (std::filesystem::directory_iterator it("/dev", ec), end; !ec && it != end; it.increment(ec)) {
@@ -37,19 +39,19 @@ gpiod_chip* open_chip_by_label(const std::string& label, std::string& path_out) 
       continue;
     }
     gpiod_chip_info* info = gpiod_chip_get_info(chip);
-    std::string chip_label = info ? gpiod_chip_info_get_label(info) : "";
+    const std::string chip_label = info ? gpiod_chip_info_get_label(info) : "";
     if (info) gpiod_chip_info_free(info);
-    if (chip_label == label) { path_out = path; return chip; }
-    seen += (seen.empty() ? "" : ", ") + path + "=" + chip_label;
     gpiod_chip_close(chip);
+    if (chip_label == label) return path;
+    seen += (seen.empty() ? "" : ", ") + path + "=" + chip_label;
   }
   throw HardwareError("no GPIO chip labeled '" + label + "' (found: " + (seen.empty() ? "none" : seen) + ")");
 }
-}  // namespace
 
 std::unique_ptr<OutputPin> make_gpiod_pin(const std::string& chip_label, int line, const std::string& consumer) {
-  std::string path;
-  gpiod_chip* chip = open_chip_by_label(chip_label, path);
+  const std::string path = find_gpio_chip(chip_label);
+  gpiod_chip* chip = gpiod_chip_open(path.c_str());
+  if (!chip) throw HardwareError("cannot open " + path + ": " + std::strerror(errno));
   const unsigned offset = unsigned(line);
   gpiod_line_settings* ls = gpiod_line_settings_new();
   gpiod_line_config* lc = gpiod_line_config_new();

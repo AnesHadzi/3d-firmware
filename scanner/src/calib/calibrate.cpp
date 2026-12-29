@@ -6,18 +6,12 @@
 #include <sstream>
 #include <opencv2/calib3d.hpp>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 namespace scanner {
 namespace {
 std::string fmt(const char* f, double a) { char b[64]; std::snprintf(b, sizeof b, f, a); return b; }
 std::string fmt2(const char* f, double a, double c) { char b[96]; std::snprintf(b, sizeof b, f, a, c); return b; }
 void add_note(ViewReport& v, const std::string& s) { v.note += (v.note.empty() ? "" : "; ") + s; }
-
-double median(std::vector<double> v) {
-  if (v.empty()) return 0;
-  std::sort(v.begin(), v.end());
-  const size_t n = v.size();
-  return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
-}
 
 // Outlier limit: factor x median, but never below an absolute floor (the RMS warning limit), so sharp data with a
 // tiny median does not drop good views.

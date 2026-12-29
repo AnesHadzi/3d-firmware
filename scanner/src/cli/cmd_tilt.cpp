@@ -94,7 +94,7 @@ int run_tilt_home(const Config& cfg) {
   with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) {
     r = home_tilt(
         [&]() -> std::optional<cv::Vec2d> {
-          if (measure_pose(cfg, *calib, ctl, pose_file, false) != kExitOk) return std::nullopt;
+          if (measure_pose(cfg, *calib, ctl, pose_file) != kExitOk) return std::nullopt;
           const auto pose = read_pose_file(pose_file);
           if (!pose) return std::nullopt;
           const AxisPose a = axis_pose(axis_from_rig, *pose);

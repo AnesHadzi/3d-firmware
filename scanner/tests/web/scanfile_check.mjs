@@ -1,6 +1,6 @@
 // Run: node tests/web/scanfile_check.mjs
 import assert from 'node:assert/strict';
-import { stationsFromPoses, posesCsv, buildScanFile, parseScanFile, binaryStl } from '../../web/scanfile.js';
+import { stationsFromPoses, posesCsv, buildScanFile, parseScanFile, binaryStl, duration, posesReader } from '../../web/scanfile.js';
 import { frameCameras } from '../../web/mesh.js';
 
 const HEAD = 'frame,t_ms,valid,acquired,turn_deg,theta_deg,tilt_deg,tilt_x_deg,tilt_y_deg,shift_x_mm,shift_y_mm,shift_z_mm\n';
@@ -53,4 +53,18 @@ const dv = new DataView(stl);
 assert.equal(dv.getUint32(80, true), 1);
 assert.deepEqual([0, 1, 2].map((i) => dv.getFloat32(84 + i * 4, true)), [0, 0, 1]);
 assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => dv.getFloat32(96 + i * 4, true)), [0, 0, 0, 2, 0, 0, 0, 3, 0]);
+assert.deepEqual([8.4, 59.6, 492.5, 3725].map(duration), ['8 s', '1 min 0 s', '8 min 13 s', '1 h 2 min']);
+
+// poses.csv only grows while a scan runs: each time only what is new is fetched; another scan starts from the beginning
+const asked = [];
+let onScanner = csv.slice(0, 200);
+const read = posesReader(async (from) => { asked.push(from); return onScanner.slice(from); });
+assert.equal(await read(1), csv.slice(0, 200));
+onScanner = csv;
+const both = await Promise.all([read(1), read(1)]);   // two at a time do not double the lines
+assert.deepEqual(both, [csv, csv]);
+assert.equal(await read(1), csv);
+onScanner = HEAD;
+assert.equal(await read(2), HEAD);
+assert.deepEqual(asked, [0, 200, 200, csv.length, 0]);
 console.log('scanfile ok');

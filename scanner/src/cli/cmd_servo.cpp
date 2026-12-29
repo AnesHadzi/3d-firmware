@@ -1,6 +1,7 @@
 #include <iostream>
 #include <stdexcept>
 #include "cli/commands.hpp"
+#include "io/servo.hpp"
 #include "cli/servo.hpp"
 namespace scanner {
 int run_servo(const Config& cfg, bool off, double angle_deg) {

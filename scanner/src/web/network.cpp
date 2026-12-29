@@ -10,17 +10,12 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "common/util.hpp"
 #include "web/projects.hpp"
 extern char** environ;
 using nlohmann::json;
 namespace scanner::web {
 namespace {
-std::string trim(std::string s) {
-  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-  size_t i = 0;
-  while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-  return s.substr(i);
-}
 std::vector<std::string> lines_of(const std::string& s) {
   std::vector<std::string> v;
   size_t a = 0;

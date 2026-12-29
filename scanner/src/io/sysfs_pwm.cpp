@@ -10,6 +10,7 @@
 #include <thread>
 #include <unistd.h>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 namespace fs = std::filesystem;
 namespace scanner {
 namespace {
@@ -27,20 +28,8 @@ int posix_write(const fs::path& file, const std::string& value) {
   return n == ssize_t(value.size()) ? 0 : EIO;
 }
 
-// First word of an attribute file ("" if unreadable).
-std::string read_attr(const fs::path& file) {
-  std::ifstream in(file);
-  std::string s;
-  if (in) in >> s;
-  return s;
-}
-
 std::string write_error(const fs::path& file, const std::string& value, int err) {
   return "cannot write '" + value + "' to " + file.string() + ": " + std::strerror(err);
-}
-
-bool ends_with(const std::string& s, const std::string& suffix) {
-  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 // Target of <chip>/device: the canonical path if it resolves (real sysfs), else the raw link text.
@@ -55,23 +44,26 @@ std::string device_target(const fs::path& chip) {
 }
 }  // namespace
 
-SysfsPwm::SysfsPwm(fs::path sysfs_root, std::string device_suffix, int channel)
-    : channel_(channel), write_(posix_write) {
-  if (channel < 0) throw HardwareError("invalid PWM channel " + std::to_string(channel));
-  std::string found;
+std::optional<fs::path> find_pwm_chip(const fs::path& sysfs_root, const std::string& device_suffix, std::string* seen) {
+  std::optional<fs::path> best;
   std::error_code ec;
   for (fs::directory_iterator it(sysfs_root, ec), end; !ec && it != end; it.increment(ec)) {
     const std::string name = it->path().filename().string();
     if (name.rfind("pwmchip", 0) != 0) continue;
     std::string target = device_target(it->path());
-    std::string t = target;
-    while (t.size() > 1 && t.back() == '/') t.pop_back();
-    if (!t.empty() && ends_with(t, device_suffix)) {
-      if (chip_.empty() || it->path().filename() < chip_.filename()) chip_ = it->path();
-    }
-    found += (found.empty() ? "" : ", ") + name + " -> " + (target.empty() ? "?" : target);
+    if (seen) *seen += (seen->empty() ? "" : ", ") + name + " -> " + (target.empty() ? "?" : target);
+    while (target.size() > 1 && target.back() == '/') target.pop_back();
+    if (target.ends_with(device_suffix) && (!best || it->path().filename() < best->filename())) best = it->path();
   }
-  if (ec) throw HardwareError("cannot list PWM chips in " + sysfs_root.string() + ": " + ec.message());
+  if (ec && seen) *seen = "cannot list: " + ec.message();
+  return best;
+}
+
+SysfsPwm::SysfsPwm(fs::path sysfs_root, std::string device_suffix, int channel)
+    : channel_(channel), write_(posix_write) {
+  if (channel < 0) throw HardwareError("invalid PWM channel " + std::to_string(channel));
+  std::string found;
+  chip_ = find_pwm_chip(sysfs_root, device_suffix, &found).value_or("");
   if (chip_.empty())
     throw HardwareError("no PWM chip whose device ends in '" + device_suffix + "' under " + sysfs_root.string() +
                         " (found: " + (found.empty() ? "none" : found) + "); is dtoverlay=pwm,pin=18,func=2 set?");
@@ -109,16 +101,16 @@ void SysfsPwm::start(double fps, double exposure_us) {
   }
   // Order matters to the kernel (every write is a full pwm_apply of the resulting state): after the first export
   // period is 0, and a state with period 0 (or duty > period) is rejected. Polarity can only change while disabled.
-  if (read_attr(dir / "enable") == "1") {
+  if (read_word(dir / "enable") == "1") {
     try {
       write_attr(dir / "enable", "0");
     } catch (const HardwareError&) {
-      if (read_attr(dir / "period") != "0") throw;   // EINVAL with period 0: the channel is not really running
+      if (read_word(dir / "period") != "0") throw;   // EINVAL with period 0: the channel is not really running
     }
   }
   const fs::path period = dir / "period";
   const int err = write_(period, std::to_string(period_ns));
-  if (err == EINVAL && std::atoll(read_attr(dir / "duty_cycle").c_str()) > period_ns) {
+  if (err == EINVAL && std::atoll(read_word(dir / "duty_cycle").c_str()) > period_ns) {
     // The kernel rejects period < current duty_cycle (left from a longer exposure): set duty first.
     write_attr(dir / "duty_cycle", std::to_string(duty_ns));
     write_attr(period, std::to_string(period_ns));
@@ -138,7 +130,7 @@ void SysfsPwm::stop() {
   // already disabled, or freshly exported (period 0, where the kernel rejects any write), is left alone.
   const fs::path dir = channel_dir();
   const fs::path enable = dir / "enable";
-  if (!fs::exists(enable) || read_attr(enable) == "0" || read_attr(dir / "period") == "0") {
+  if (!fs::exists(enable) || read_word(enable) == "0" || read_word(dir / "period") == "0") {
     running_ = false;
     return;
   }

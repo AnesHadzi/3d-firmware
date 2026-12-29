@@ -10,7 +10,7 @@
 #include "cli/commands.hpp"
 #include "cli/pose_scan.hpp"
 #include "cli/hardware.hpp"
-#include "common/errors.hpp"
+#include "common/util.hpp"
 #include "turntable/camera_drift.hpp"
 #include "turntable/center_offset.hpp"
 #include "turntable/pose_measure.hpp"
@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 namespace scanner {
 // The pose of the disc standing still: laser off, the dots at the turntable exposure and gain, all six values from the tracker,
 // the median of the last frames once the disc has stopped moving.
-int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, bool hold, const DotLogTo* log, std::optional<double> expect_deg, const Rigid* start, std::vector<DotMeas>* dots) {
+int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const fs::path& out_json, const DotLogTo* log, std::optional<double> expect_deg, const Rigid* start, std::vector<DotMeas>* dots) {
   using clock = std::chrono::steady_clock;
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
@@ -45,11 +45,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     if (out_json.empty()) return;
     nlohmann::json j = m.ok ? pose_to_json(m) : nlohmann::json{{"ok", false}, {"frames", m.frames}};
     if (m.ok && before) { const PoseMove mv = pose_move(*before, m.pose); j["moved_deg"] = mv.deg; j["moved_mm"] = mv.mm; }
-    std::error_code ec;
-    if (out_json.has_parent_path()) fs::create_directories(out_json.parent_path(), ec);
-    const fs::path tmp = out_json.string() + ".tmp";
-    std::ofstream(tmp) << j.dump(2) << "\n";
-    fs::rename(tmp, out_json, ec);
+    write_file(out_json, j.dump(2) + "\n");
   };
   // The pose from all dots of the window at once, together with camera 1's turn. Only with a dot table that was made the
   // same way: with an older one the turn would make up for the table's error, and the points could come out worse.
@@ -68,10 +64,9 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     return m;
   };
   write(PoseMeasurement{});
-  bool was_ok = false;
   std::optional<StereoPair> still_frame;   // the last frame of the still window, for the picture record of a scan
   const auto t0 = clock::now();
-  auto last = t0, last_write = t0;
+  auto last = t0;
   auto secs = [&] { return std::chrono::duration<double>(clock::now() - t0).count(); };
   ctl.use_gain(tc.gain);
   {
@@ -88,16 +83,10 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       const PoseMeasurement m = col.state();
       if (m.ok) {
         done = true;
-        const bool due = !was_ok || std::chrono::duration<double>(clock::now() - last_write).count() >= 0.5;
-        if (!hold || due) result = with_cameras(m);
-        if (!hold) { if (log) still_frame = std::move(p); return false; }
-        // Keeps measuring until it is stopped: the file follows the window, the user's Resume ends this command.
-        if (!was_ok) { std::printf("pose: STABLE, the scan can resume\n"); std::fflush(stdout); }
-        if (due) { write(result); last_write = clock::now(); }
-        was_ok = true;
-        return true;
+        result = with_cameras(m);
+        if (log) still_frame = std::move(p);
+        return false;
       }
-      if (was_ok) { was_ok = false; done = false; write(m); std::printf("pose: the disc moved, waiting for it to stand still\n"); std::fflush(stdout); }
       if (std::chrono::duration<double>(clock::now() - last).count() >= 1.0) {
         last = clock::now();
         if (e.valid)
@@ -111,7 +100,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
         }
         std::fflush(stdout);
       }
-      return hold || secs() <= tc.pose_timeout_s;
+      return secs() <= tc.pose_timeout_s;
     }, /*laser=*/false, tc.exposure_us);
   }
   if (!done) {
@@ -151,7 +140,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   return kExitOk;
 }
 
-int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
+int run_pose(const Config& cfg, const fs::path& out_json) {
   const fs::path cf = calib_file(cfg);
   if (!fs::exists(cf)) {
     std::cerr << "scanner: pose: " << cf.string() << " not found: run calibrate first\n";
@@ -165,7 +154,7 @@ int run_pose(const Config& cfg, const fs::path& out_json, bool hold) {
   CaptureConfig cap = cfg.capture;
   cap.gain = cfg.turntable.gain;
   int r = kExitFail;
-  with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) { r = measure_pose(cfg, calib, ctl, out_json, hold); });
+  with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) { r = measure_pose(cfg, calib, ctl, out_json); });
   return r;
 }
 }  // namespace scanner

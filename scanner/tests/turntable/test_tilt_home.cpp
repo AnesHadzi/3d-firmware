@@ -15,7 +15,7 @@ struct Arm {
   double play = 2;       // degrees of play in the gear (a plastic one: 1 deg alone does not move the arm)
   double visible = 90;   // dots are seen up to this tilt
   double motor = at;     // the arm rests in the middle of the play
-  std::vector<double> moves;
+  std::vector<double> moves = {};
   TiltHomeResult home(double counted) {
     return home_tilt(
         [this]() -> std::optional<cv::Vec2d> {
@@ -99,11 +99,6 @@ TEST(TurnedPose, TurnsThePoseAboutTheAxis) {
   EXPECT_NEAR(b.shift_mm[0], a.shift_mm[1], 1e-9);    // x, y turn with the disc ...
   EXPECT_NEAR(b.shift_mm[1], -a.shift_mm[0], 1e-9);
   EXPECT_NEAR(b.shift_mm[2], a.shift_mm[2], 1e-9);    // ... the height stays
-  const auto f = std::filesystem::temp_directory_path() / "turned_pose.json";
-  write_pose_file(f, axis_from_rig, first);
-  const auto back = read_pose_file(f);
-  ASSERT_TRUE(back);
-  EXPECT_LT(pose_move(first, *back).deg, 1e-6);
 }
 
 // The tilted turn needs no tilt-axis calibration: the pose before and after the tilt (turntable unmoved) give the axis.

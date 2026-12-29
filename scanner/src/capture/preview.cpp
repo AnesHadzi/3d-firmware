@@ -2,13 +2,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <ctime>
 #include <fstream>
 #include <thread>
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 #include "storage/session.hpp"
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -26,36 +26,12 @@ cv::Mat to8(const cv::Mat& m16) {   // 0..1023 -> 0..255
   return m8;
 }
 
-void write_atomic(const fs::path& file, const void* data, size_t n) {
-  const fs::path tmp = file.string() + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out.write(static_cast<const char*>(data), std::streamsize(n));
-    if (!out) throw CaptureError("cannot write " + tmp.string());
-  }
-  std::error_code ec;
-  fs::rename(tmp, file, ec);
-  if (ec) throw CaptureError("cannot rename " + tmp.string() + ": " + ec.message());
-}
-void write_atomic(const fs::path& file, const std::string& s) { write_atomic(file, s.data(), s.size()); }
-
-std::string read_small(const fs::path& f) {
-  std::ifstream in(f, std::ios::binary);
-  if (!in) return "";
-  return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
 std::string save_stamp() {
   const auto now = std::chrono::system_clock::now();
-  const std::time_t t = std::chrono::system_clock::to_time_t(now);
   const int ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  char buf[40];
-  std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
-  char out[48];
-  std::snprintf(out, sizeof out, "%s-%03d", buf, ms);
-  return out;
+  char out[8];
+  std::snprintf(out, sizeof out, "-%03d", ms);
+  return local_time("%Y%m%d-%H%M%S", now) + out;
 }
 
 // Age of a file's mtime, or nullopt if it does not exist.
@@ -182,7 +158,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
     // 1. control.json from the server
     if (const auto t = fs::last_write_time(ctl_file, ec); !ec && (!ctl_mtime || *ctl_mtime != t)) {
       ctl_mtime = t;
-      const PreviewControl next = parse_preview_control(read_small(ctl_file), cur);
+      const PreviewControl next = parse_preview_control(read_file(ctl_file), cur);
       if (next.gain != cur.gain) {
         pulses.stop();
         cam0.stop();
@@ -231,7 +207,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       const cv::Mat view = preview_view(latest[i]->img, cur.mark_clipped, cur.zoom);
       std::vector<uint8_t> jpg;
       cv::imencode(".jpg", view, jpg, {cv::IMWRITE_JPEG_QUALITY, 75});
-      write_atomic(o.dir / ("cam" + std::to_string(i) + ".jpg"), jpg.data(), jpg.size());
+      write_file(o.dir / ("cam" + std::to_string(i) + ".jpg"), {reinterpret_cast<const char*>(jpg.data()), jpg.size()});
       if (i == 0) ++n_view;
       st[i] = image_stats(latest[i]->img);
       sharp[i] = sharpness(latest[i]->img);
@@ -273,7 +249,7 @@ void run_preview(Camera& cam0, Camera& cam1, PulseSource& pulses, const PreviewO
       json j{{"cams", cj}, {"exp_us", cur.exp_us}, {"gain", cur.gain}, {"fps", preview_fps(cur.exp_us, o.max_fps)},
              {"dt_us", dt}, {"capture_fps", cap_fps[0]}, {"capture_fps_cam1", cap_fps[1]}, {"view_fps", view_fps},
              {"saved", saved}, {"save_pending", save_pending}};
-      write_atomic(o.dir / "stats.json", j.dump());
+      write_file(o.dir / "stats.json", j.dump());
     }
   }
 }

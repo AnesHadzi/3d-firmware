@@ -40,7 +40,7 @@ void machine_calib(const Config& cfg, CalibFile& calib, MotorBoard* board) {
   cap.gain = cfg.turntable.gain;
   with_capture(cfg, cap, [&](CaptureController& ctl, Hardware&) {
     auto measure = [&](std::optional<double> expect_deg) -> std::optional<Measured> {
-      if (measure_pose(cfg, calib, ctl, kPoseFile, false, nullptr, expect_deg) != kExitOk) return std::nullopt;
+      if (measure_pose(cfg, calib, ctl, kPoseFile, nullptr, expect_deg) != kExitOk) return std::nullopt;
       const auto pose = read_pose_file(kPoseFile);
       if (!pose) return std::nullopt;
       return Measured{*pose, axis_pose(axis_from_rig, *pose).theta_deg};

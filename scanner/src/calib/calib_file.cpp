@@ -1,9 +1,8 @@
 #include "calib/calib_file.hpp"
-#include <chrono>
-#include <ctime>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 namespace scanner {
 namespace {
 using nlohmann::json;
@@ -32,14 +31,6 @@ CameraModel cam_from(const json& j, double& rms) {
   rms = j.at("rms").get<double>();
   return c;
 }
-std::string timestamp() {
-  const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  char b[32];
-  std::strftime(b, sizeof b, "%Y-%m-%d_%H%M%S", &tm);
-  return b;
-}
 }  // namespace
 
 void save_calib(const fs::path& file, const CalibFile& c) {
@@ -58,13 +49,6 @@ void save_calib(const fs::path& file, const CalibFile& c) {
                  {"rms", c.rms_stereo},
                  {"baseline_mm", c.baseline_mm},
                  {"axis_angle_deg", c.axis_angle_deg}};
-  if (c.laser_plane) {
-    const Plane& p = *c.laser_plane;
-    j["laser_plane"] = {{"n", {p.n[0], p.n[1], p.n[2]}}, {"d", p.d}, {"rms_mm", p.rms_mm},
-                        {"n_points", p.n_points}, {"date", c.plane_date}};
-  } else {
-    j["laser_plane"] = nullptr;
-  }
   if (c.turntable) {
     const TurntableCalib& t = *c.turntable;
     json dots = json::array();
@@ -85,25 +69,15 @@ void save_calib(const fs::path& file, const CalibFile& c) {
                                      {"scale", a.scale}, {"residual_mm", a.residual_mm}};
     }
   }
-  std::error_code ec;
-  if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
-  const fs::path tmp = file.string() + ".tmp";
-  {
-    std::ofstream o(tmp, std::ios::trunc);
-    if (!o) throw CalibError("cannot write " + tmp.string());
-    o << j.dump(2) << '\n';
-    if (!o.flush()) throw CalibError("cannot write " + tmp.string());
-  }
   if (fs::exists(file)) {   // keep the previous calibration
-    const fs::path dir = file.parent_path();
-    const std::string ts = timestamp();
-    fs::path keep = dir / ("calib_" + ts + ".json");
-    for (int k = 1; fs::exists(keep); ++k) keep = dir / ("calib_" + ts + "_" + std::to_string(k) + ".json");
-    fs::rename(file, keep, ec);
+    const std::string stem = "calib_" + local_time("%Y-%m-%d_%H%M%S");
+    fs::path keep = file.parent_path() / (stem + ".json");
+    for (int k = 1; fs::exists(keep); ++k) keep = file.parent_path() / (stem + "_" + std::to_string(k) + ".json");
+    std::error_code ec;
+    fs::copy_file(file, keep, ec);
     if (ec) throw CalibError("cannot keep previous " + file.string() + " as " + keep.string() + ": " + ec.message());
   }
-  fs::rename(tmp, file, ec);
-  if (ec) throw CalibError("cannot write " + file.string() + ": " + ec.message());
+  write_file(file, j.dump(2) + "\n");
 }
 
 CalibFile load_calib(const fs::path& file) {
@@ -132,17 +106,6 @@ CalibFile load_calib(const fs::path& file) {
     c.rms_stereo = s.at("rms").get<double>();
     c.baseline_mm = s.at("baseline_mm").get<double>();
     c.axis_angle_deg = s.at("axis_angle_deg").get<double>();
-    if (j.contains("laser_plane") && !j.at("laser_plane").is_null()) {
-      const auto& lp = j.at("laser_plane");
-      Plane p;
-      const auto& n = lp.at("n");
-      p.n = cv::Vec3d(n.at(0).get<double>(), n.at(1).get<double>(), n.at(2).get<double>());
-      p.d = lp.at("d").get<double>();
-      p.rms_mm = lp.at("rms_mm").get<double>();
-      p.n_points = lp.at("n_points").get<int>();
-      c.plane_date = lp.value("date", "");
-      c.laser_plane = p;
-    }
     if (j.contains("turntable") && !j.at("turntable").is_null()) {
       const auto& t = j.at("turntable");
       TurntableCalib tc;

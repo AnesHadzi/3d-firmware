@@ -35,8 +35,6 @@ public:
                      bool keep_laser = false);   // exposure_us 0 = cfg.exposure_us
   StereoPair snapshot(bool laser, bool led);
   std::filesystem::path calib_pair(Session& s);
-  // N laser-on, N laser-off, N LED pairs (N = cfg.frames_per_set unless n > 0). Returns saved folders.
-  std::vector<std::filesystem::path> stop_set(Session& s, int step, int n = 0);
   // Laser off, LED off, pulses stopped, and latches shutdown: afterwards every capture action throws
   // CaptureError("shutting down") without switching anything on. Safe to call from another thread (signal watcher).
   void all_off() noexcept;

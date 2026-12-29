@@ -1,9 +1,7 @@
-// three.js point-cloud view: one Points object per stop PLY, colored by stop.
+// three.js view of a scan: the points as they arrive, the processed points and the mesh.
 import * as THREE from '/three/build/three.module.js';
 import { OrbitControls } from '/three/examples/jsm/controls/OrbitControls.js';
-import { PLYLoader } from '/three/examples/jsm/loaders/PLYLoader.js';
-import { getBuffer } from './api.js';
-import { PointCloud } from './cloud.js';
+import { PointCloud, addRecords } from './cloud.js';
 
 const MESH_COLOR = 0xb4b8be;    // grey
 const POINT_COLOR = 0xb9bdc4;   // points without a color of their own
@@ -129,75 +127,6 @@ export function createViewer(container) {
   new ResizeObserver(resize).observe(container);
   renderer.domElement.addEventListener('dblclick', goHome);
 
-  const loader = new PLYLoader();
-  const cache = new Map();   // url -> Promise<BufferGeometry>
-  const objects = new Map(); // url -> THREE.Points
-  const materials = [];
-  let token = 0;
-  let fitted = false; // the camera has been aimed at a non-empty cloud
-
-  function loadGeometry(url) {
-    if (!cache.has(url)) {
-      const p = getBuffer(url).then((buf) => loader.parse(buf));
-      p.catch(() => cache.delete(url));
-      cache.set(url, p);
-    }
-    return cache.get(url);
-  }
-
-  // Shows exactly the given stop files. Returns {points, size:[x,y,z]|null}.
-  async function setStops(urls, { resetCamera = false, fresh = false } = {}) {
-    const mine = ++token;
-    if (fresh) for (const url of urls) cache.delete(url); // files that are still growing
-    const geoms = await Promise.all(urls.map(loadGeometry));
-    if (mine !== token) return null; // a newer call took over
-    const wanted = new Set(urls);
-    for (const [url, obj] of objects) {
-      if (!wanted.has(url)) { scene.remove(obj); obj.material.dispose(); obj.geometry.dispose(); objects.delete(url); }
-    }
-    for (const url of cache.keys()) if (!wanted.has(url)) cache.delete(url); // no stale clouds for reused names
-    const hadNone = objects.size === 0;
-    const box = new THREE.Box3();
-    let points = 0;
-    urls.forEach((url, i) => {
-      let obj = objects.get(url);
-      if (!obj) {
-        const mat = new THREE.PointsMaterial({ size: 0.5, sizeAttenuation: true });
-        obj = new THREE.Points(geoms[i], mat);
-        objects.set(url, obj);
-        scene.add(obj);
-      } else if (obj.geometry !== geoms[i]) {
-        obj.geometry.dispose();
-        obj.geometry = geoms[i];
-      }
-      const colored = !!geoms[i].attributes.color; // PLY with red/green/blue: the points carry their own color
-      obj.material.vertexColors = colored;
-      obj.material.needsUpdate = true;
-      if (colored) obj.material.color.set(0xffffff);
-      else obj.material.color.setHSL((i * 0.13) % 1, 0.7, 0.62);
-      geoms[i].computeBoundingBox();
-      box.union(geoms[i].boundingBox);
-      points += geoms[i].attributes.position.count;
-    });
-    let size = null;
-    if (!box.isEmpty()) {
-      const s = box.getSize(new THREE.Vector3());
-      size = [s.x, s.y, s.z];
-      const dim = Math.max(s.x, s.y, s.z, 1);
-      for (const o of objects.values()) o.material.size = dim / 180;   // stop clouds: a size relative to the object
-      if (!fitted || resetCamera) {
-        fitted = true;
-        const c = box.getCenter(new THREE.Vector3());
-        home = { target: c, pos: c.clone().add(new THREE.Vector3(0, -1.6 * dim, 1.0 * dim)) };
-        goHome();
-      }
-    }
-    if (box.isEmpty()) fitted = false; // aim again once points appear
-    schedule();
-    return { points, size };
-  }
-
-
   // ---- the live scan cloud: records appended as they arrive (no reload) ----
   // Every record goes into a PointCloud (cloud.js), which decides whether it is a new point. One point is drawn as
   // large as one camera pixel at the scan's mean depth: depth / focal length in pixels.
@@ -253,14 +182,8 @@ export function createViewer(container) {
       scene.add(obj);
       scan = { obj, cloud: new PointCloud(), bound: null, received: 0, box: new THREE.Box3(), zsum: 0 };
     }
-    const cloud = scan.cloud, dv = new DataView(buf), p = new THREE.Vector3();
-    for (let i = 0; i < n; i++) {
-      const o = i * recordBytes;
-      const x = dv.getFloat32(o, true), y = dv.getFloat32(o + 4, true), z = dv.getFloat32(o + 8, true), w = dv.getFloat32(o + 12, true);
-      const at = cloud.add(x, y, z, w, dv.getUint8(o + recordBytes - 3), dv.getUint8(o + recordBytes - 2), dv.getUint8(o + recordBytes - 1),
-        dv.getUint8(o + 16), dv.getUint32(o + 17, true));   // source and frame: after x y z weight
-      if (at >= 0) { scan.box.expandByPoint(p.set(x, y, z)); scan.zsum += z; }
-    }
+    const cloud = scan.cloud, p = new THREE.Vector3();
+    addRecords(cloud, buf, recordBytes, (x, y, z) => { scan.box.expandByPoint(p.set(x, y, z)); scan.zsum += z; });
     const first = scan.received === 0;
     scan.received += n;
     const g = scan.obj.geometry;
@@ -278,15 +201,14 @@ export function createViewer(container) {
   }
   // Aims the camera at the whole scan cloud (first points, and once more when the scan has ended).
   function fitScan() {
-    if (!scan || !scan.cloud.n) return null;
+    if (!scan || !scan.cloud.n) return;
     const s = scan.box.getSize(new THREE.Vector3());
     const dim = Math.max(s.x, s.y, s.z, 1);
     const c = scan.box.getCenter(new THREE.Vector3());
     home = { target: c, pos: c.clone().add(new THREE.Vector3(0, -1.6 * dim, 1.0 * dim)) };
     goHome();
-    return [s.x, s.y, s.z];
   }
-  const scanSize = () => { if (!scan || !scan.cloud.n) return null; const s = scan.box.getSize(new THREE.Vector3()); return [s.x, s.y, s.z]; };
+  const scanSize = () => { const s = scan.box.getSize(new THREE.Vector3()); return [s.x, s.y, s.z]; };
 
   function rotate(deg) {
     const off = camera.position.clone().sub(controls.target);
@@ -298,13 +220,8 @@ export function createViewer(container) {
 
   goHome();
   resize();
-  const scanPoints = () => (scan ? scan.cloud.n : 0);
   // The cloud as plain arrays, for the mesh worker (copies: the worker takes them over).
-  function scanCloud() {
-    if (!scan || !scan.cloud.n) return null;
-    const c = scan.cloud, n = c.n;
-    return { pos: c.pos.slice(0, n * 3), col: c.col.slice(0, n * 3), w: c.w.slice(0, n), src: c.src.slice(0, n), frame: c.frame.slice(0, n), n };
-  }
+  const scanCloud = () => (scan && scan.cloud.n ? scan.cloud.copy() : null);
   // ---- the mesh ----
   function meshClear() {
     if (meshObj) { scene.remove(meshObj); meshObj.geometry.dispose(); meshObj.material.dispose(); meshObj = null; }
@@ -326,5 +243,5 @@ export function createViewer(container) {
     schedule();
     return [s.x, s.y, s.z];
   }
-  return { setStops, scanReset, scanAppend, fitScan, scanSize, scanPoints, scanCloud, processedSet, processedClear, showProcessed, shown, meshSet, meshClear, rotate, resetView: goHome, resize };
+  return { scanReset, scanAppend, fitScan, scanCloud, processedSet, processedClear, showProcessed, shown, meshSet, meshClear, rotate, resetView: goHome, resize };
 }

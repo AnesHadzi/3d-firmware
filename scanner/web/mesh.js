@@ -327,7 +327,7 @@ export function smooth(verts, tris, rounds) {
 // Takes the grain out of flat and gently curved faces and keeps edges (bilateral normal filter): the normal of every triangle becomes
 // the mean of its neighbors' that point almost the same way (within about `angle` degrees; across an edge they do not), then the
 // vertices move until the triangles fit those normals. No vertex moves further than `limit` mm. -> new vertex positions.
-export function flatten(verts, tris, { rounds = 5, angle = 20, limit = 0.1 } = {}) {
+export function flatten(verts, tris, { rounds = 5, angle = 10, limit = 0.1 } = {}) {
   const nf = tris.length / 3, nv = verts.length / 3, v = Float32Array.from(verts);
   const start = new Uint32Array(nv + 1), faces = new Uint32Array(tris.length);   // the triangles at each vertex
   for (let i = 0; i < tris.length; i++) start[tris[i] + 1]++;

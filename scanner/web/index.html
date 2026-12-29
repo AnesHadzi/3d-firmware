@@ -13,25 +13,16 @@
     <svg class="logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#5b8cff" stroke-width="2"/><path d="M3 12h18" stroke="#5b8cff" stroke-width="2"/></svg>
     <span id="brandName">scanner3d</span>
   </div>
-  <div class="project">
-    <span id="projName" class="mono">No project</span>
-    <span id="projDirty" class="muted small"></span>
-  </div>
-  <div class="row gap6">
-    <button id="btnSave" class="btn">Save</button>
-    <button id="btnSaveAs" class="btn">Save as…</button>
-    <button id="btnExport" class="btn primary">Export…</button>
-  </div>
   <div class="topright">
     <span id="connLost" class="warn-note" role="status" hidden>Connection to the scanner lost</span>
     <button id="calibChip" class="chip" aria-label="Calibration status, open calibration"><span class="dot"></span><span id="calibChipText">Requires calibration</span></button>
   </div>
 </header>
+<div id="configError" class="banner" role="alert" hidden><b>The settings file could not be read</b>, so the scanner cannot scan or calibrate. Fix <span class="mono">scanner.json</span>, or install another version in Settings, Updates. <span id="configErrorText" class="mono small"></span></div>
 
 <div class="shell">
   <nav class="side" aria-label="Sections">
     <button class="navbtn" data-view="scan"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 12h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Scan</button>
-    <button class="navbtn" data-view="library"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6l2 2h8v12H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Library</button>
     <button class="navbtn" data-view="network"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Network</button>
     <button class="navbtn" data-view="settings"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Settings</button>
     <button class="navbtn" data-view="advanced"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4M16 16v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Advanced</button>
@@ -62,7 +53,7 @@
           <div class="viewer-hint">Drag: rotate · Wheel: zoom · Right-drag or Shift-drag: move · Double-click: reset</div>
           <div id="viewerEmpty" class="viewer-empty">
             <div class="big">No scan yet</div>
-            <div class="muted">Place the object in the middle of the turntable, pick a mode and press Scan.</div>
+            <div class="muted">Place the object in the middle of the turntable and press Scan.</div>
           </div>
           <div id="viewerError" class="viewer-empty" hidden>
             <div class="big">3D view unavailable</div>
@@ -76,9 +67,6 @@
           <button id="addScan" class="btn" title="Add a saved scan of the same object turned upside down" disabled>Add scan</button>
           <input id="addScanFile" type="file" accept=".ply" hidden>
           <label class="row gap6" title="Points lower than this are the disc and are left out.">Disc cut <input id="cutMm" type="number" min="0" max="20" step="0.5" value="1.5"> mm</label>
-          <label class="row gap6" title="Add points between neighboring laser lines where both lie on one surface. They are estimates, shown in blue: no detail is added, and a slot narrower than the gap can be closed."><input id="fillOn" type="checkbox"> Fill lines</label>
-          <label class="row gap6" title="The widest space between lines that is filled.">gap <input id="fillGap" type="number" min="0.4" max="3" step="0.1" value="1"> mm</label>
-          <label class="row gap6" title="How far one line may lie off the surface at the other. A bigger step stays open.">depth <input id="fillDepth" type="number" min="0.05" max="1" step="0.05" value="0.2"> mm</label>
           <label class="row gap6" title="Use the pose measured from the dots at each station. Off: the motor angle alone."><input id="useDots" type="checkbox" checked> Dots</label>
           <label class="row gap6" title="Fit the stations to each other by the shape of the object. Off by default: the measured poses are used."><input id="useIcp" type="checkbox"> ICP</label>
           <label class="row gap6" title="Drop points that no other station saw and that another station looked straight through: reflections and spikes. Needs two stations or more."><input id="noReflect" type="checkbox" checked> Remove reflections</label>
@@ -108,47 +96,22 @@
       </section>
       <aside class="col gap16">
         <section class="panel pad col gap12">
-          <h2>Scan mode</h2>
-          <div id="modes" class="modes"></div>
-          <div class="finish">
-            <span class="row gap6"><label for="finish">Object finish</label>
-              <span class="tip" tabindex="0" aria-label="About object finish"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="tipbox">How the object reflects the laser. Normal: matte, light colors. Dark: black or dark parts, uses longer exposure. Shiny: metal or glossy, uses shorter exposure to avoid glare. Auto mode can pick this itself.</span></span>
-            </span>
-            <select id="finish"><option value="normal">Normal</option><option value="dark">Dark</option><option value="shiny">Shiny</option></select>
-          </div>
+          <h2>Scan</h2>
           <button id="scanBtn" class="btn big-btn primary">Scan</button>
           <div class="row gap6">
             <button id="poseBtn" class="btn" title="Turns the disc one step (debug)">Pose</button>
             <button id="tiltBtn" class="btn" title="Tilts by this angle (negative: the other way); the motor keeps holding">Tilt</button>
             <input id="tiltDeg" type="number" value="2" min="-90" max="90" step="1" aria-label="Tilt angle in degrees" style="width:5em">
             <span class="muted small">°</span>
-            <button id="homeBtn" class="btn" title="Returns the tilt to level; also done after every scan">Home</button>
+            <button id="homeBtn" class="btn" title="Returns the tilt to level; also done after a scan with tilt">Home</button>
           </div>
           <div id="poseText" class="muted small" role="status"></div>
           <div class="bar"><div id="scanBar" class="bar-fill"></div></div>
+          <div id="scanTime" class="mono" hidden></div>
           <div id="scanText" class="muted small" role="status"></div>
           <details id="scanLogBox" class="log-box" hidden><summary>Log</summary><pre id="scanLog"></pre></details>
         </section>
-        <section class="panel pad col gap10">
-          <h2>Process</h2>
-          <div class="muted small">Merge stops · remove turntable · mesh · fill holes · simplify</div>
-          <button class="btn big-btn" disabled title="Processing comes in a later version">Process (later)</button>
-        </section>
       </aside>
-    </main>
-
-    <!-- Library -->
-    <main id="view-library" class="view narrow col gap16" hidden>
-      <div class="row between wrap gap12">
-        <h2 class="h-lg">Library</h2>
-        <button id="btnNewProject" class="btn big-btn primary">New project</button>
-      </div>
-      <div class="panel table-wrap">
-        <table class="table">
-          <thead><tr><th>Project</th><th>Type</th><th>Stops</th><th>Modified</th><th><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody id="libBody"></tbody>
-        </table>
-      </div>
     </main>
 
     <!-- Network -->
@@ -196,7 +159,7 @@
         </div>
       </section>
       <section class="sec" aria-labelledby="setStorageTitle">
-        <div class="sec-head"><h2 id="setStorageTitle">Storage</h2><p>Space on the SD card. Delete old projects to free it.</p><button id="storageRefresh" class="btn">Refresh</button></div>
+        <div class="sec-head"><h2 id="setStorageTitle">Storage</h2><p>Space on the SD card. Calibration pictures, and scans of older versions, can be deleted; the calibration itself stays. Scans are not stored here: use Save scan.</p><button id="storageRefresh" class="btn">Refresh</button></div>
         <div class="panel pad col gap12">
           <div class="bar" role="img" id="storageBarBox" aria-label="Disk use"><div id="storageBar" class="bar-fill"></div></div>
           <div id="storageText" class="muted small"></div>
@@ -246,10 +209,6 @@
       <section class="sec" aria-labelledby="hwcTitle">
         <div class="sec-head"><h2 id="hwcTitle">Cameras</h2><p>Live views for focusing and aiming.</p></div>
         <div class="panel pad col gap12">
-          <div class="row gap8 wrap">
-            <button class="btn big-btn" disabled title="Later">Laser (later)</button>
-            <button class="btn big-btn" disabled title="Later">LED (later)</button>
-          </div>
           <div class="col gap10" id="pv">
             <div class="row gap14 wrap">
               <button id="pvToggle" class="btn primary">Start preview</button>
@@ -290,16 +249,11 @@
     <div id="view-calib" class="view" hidden>
       <div class="calib-head">
         <h2 class="h-lg">Calibration</h2>
-        <div class="seg" role="group" aria-label="Calibration mode">
-          <button id="calManual" class="on" aria-pressed="true">Manual</button>
-          <button id="calAuto" aria-pressed="false">Automatic</button>
-        </div>
-        <span id="calModeText" class="muted small">Hold and move the board by hand</span>
       </div>
-      <div id="calManualBox" class="cards narrow pad20">
+      <div class="cards narrow pad20">
         <section class="panel pad col gap12">
           <div class="row between"><h2>1 · Cameras</h2><span id="camStep" class="small">Not done</span></div>
-          <div class="muted small">Show the ChArUco board (11 × 8, 22 mm) in many poses: near, far, tilted. 25 to 40 poses recommended.</div>
+          <div class="muted small">Hold the ChArUco board (<span id="boardText"></span>) in front of the cameras in many poses: near, far, tilted. 25 to 40 poses recommended.</div>
           <div class="row between mono"><span>Poses</span><span id="poseCount">0 / 40</span></div>
           <div class="bar"><div id="poseBar" class="bar-fill"></div></div>
           <div class="row gap8 wrap"><button id="btnPose" class="btn big-btn primary">Capture pose</button><button id="btnCalib" class="btn big-btn">Calibrate</button><button id="btnNewCalib" class="btn big-btn">Start over</button></div>
@@ -313,14 +267,7 @@
           <details class="log-box" id="repBox" hidden><summary id="repSum">Last calibration report</summary><div id="repBody" class="col gap6 small"></div></details>
         </section>
         <section class="panel pad col gap12">
-          <div class="row between"><h2>2 · Laser plane</h2><span id="planeStep" class="small">Not done</span></div>
-          <div class="muted small">Hold the board flat in the laser at several distances. Needs step 1.</div>
-          <div class="row between mono"><span>Board positions</span><span id="planeCount">0 / 6</span></div>
-          <div class="row gap8 wrap"><button id="btnPlanePos" class="btn big-btn primary">Capture position</button><button id="btnFit" class="btn big-btn">Fit plane</button><button id="btnNewPlane" class="btn big-btn">Start over</button></div>
-          <div class="kv"><span>Plane residual</span><span id="residualText" class="mono">–</span></div>
-        </section>
-        <section class="panel pad col gap12">
-          <div class="row between"><h2>3 · Turntable</h2><span id="ttStep" class="small">Not done</span></div>
+          <div class="row between"><h2>2 · Turntable</h2><span id="ttStep" class="small">Not done</span></div>
           <div class="muted small" id="ttHint"></div>
           <div class="row gap8 wrap"><button id="btnTurntable" class="btn big-btn primary">Calibrate turntable</button></div>
           <div class="kv"><span>Dot error · wobble</span><span id="ttText" class="mono">–</span></div>
@@ -331,18 +278,6 @@
           <div class="small" id="calJobHead"></div>
           <pre id="calJobLog" class="log"></pre>
         </div>
-      </div>
-      <div id="calAutoBox" class="cards narrow pad20" hidden>
-        <section class="panel pad col gap12">
-          <h2>Hands-free calibration</h2>
-          <ol class="steps">
-            <li>Clamp the ChArUco board in the holder on the turntable.</li>
-            <li>Press Start. The turntable and tilt stage move the board through all poses.</li>
-            <li>Cameras and laser plane are calibrated in one run, then the board can be removed.</li>
-          </ol>
-          <button class="btn big-btn" disabled>Start</button>
-          <div class="warn-note">Needs the turntable controller (SKR Pico), which is not connected. Use Manual until the motors are in place.</div>
-        </section>
       </div>
     </div>
   </div>
@@ -356,43 +291,16 @@
       <h1>Scanner already in use</h1>
     </div>
     <div id="inUseInfo"></div>
-    <div class="muted">Only one browser can use the scanner. This page opens the scanner by itself when the other browser closes, or after it has been unreachable for 10 seconds. A running scan is then stopped and the laser is turned off.</div>
+    <div class="muted">Only one browser can use the scanner. This page opens the scanner by itself when the other browser closes, or after it has been unreachable for 10 seconds. A running scan goes on to its end; anything else is then stopped.</div>
   </section>
 </div>
 
 <!-- Dialogs -->
-<dialog id="nameDialog" aria-labelledby="nameTitle">
-  <form method="dialog" class="col gap14">
-    <h2 id="nameTitle">Name</h2>
-    <label class="col gap6 field">Project name<input id="nameInput" required maxlength="40" pattern="[A-Za-z0-9_\-]{1,40}" autocomplete="off" spellcheck="false"></label>
-    <div id="nameNote" class="muted small"></div>
-    <div class="row end gap8"><button id="nameCancel" type="button" class="btn">Cancel</button><button id="nameOk" value="ok" class="btn primary">OK</button></div>
-  </form>
-</dialog>
-
 <dialog id="confirmDialog" aria-labelledby="confirmTitle">
   <form method="dialog" class="col gap14">
     <h2 id="confirmTitle">Confirm</h2>
     <div id="confirmText" class="muted"></div>
     <div class="row end gap8"><button value="cancel" class="btn">Cancel</button><button id="confirmOk" value="ok" class="btn primary">OK</button></div>
-  </form>
-</dialog>
-
-<dialog id="exportDialog" aria-labelledby="exportTitle" class="wide">
-  <form method="dialog" class="col gap16">
-    <h2 id="exportTitle">Export</h2>
-    <div class="col gap8"><div class="muted small">Content</div>
-      <div class="seg fit" role="group" aria-label="Content"><button type="button" class="on" aria-pressed="true">Point cloud</button><button type="button" disabled aria-pressed="false" title="Mesh needs Process, which comes later">Mesh</button></div>
-    </div>
-    <fieldset class="col gap8 fmts"><legend class="muted small">Format</legend>
-      <label class="fmt"><input type="radio" name="fmt" value="ply" checked><span class="ext mono">PLY</span><span class="small">Binary points with per-point quality, all stops merged.</span></label>
-      <label class="fmt disabled"><input type="radio" name="fmt" value="stl" disabled><span class="ext mono">STL</span><span class="small">Mesh for 3D printing. Needs a mesh (later).</span></label>
-      <label class="fmt disabled"><input type="radio" name="fmt" value="obj" disabled><span class="ext mono">OBJ</span><span class="small">Mesh for CAD and 3D tools (later).</span></label>
-      <label class="fmt disabled"><input type="radio" name="fmt" value="3mf" disabled><span class="ext mono">3MF</span><span class="small">Mesh for printing, with units (later).</span></label>
-      <label class="fmt"><input type="radio" name="fmt" value="xyz"><span class="ext mono">XYZ</span><span class="small">Points as plain text (x y z per line).</span></label>
-    </fieldset>
-    <div class="row between"><span id="exportText" class="muted small" role="status"></span>
-      <span class="row gap8"><button value="close" class="btn">Close</button><button id="exportGo" type="button" class="btn primary">Download</button></span></div>
   </form>
 </dialog>
 

@@ -12,10 +12,10 @@ nlohmann::json config_to_json(const Config& c) {
   const auto& p = c.peaks; const auto& pr = c.profile;
   json j;
   j["capture"] = {{"exposure_us", cap.exposure_us}, {"calib_exposure_us", cap.calib_exposure_us}, {"calib_gain", cap.calib_gain}, {"gain", cap.gain}, {"fps", cap.fps},
-                  {"frames_per_set", cap.frames_per_set}, {"pair_tolerance_us", cap.pair_tolerance_us},
+                  {"pair_tolerance_us", cap.pair_tolerance_us},
                   {"frame_timeout_ms", cap.frame_timeout_ms}, {"led_for_calib", cap.led_for_calib},
                   {"min_free_gb", cap.min_free_gb}, {"sessions_dir", cap.sessions_dir},
-                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config}, {"rgb_camera", cap.rgb_camera}};
+                  {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config}};
   j["io"] = {{"pwm_sysfs", io.pwm_sysfs}, {"pwm_device_suffix", io.pwm_device_suffix}, {"pwm_channel", io.pwm_channel},
              {"gpio_chip_label", io.gpio_chip_label}, {"laser_gpio", io.laser_gpio}, {"led_gpio", io.led_gpio},
              {"trigger_mode_param", io.trigger_mode_param}, {"cam0_id_match", io.cam0_id_match},
@@ -37,18 +37,21 @@ nlohmann::json config_to_json(const Config& c) {
                 {"split_radius", p.split_radius}, {"far_peak_ratio", p.far_peak_ratio},
                 {"max_asymmetry", p.max_asymmetry}, {"asym_slack", p.asym_slack}, {"max_run", p.max_run},
                 {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level},
-                {"reject_saturated", p.reject_saturated}, {"tail_level", p.tail_level}, {"smooth_px", p.smooth_px}, {"steger_sigma", p.steger_sigma}, {"roi_margin_px", p.roi_margin_px}, {"roi_z_min_mm", p.roi_z_min_mm}, {"roi_z_max_mm", p.roi_z_max_mm}};
+                {"reject_saturated", p.reject_saturated}, {"tail_level", p.tail_level}, {"smooth_px", p.smooth_px}, {"steger_sigma", p.steger_sigma}, {"roi_margin_px", p.roi_margin_px}};
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
-                  {"match_radius_px", pr.match_radius_px}, {"plane_reject_sigma", pr.plane_reject_sigma}, {"plane_reject_mm", pr.plane_reject_mm}, {"doubtful_weight", pr.doubtful_weight}, {"snr_ref", pr.snr_ref}, {"swept_laser", pr.swept_laser}, {"max_gap_mm", pr.max_gap_mm}, {"line_neighbors", pr.line_neighbors}, {"line_radius_mm", pr.line_radius_mm}, {"line_trim", pr.line_trim}, {"sheet_reject_mm", pr.sheet_reject_mm},
-                  {"ransac_inlier_mm", pr.ransac_inlier_mm}, {"ransac_iters", pr.ransac_iters}};
+                  {"match_radius_px", pr.match_radius_px}, {"doubtful_weight", pr.doubtful_weight}, {"snr_ref", pr.snr_ref}, {"max_gap_mm", pr.max_gap_mm}, {"line_neighbors", pr.line_neighbors}, {"line_radius_mm", pr.line_radius_mm}, {"line_trim", pr.line_trim}, {"sheet_reject_mm", pr.sheet_reject_mm}};
   const TurntableConfig& t = c.turntable;
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
-                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"wobble_smooth_s", t.wobble_smooth_s}, {"min_step_deg", t.min_step_deg}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"roi_extra_mm", t.roi_extra_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"pose_min_arc_deg", t.pose_min_arc_deg}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"pose_min_arc_deg", t.pose_min_arc_deg}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
                     {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds},
                     {"pose_frames", t.pose_frames}, {"pose_still_deg", t.pose_still_deg}, {"pose_still_mm", t.pose_still_mm}, {"pose_timeout_s", t.pose_timeout_s}};
+  const MotorConfig& mo = c.motor;
+  j["motor"] = {{"device", mo.device}, {"step_deg", mo.step_deg}, {"firmware", mo.firmware}, {"tilt_ratio", mo.tilt_ratio},
+                {"tilt_deg_per_s", mo.tilt_deg_per_s}, {"scan_tilts_deg", mo.scan_tilts_deg}, {"tilt_scan_cycles", mo.tilt_scan_cycles}};
+  j["web"] = {{"bench", c.web.bench}};
   return j;
 }
 }  // namespace scanner

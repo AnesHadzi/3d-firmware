@@ -13,7 +13,7 @@ class CaptureController;
 class Servo;
 struct ScanArgs {
   std::filesystem::path out_dir, pose_file;
-  bool append = false;
+  bool append = false;   // the next station: continues the scan in out_dir
   double seconds = 0, line_test_s = 0;   // seconds > 0: the scan ends by itself after that long
   size_t max_points = kDefaultMaxScanPoints;
   LaserSheet* sheet = nullptr;   // the swept laser's axis, kept over the stations of a scan (used with a servo only)
@@ -24,7 +24,7 @@ struct DotLogTo { std::filesystem::path file; int run = 0; bool append = false; 
 // dots: receives the dots the pose rests on, of every frame of the still window.
 // expect_deg: the turn the disc should be at (the motor turned it from a known pose): it then picks the quarter turn,
 // not the disc's offset.
-int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const std::filesystem::path& out_json, bool hold,
+int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, const std::filesystem::path& out_json,
                  const DotLogTo* log = nullptr, std::optional<double> expect_deg = std::nullopt,
                  const Rigid* start = nullptr, std::vector<DotMeas>* dots = nullptr);
 int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl, Servo* servo, const ScanArgs& a);

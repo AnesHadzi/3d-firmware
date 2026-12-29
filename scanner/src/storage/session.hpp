@@ -1,24 +1,21 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <vector>
 #include "camera/frame.hpp"
 #include "common/config.hpp"
 namespace scanner {
-enum class FrameType { Calib, LaserOn, LaserOff, Marker, Snapshot };
-const char* to_string(FrameType t);   // "calib", "laser_on", "laser_off", "marker", "snapshot"
-struct PairMeta { FrameType type = FrameType::Calib; int step = -1; int index = 0; double exposure_us = 0, gain = 0, fps = 0; };
+struct PairMeta { double exposure_us = 0, gain = 0, fps = 0; };
+// The folder of one camera calibration: session.json (when, with which settings) and one folder per picture pair.
 class Session {
 public:
-  // Creates <root>/<YYYY-MM-DD_HHMM>_<name>/session.json and writes <root>/../current_session.
-  static Session create(const std::filesystem::path& root, const std::string& name, const Config& cfg, const std::string& software_version);
-  static Session open(const std::filesystem::path& dir);
-  static Session current(const std::filesystem::path& root);       // throws CaptureError if none
-  // Makes an existing session (dir with session.json) the current one: writes <root>/../current_session.
-  static void select(const std::filesystem::path& root, const std::filesystem::path& dir);
-  static std::filesystem::path current_file(const std::filesystem::path& root);   // <root>/../current_session
+  static Session create(const std::filesystem::path& dir, const Config& cfg, const std::string& software_version);   // throws CaptureError if dir exists
+  static Session open(const std::filesystem::path& dir);   // throws CaptureError without a session.json
+  static Session open_or_create(const std::filesystem::path& dir, const Config& cfg, const std::string& software_version);
   const std::filesystem::path& dir() const { return dir_; }
-  // Writes NNNN_<type>[_stepKKK]_<index>/{cam0.png,cam1.png,pair.json}; NNNN increments. Returns the folder.
+  // Writes NNNN_calib_0/{cam0.png,cam1.png,pair.json}; NNNN counts up. Returns the folder.
   std::filesystem::path save_pair(const StereoPair& p, const PairMeta& m);
+  std::vector<std::filesystem::path> pairs() const;   // the pairs' folders in the order they were taken
 private:
   explicit Session(std::filesystem::path dir);
   std::filesystem::path dir_;

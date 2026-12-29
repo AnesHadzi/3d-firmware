@@ -37,6 +37,18 @@ export function posesCsv(stations) {
   return out.join('\n') + '\n';
 }
 
+// Reads poses.csv while it grows: every call asks only for what was added since the last one. fetchFrom(n) -> the text from
+// byte n on (plain ASCII: one byte a character). Another scan id starts from the beginning.
+export function posesReader(fetchFrom) {
+  let id = null, text = '';
+  return async (scanId) => {
+    if (scanId !== id) { id = scanId; text = ''; }
+    const from = text.length, more = await fetchFrom(from);
+    if (scanId === id && text.length === from) text += more;   // else another call was faster
+    return text;
+  };
+}
+
 // The header of a PLY: its text, its length in bytes, the vertex count and the size of one record. null if none.
 function plyHeader(bytes) {
   const text = new TextDecoder('latin1').decode(bytes.subarray(0, 1 << 16));
@@ -72,6 +84,12 @@ export function parseScanFile(buffer) {
   const size = h.count * h.record;
   if (buffer.byteLength < h.bytes + size) throw new Error('The saved scan is cut off');
   return { meta, records: buffer.slice(h.bytes, h.bytes + size), recordBytes: h.record };
+}
+
+// Seconds -> '8 min 12 s'.
+export function duration(seconds) {
+  const s = Math.round(seconds), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return h ? h + ' h ' + m + ' min' : m ? m + ' min ' + (s % 60) + ' s' : s + ' s';
 }
 
 // Binary STL (mm) of an indexed triangle mesh.

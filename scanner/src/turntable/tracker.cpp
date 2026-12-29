@@ -115,7 +115,7 @@ CamObs TurntableTracker::observe(int cam, const Image16& img, const Rigid& pred,
 }
 
 bool TurntableTracker::acquire(const CamObs& c0, const CamObs& c1, PoseSolution& out, std::vector<DotMeas>& meas, bool have_expect, double expect_deg) const {
-  info_ = {int(c0.blobs.size()), int(c1.blobs.size()), 0, 0, 0, 0, 0};
+  info_ = {int(c0.blobs.size()), int(c1.blobs.size())};
   if (c0.blobs.size() < 4 || c1.blobs.size() < 4) return false;
   // 1. Stereo points: pair the blobs of the two cameras by the smallest ray gap.
   auto dirs = [&](const CameraModel& cm, const std::vector<DotObs>& bl) {

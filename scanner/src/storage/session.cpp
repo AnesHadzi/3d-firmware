@@ -1,149 +1,64 @@
 #include "storage/session.hpp"
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
-#include <ctime>
-#include <fstream>
+#include <regex>
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 #include "storage/config_json.hpp"
 namespace fs = std::filesystem;
 using nlohmann::json;
 namespace scanner {
-namespace {
-std::string local_time(const char* fmt) {
-  std::time_t t = std::time(nullptr);
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  char buf[64];
-  std::strftime(buf, sizeof buf, fmt, &tm);
-  return buf;
+Session::Session(fs::path dir) : dir_(std::move(dir)) {
+  if (dir_.filename().empty()) dir_ = dir_.parent_path();   // "dir/"
 }
-// Write to <file>.tmp, then rename: readers never see a half-written file.
-void write_text_atomic(const fs::path& file, const std::string& text) {
-  fs::path tmp = file; tmp += ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    out << text;
-    out.flush();
-    if (!out) throw CaptureError("cannot write " + tmp.string());
-  }
+
+Session Session::create(const fs::path& dir, const Config& cfg, const std::string& software_version) {
+  const Session s(dir);
   std::error_code ec;
-  fs::rename(tmp, file, ec);
-  if (ec) throw CaptureError("cannot rename " + tmp.string() + " to " + file.string() + ": " + ec.message());
-}
-fs::path strip_trailing_slash(fs::path p) {
-  p = p.lexically_normal();
-  if (p.has_relative_path() && p.filename().empty()) p = p.parent_path();
-  return p;
-}
-fs::path current_file(const fs::path& root) { return strip_trailing_slash(root).parent_path() / "current_session"; }
-
-// Highest NNNN prefix of the session's pair folders (0 if none).
-int last_pair_number(const fs::path& dir) {
-  int best = 0;
-  std::error_code ec;
-  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-    const std::string n = it->path().filename().string();
-    if (n.size() < 5 || n[4] != '_') continue;
-    bool digits = true;
-    for (int i = 0; i < 4; ++i) digits = digits && std::isdigit(static_cast<unsigned char>(n[i]));
-    if (digits) best = std::max(best, std::stoi(n.substr(0, 4)));
-  }
-  return best;
-}
-}  // namespace
-
-const char* to_string(FrameType t) {
-  switch (t) {
-    case FrameType::Calib: return "calib";
-    case FrameType::LaserOn: return "laser_on";
-    case FrameType::LaserOff: return "laser_off";
-    case FrameType::Marker: return "marker";
-    case FrameType::Snapshot: return "snapshot";
-  }
-  return "unknown";
-}
-
-Session::Session(fs::path dir) : dir_(std::move(dir)) {}
-
-Session Session::create(const fs::path& root_in, const std::string& name, const Config& cfg, const std::string& software_version) {
-  if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos)
-    throw CaptureError("invalid session name '" + name + "'");
-  const fs::path root = strip_trailing_slash(root_in);
-  std::error_code ec;
-  fs::create_directories(root, ec);
-  if (ec) throw CaptureError("cannot create sessions directory " + root.string() + ": " + ec.message());
-  const std::string base = local_time("%Y-%m-%d_%H%M") + "_" + name;
-  fs::path dir = root / base;
-  for (int k = 2; fs::exists(dir); ++k) dir = root / (base + "_" + std::to_string(k));
-  if (!fs::create_directory(dir, ec) || ec)
-    throw CaptureError("cannot create session directory " + dir.string() + (ec ? ": " + ec.message() : ""));
-  json j;
-  j["name"] = name;
-  j["created"] = local_time("%Y-%m-%dT%H:%M:%S%z");
-  j["software_version"] = software_version;
-  j["config"] = config_to_json(cfg);
-  write_text_atomic(dir / "session.json", j.dump(2) + "\n");
-  write_text_atomic(current_file(root), fs::absolute(dir).string() + "\n");
-  return Session(fs::absolute(dir));
+  if (s.dir_.has_parent_path()) fs::create_directories(s.dir_.parent_path(), ec);
+  if (!fs::create_directory(s.dir_, ec))
+    throw CaptureError("cannot create " + s.dir_.string() + ": " + (ec ? ec.message() : "it exists already"));
+  write_file(s.dir_ / "session.json", json{{"name", s.dir_.filename().string()}, {"created", local_time("%Y-%m-%dT%H:%M:%S%z")},
+                                           {"software_version", software_version}, {"config", config_to_json(cfg)}}.dump(2) + "\n");
+  return s;
 }
 
 Session Session::open(const fs::path& dir) {
   if (!fs::is_regular_file(dir / "session.json"))
     throw CaptureError("not a session (no session.json): " + dir.string());
-  return Session(strip_trailing_slash(dir));
+  return Session(dir);
 }
 
-void Session::select(const fs::path& root, const fs::path& dir) {
-  const Session s = open(dir);
-  write_text_atomic(current_file(root), fs::absolute(s.dir()).string() + "\n");
+Session Session::open_or_create(const fs::path& dir, const Config& cfg, const std::string& software_version) {
+  return fs::exists(dir) ? open(dir) : create(dir, cfg, software_version);
 }
 
-fs::path Session::current_file(const fs::path& root) { return scanner::current_file(root); }
-
-Session Session::current(const fs::path& root) {
-  const fs::path f = current_file(root);
-  std::ifstream in(f);
-  std::string line;
-  if (!in || !std::getline(in, line)) throw CaptureError("no current session (" + f.string() + " missing): run 'scanner session new <name>'");
-  while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
-  if (line.empty()) throw CaptureError("no current session (" + f.string() + " empty): run 'scanner session new <name>'");
-  return open(line);
+std::vector<fs::path> Session::pairs() const {
+  static const std::regex re(R"(^\d{4}_calib_\d+$)");
+  std::vector<fs::path> out;
+  std::error_code ec;
+  for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec))
+    if (it->is_directory() && std::regex_match(it->path().filename().string(), re)) out.push_back(it->path());
+  std::sort(out.begin(), out.end());
+  return out;
 }
 
 fs::path Session::save_pair(const StereoPair& p, const PairMeta& m) {
-  char num[16];
-  std::snprintf(num, sizeof num, "%04d", last_pair_number(dir_) + 1);
-  std::string name = std::string(num) + "_" + to_string(m.type);
-  if (m.step >= 0) {
-    char st[24];
-    std::snprintf(st, sizeof st, "_step%03d", m.step);
-    name += st;
-  }
-  name += "_" + std::to_string(m.index);
-  const fs::path folder = dir_ / name;
-  const fs::path tmp = dir_ / ("." + name + ".tmp");
+  const std::vector<fs::path> before = pairs();
+  char name[32];
+  std::snprintf(name, sizeof name, "%04d_calib_0", before.empty() ? 1 : std::stoi(before.back().filename().string()) + 1);
+  const fs::path folder = dir_ / name, tmp = dir_ / ("." + std::string(name) + ".tmp");
   std::error_code ec;
   fs::remove_all(tmp, ec);
   fs::create_directory(tmp, ec);
   if (ec) throw CaptureError("cannot create " + tmp.string() + ": " + ec.message());
   write_png16(tmp / "cam0.png", p.f0.img);
   write_png16(tmp / "cam1.png", p.f1.img);
-  json j;
-  j["type"] = to_string(m.type);
-  j["step"] = m.step;
-  j["index"] = m.index;
-  j["t_cam0_ns"] = p.f0.ts_ns;
-  j["t_cam1_ns"] = p.f1.ts_ns;
-  j["dt_us"] = double(p.dt_ns()) / 1000.0;
-  j["seq_cam0"] = p.f0.sequence;
-  j["seq_cam1"] = p.f1.sequence;
-  j["exposure_us"] = m.exposure_us;
-  j["gain"] = m.gain;
-  j["fps"] = m.fps;
-  write_text_atomic(tmp / "pair.json", j.dump(2) + "\n");
+  write_file(tmp / "pair.json", json{{"t_cam0_ns", p.f0.ts_ns}, {"t_cam1_ns", p.f1.ts_ns}, {"dt_us", double(p.dt_ns()) / 1000.0},
+                                     {"seq_cam0", p.f0.sequence}, {"seq_cam1", p.f1.sequence},
+                                     {"exposure_us", m.exposure_us}, {"gain", m.gain}, {"fps", m.fps}}.dump(2) + "\n");
   fs::rename(tmp, folder, ec);
   if (ec) throw CaptureError("cannot rename " + tmp.string() + " to " + folder.string() + ": " + ec.message());
   return folder;

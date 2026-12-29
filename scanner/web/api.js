@@ -12,9 +12,9 @@ function makeClientId() {
   }
 }
 
-export const clientId = makeClientId();
+const clientId = makeClientId();
 
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
@@ -58,6 +58,8 @@ export async function postFile(path, file) {
   if (!res.ok) throw new ApiError((j && j.error) || res.status + ' ' + res.statusText, res.status);
   return j;
 }
+// A small JSON question with a file as the answer.
+export const postBuffer = async (path, body) => (await send('POST', path, body)).arrayBuffer();
 export const del = async (path) => { await send('DELETE', path); };
 export const getText = async (path) => (await send('GET', path)).text();
 // A response whose body is read as it arrives (the live scan records).
@@ -83,7 +85,6 @@ export function saveBlob(blob, filename) {
 // Polls /api/status once per second (next poll starts after the previous one ends).
 export function startPolling(onStatus, onError, intervalMs = 1000) {
   let timer = null;
-  const stopped = false;
   let latest = 0;   // newest request started
   let applied = 0;  // newest response handed to onStatus
   async function tick() {
@@ -92,7 +93,7 @@ export function startPolling(onStatus, onError, intervalMs = 1000) {
       const st = await get('/api/status');
       if (seq > applied) { applied = seq; onStatus(st); } // drop out-of-order responses
     } catch (e) { if (seq > applied) onError(e); }
-    if (!stopped && seq === latest) { clearTimeout(timer); timer = setTimeout(tick, intervalMs); }
+    if (seq === latest) { clearTimeout(timer); timer = setTimeout(tick, intervalMs); }
   }
   tick();
   return { pollNow: tick };

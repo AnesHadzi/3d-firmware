@@ -24,39 +24,34 @@ StereoPair pair_of(uint16_t v0, uint16_t v1, int64_t t0, int64_t t1) {
 }
 }  // namespace
 
-TEST(Session, CreateWritesSessionJsonAndCurrent) {
+TEST(Session, CreateWritesSessionJson) {
   TmpDir d;
   Config cfg; cfg.capture.fps = 7;
-  Session s = Session::create(d.p / "sessions", "calib01", cfg, "1.2.3");
-  EXPECT_TRUE(fs::is_directory(s.dir()));
-  EXPECT_EQ(s.dir().parent_path(), d.p / "sessions");
-  const std::string name = s.dir().filename().string();
-  EXPECT_EQ(name.size(), std::string("2026-12-07_1530_calib01").size()) << name;
-  EXPECT_EQ(name.substr(name.size() - 8), "_calib01");
-  json j = load(s.dir() / "session.json");
-  EXPECT_EQ(j["name"], "calib01");
+  const Session s = Session::create(d.p / "sessions/calib-1/", cfg, "1.2.3");
+  EXPECT_EQ(s.dir(), d.p / "sessions/calib-1");
+  const json j = load(s.dir() / "session.json");
+  EXPECT_EQ(j["name"], "calib-1");
   EXPECT_EQ(j["software_version"], "1.2.3");
-  EXPECT_TRUE(j.contains("created"));
+  EXPECT_EQ(j["created"].get<std::string>().size(), std::string("2026-12-07T15:30:00+0100").size());
   EXPECT_EQ(j["config"]["capture"]["fps"], 7);
   EXPECT_EQ(j["config"]["io"]["pwm_device_suffix"], "1f00098000.pwm");
   EXPECT_TRUE(j["config"]["peaks"]["sat_max_fwhm"].is_null());
-  EXPECT_TRUE(fs::exists(d.p / "current_session"));
-  EXPECT_EQ(Session::current(d.p / "sessions").dir(), s.dir());
-  EXPECT_EQ(Session::current(d.p / "sessions/").dir(), s.dir());   // trailing slash
+  EXPECT_THROW(Session::create(d.p / "sessions/calib-1", cfg, "1.2.3"), CaptureError);   // never over an older one
 }
 
-TEST(Session, SecondSessionSameMinuteGetsDistinctFolder) {
+TEST(Session, OpenNeedsASessionAndOpenOrCreateMakesOne) {
   TmpDir d;
-  Session a = Session::create(d.p / "s", "x", Config{}, "v");
-  Session b = Session::create(d.p / "s", "x", Config{}, "v");
-  EXPECT_NE(a.dir(), b.dir());
-  EXPECT_EQ(Session::current(d.p / "s").dir(), b.dir());
+  EXPECT_THROW(Session::open(d.p / "s"), CaptureError);
+  Session s = Session::open_or_create(d.p / "s", Config{}, "v");
+  s.save_pair(pair_of(1, 2, 0, 0), {});
+  EXPECT_EQ(Session::open_or_create(d.p / "s", Config{}, "v").pairs().size(), 1u);
+  EXPECT_EQ(Session::open(d.p / "s").pairs().size(), 1u);
 }
 
 TEST(Session, ConfigSnapshotLoadsBack) {
   TmpDir d;
   Config cfg; cfg.capture.exposure_us = 1234; cfg.profile.line_axis = LineAxis::Rows; cfg.peaks.method = PeakMethod::Gauss3;
-  Session s = Session::create(d.p / "s", "x", cfg, "v");
+  Session s = Session::create(d.p / "s", cfg, "v");
   std::ofstream(d.p / "cfg.json") << load(s.dir() / "session.json")["config"].dump(2);
   Config back = load_config(d.p / "cfg.json");
   EXPECT_EQ(back.capture.exposure_us, 1234);
@@ -64,23 +59,14 @@ TEST(Session, ConfigSnapshotLoadsBack) {
   EXPECT_EQ(back.peaks.method, PeakMethod::Gauss3);
 }
 
-TEST(Session, InvalidNameThrows) {
-  TmpDir d;
-  EXPECT_THROW(Session::create(d.p / "s", "", Config{}, "v"), CaptureError);
-  EXPECT_THROW(Session::create(d.p / "s", "a/b", Config{}, "v"), CaptureError);
-}
-
 TEST(Session, SavePairNamesAndContents) {
   TmpDir d;
-  Session s = Session::create(d.p / "s", "x", Config{}, "v");
-  PairMeta m; m.type = FrameType::Calib; m.step = -1; m.index = 0; m.exposure_us = 2000; m.gain = 1.5; m.fps = 10;
-  fs::path f1 = s.save_pair(pair_of(5, 1023, 1'000'000, 1'020'500), m);
+  Session s = Session::create(d.p / "s", Config{}, "v");
+  EXPECT_TRUE(s.pairs().empty());
+  const fs::path f1 = s.save_pair(pair_of(5, 1023, 1'000'000, 1'020'500), {2000, 1.5, 10});
   EXPECT_EQ(f1, s.dir() / "0001_calib_0");
   for (auto n : {"cam0.png", "cam1.png", "pair.json"}) EXPECT_TRUE(fs::exists(f1 / n)) << n;
-  json j = load(f1 / "pair.json");
-  EXPECT_EQ(j["type"], "calib");
-  EXPECT_EQ(j["step"], -1);
-  EXPECT_EQ(j["index"], 0);
+  const json j = load(f1 / "pair.json");
   EXPECT_DOUBLE_EQ(j["dt_us"].get<double>(), 20.5);
   EXPECT_EQ(j["t_cam0_ns"], 1'000'000);
   EXPECT_EQ(j["t_cam1_ns"], 1'020'500);
@@ -88,23 +74,19 @@ TEST(Session, SavePairNamesAndContents) {
   EXPECT_EQ(j["gain"], 1.5);
   EXPECT_EQ(j["fps"], 10);
   EXPECT_EQ(read_png16(f1 / "cam1.png").at(2, 3), 1023);
-
-  PairMeta m2; m2.type = FrameType::LaserOn; m2.step = 3; m2.index = 1;
-  fs::path f2 = s.save_pair(pair_of(0, 0, 0, 0), m2);
-  EXPECT_EQ(f2, s.dir() / "0002_laser_on_step003_1");
-  EXPECT_EQ(load(f2 / "pair.json")["step"], 3);
-  EXPECT_EQ(load(f2 / "pair.json")["type"], "laser_on");
-  // Numbering continues after reopening the session.
+  // Numbering continues after reopening, also when a pair in between was deleted.
   Session again = Session::open(s.dir());
-  EXPECT_EQ(again.save_pair(pair_of(0, 0, 0, 0), m), s.dir() / "0003_calib_0");
+  EXPECT_EQ(again.save_pair(pair_of(0, 0, 0, 0), {}), s.dir() / "0002_calib_0");
+  fs::remove_all(f1);
+  EXPECT_EQ(again.save_pair(pair_of(0, 0, 0, 0), {}), s.dir() / "0003_calib_0");
 }
 
-TEST(Session, FrameTypeNames) {
-  EXPECT_STREQ(to_string(FrameType::Calib), "calib");
-  EXPECT_STREQ(to_string(FrameType::LaserOn), "laser_on");
-  EXPECT_STREQ(to_string(FrameType::LaserOff), "laser_off");
-  EXPECT_STREQ(to_string(FrameType::Marker), "marker");
-  EXPECT_STREQ(to_string(FrameType::Snapshot), "snapshot");
+TEST(Session, PairsAreTheCalibrationPairsInOrder) {
+  TmpDir d;
+  const Session s = Session::create(d.p / "s", Config{}, "v");
+  for (const char* n : {"0010_calib_0", "0002_calib_1", "0003_laser_on_step003_1", ".0005_calib_0.tmp", "profiles", "0006_bogus_0"}) fs::create_directories(s.dir() / n);
+  std::ofstream(s.dir() / "0007_calib_0") << "";   // not a folder
+  EXPECT_EQ(s.pairs(), (std::vector<fs::path>{s.dir() / "0002_calib_1", s.dir() / "0010_calib_0"}));
 }
 
 TEST(Session, Png16RoundTrip) {
@@ -124,28 +106,10 @@ TEST(Session, ReadMissingPngThrows) {
   EXPECT_THROW(read_png16("/nonexistent/x.png"), CaptureError);
 }
 
-TEST(Session, CurrentWithoutSessionThrows) {
-  TmpDir d;
-  EXPECT_THROW(Session::current(d.p / "sessions"), CaptureError);
-  std::ofstream(d.p / "current_session") << (d.p / "gone").string() << "\n";
-  EXPECT_THROW(Session::current(d.p / "sessions"), CaptureError);
-}
-
 TEST(Session, FreeSpaceIsPositive) {
   TmpDir d;
   EXPECT_GT(free_space_gb(d.p), 0.0);
   EXPECT_GT(free_space_gb(d.p / "not" / "yet"), 0.0);
-}
-
-TEST(Session, SelectWritesCurrentFile) {
-  TmpDir d;
-  Session a = Session::create(d.p / "sessions", "a", Config{}, "v");
-  Session b = Session::create(d.p / "sessions", "b", Config{}, "v");
-  EXPECT_EQ(Session::current(d.p / "sessions").dir(), b.dir());
-  Session::select(d.p / "sessions", a.dir());
-  EXPECT_EQ(Session::current(d.p / "sessions").dir(), a.dir());
-  EXPECT_EQ(Session::current_file(d.p / "sessions/"), d.p / "current_session");
-  EXPECT_THROW(Session::select(d.p / "sessions", d.p / "sessions/none"), CaptureError);
 }
 
 TEST(Session, WritesAStereoPairAsTwoPngsInANewFolder) {

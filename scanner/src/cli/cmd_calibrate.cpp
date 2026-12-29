@@ -7,7 +7,9 @@
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
 #include "common/errors.hpp"
+#include "common/util.hpp"
 #include "common/version.hpp"
+#include "storage/session.hpp"
 namespace fs = std::filesystem;
 namespace scanner {
 namespace {
@@ -31,15 +33,14 @@ void write_overlay(const fs::path& file, const cv::Mat& gray, const BoardConfig&
 int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   const Session session = Session::open(session_dir);
   std::vector<CalibInput> views;
-  for (const PairDir& p : list_pairs(session.dir())) {
-    if (p.type != FrameType::Calib) continue;
+  for (const fs::path& p : session.pairs()) {
     CalibInput in;
-    in.name = p.dir.filename().string();
-    in.img0 = to_gray8(read_png16(p.dir / "cam0.png"));
-    in.img1 = to_gray8(read_png16(p.dir / "cam1.png"));
+    in.name = p.filename().string();
+    in.img0 = to_gray8(read_png16(p / "cam0.png"));
+    in.img1 = to_gray8(read_png16(p / "cam1.png"));
     views.push_back(std::move(in));
   }
-  const fs::path out_dir = fs::path(cfg.capture.calib_dir) / local_stamp("%Y-%m-%d_%H%M%S");
+  const fs::path out_dir = fs::path(cfg.capture.calib_dir) / local_time("%Y-%m-%d_%H%M%S");
   fs::create_directories(out_dir);
   const std::string header = "session: " + session.dir().string() + "\ncalibration pairs: " + std::to_string(views.size()) + "\n\n";
   for (const CalibInput& v : views) {
@@ -48,8 +49,8 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   }
   const fs::path report = out_dir / "calib_report.txt";
   if (views.empty()) {
-    write_text_file(report, header + "ERROR: no *_calib_* pairs in the session\n");
-    write_text_file(out_dir / "calib_report.json", calib_report_json(CalibResult{}, "no calibration pairs in the session").dump() + "\n");
+    write_file(report, header + "ERROR: no *_calib_* pairs in the session\n");
+    write_file(out_dir / "calib_report.json", calib_report_json(CalibResult{}, "no calibration pairs in the session").dump() + "\n");
     std::cerr << "scanner: calibrate: no *_calib_* pairs in " << session.dir().string() << " (report: " << report.string() << ")\n";
     return kExitCalib;
   }
@@ -58,14 +59,14 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   try {
     r = calibrate_stereo(views, cfg.board, cfg.limits, &partial);
   } catch (const CalibError& e) {
-    write_text_file(report, header + format_report(partial) + "\nERROR: " + e.what() + "\n");
-    write_text_file(out_dir / "calib_report.json", calib_report_json(partial, e.what()).dump() + "\n");
+    write_file(report, header + format_report(partial) + "\nERROR: " + e.what() + "\n");
+    write_file(out_dir / "calib_report.json", calib_report_json(partial, e.what()).dump() + "\n");
     std::cout << format_report(partial);
     std::cerr << "scanner: calibrate failed: " << e.what() << " (report: " << report.string() << ")\n";
     return kExitCalib;
   }
   CalibFile c;
-  c.created = local_stamp("%Y-%m-%dT%H:%M:%S%z");
+  c.created = local_time("%Y-%m-%dT%H:%M:%S%z");
   c.software_version = SCANNER_VERSION;
   c.board = cfg.board;
   c.model = r.model;
@@ -74,14 +75,13 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   c.rms_stereo = r.rms_stereo;
   c.baseline_mm = r.baseline_mm;
   c.axis_angle_deg = r.axis_angle_deg;
-  c.laser_plane = std::nullopt;   // a new camera calibration invalidates the laser plane
   const fs::path cf = calib_file(cfg);
   save_calib(cf, c);
-  write_text_file(report, header + format_report(r) + "\ncalib.json: " + cf.string() + "\n");
-  write_text_file(out_dir / "calib_report.json", calib_report_json(r, "").dump() + "\n");
+  write_file(report, header + format_report(r) + "\ncalib.json: " + cf.string() + "\n");
+  write_file(out_dir / "calib_report.json", calib_report_json(r, "").dump() + "\n");
   std::cout << format_report(r);
   std::cout << "wrote " << cf.string() << " (report and overlays in " << out_dir.string() << ")\n";
-  std::cout << "laser plane cleared: run 'scanner fit-plane <session>' again\n";
+  std::cout << "next: the turntable calibration ('scanner turntable-calib'): the one before belongs to the old camera calibration\n";
   return kExitOk;
 }
 }  // namespace scanner

@@ -13,7 +13,6 @@
 #include "cli/hardware.hpp"
 #include "cli/pose_scan.hpp"
 #include "cli/servo.hpp"
-#include "common/errors.hpp"
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
 #include "turntable/camera_drift.hpp"
@@ -26,9 +25,9 @@ namespace scanner {
 namespace {
 constexpr double kSearchSeconds = 8;   // the whole-image search, before the search from the motor position
 }
-int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const std::filesystem::path& pose_file) {
+int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std::filesystem::path& pose_file) {
   using namespace std::chrono_literals;
-  Config cfg = cfg_in;
+  const auto t_begin = std::chrono::steady_clock::now();
   const std::filesystem::path cf = calib_file(cfg);
   if (!std::filesystem::exists(cf)) {
     std::cerr << "scanner: scan: " << cf.string() << " not found: run calibrate first\n";
@@ -46,7 +45,7 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
   board.command("PING", 2s);   // fail before the cameras open
   std::unique_ptr<Servo> servo;
   if (cfg.io.servo_sweep) {
-    try { servo = std::make_unique<Servo>(cfg.io); cfg.profile.swept_laser = true; }
+    try { servo = std::make_unique<Servo>(cfg.io); }
     catch (const std::exception& e) { std::cerr << "warning: laser sweep off: " << e.what() << "\n"; }
   }
   const int stations = int(std::lround(360.0 / cfg.motor.step_deg));
@@ -78,9 +77,9 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       Config first_try = cfg;
       if (start) first_try.turntable.pose_timeout_s = std::min(cfg.turntable.pose_timeout_s, kSearchSeconds);
       const std::optional<double> expect = k > 0 ? std::optional<double>(theta) : std::nullopt;
-      if (const int r = measure_pose(first_try, calib, ctl, pose_file, false, &log, expect, nullptr, &dots)) {
+      if (const int r = measure_pose(first_try, calib, ctl, pose_file, &log, expect, nullptr, &dots)) {
         if (!start) return r;
-        if (const int again = measure_pose(cfg, calib, ctl, pose_file, false, &log, expect, start, &dots)) return again;
+        if (const int again = measure_pose(cfg, calib, ctl, pose_file, &log, expect, start, &dots)) return again;
         std::printf("scan: WARNING station %d: dots found only from the motor position: the turn rests on the motor\n", k + 1);
       }
       const auto pose = read_pose_file(pose_file);
@@ -162,7 +161,7 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       if (turn == 0) return;
       std::error_code ec;
       std::filesystem::remove(turn_check, ec);
-      if (measure_pose(cfg, calib, ctl, turn_check, false, nullptr, theta_first) != kExitOk) return;
+      if (measure_pose(cfg, calib, ctl, turn_check, nullptr, theta_first) != kExitOk) return;
       if (const auto after = read_pose_file(turn_check)) {
         const PoseMove m = pose_move(turn_start, *after);
         std::printf("tilt: the disc moved %.2f deg, %.2f mm during the turn\n", m.deg, m.mm);
@@ -174,7 +173,11 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       a.out_dir = out_dir; a.pose_file = pose_file; a.append = k > 0; a.seconds = cfg.io.servo_sweep_period_s; a.sheet = &sheet;
       Config turn_cfg = cfg;
       if (k >= stations) turn_cfg.io.servo_scan_cycles = cfg.motor.tilt_scan_cycles;
-      return scan_pose(turn_cfg, calib, ctl, servo.get(), a);
+      const int r = scan_pose(turn_cfg, calib, ctl, servo.get(), a);
+      // How long the scan took so far, turns and dot pictures included. After every station, so a stopped scan has it too.
+      if (r == kExitOk)
+        std::ofstream(out_dir / kScanTimeFile) << "{\"seconds\": " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t_begin).count() << "}\n";
+      return r;
     };
     s.move = [&](int) {
       std::printf("move: turning %.1f deg\n", step);
@@ -188,7 +191,7 @@ int run_scan(const Config& cfg_in, const std::filesystem::path& out_dir, const s
       std::printf("home: measuring where the disc stands\n");
       std::fflush(stdout);
       std::filesystem::create_directories(out_dir);
-      if (const int r = measure_pose(cfg, calib, ctl, pose_file, false)) return r;
+      if (const int r = measure_pose(cfg, calib, ctl, pose_file)) return r;
       const auto pose = read_pose_file(pose_file);
       if (!pose) return int(kExitFail);
       if (moved_since_calibration(*pose)) return int(kExitFail);

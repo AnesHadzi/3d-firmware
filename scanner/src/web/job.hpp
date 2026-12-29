@@ -16,6 +16,9 @@ struct JobStatus {
   std::vector<std::string> log;   // last lines of stdout+stderr
   std::string started_at;         // ISO 8601, empty if never started
   bool cancelled = false;         // ended by cancel() (user or lease expiry)
+  double elapsed_s = 0;           // since the start, by a clock that never jumps; stands still once the job is over
+  std::string station{};          // "3/15" of the last "station: 3/15" line: the log forgets it within a station
+  double station_s = 0;           // elapsed_s when that line came
 };
 // Runs one job at a time: a list of commands, sequentially, each in its own process group (posix_spawn), stopping at
 // the first failure. stdout and stderr go into the log (last 50 lines). Thread-safe.
@@ -51,7 +54,9 @@ private:
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::mutex cancel_mu_;      // serializes cancel()
+  double elapsed() const;     // with mu_ held
   JobStatus st_;
+  std::chrono::steady_clock::time_point started_;
   std::deque<std::string> log_;
   bool cancelling_ = false, cancel_requested_ = false, worker_done_ = true;
   pid_t pgid_ = 0;            // process group of the running command, 0 if none

@@ -2,9 +2,7 @@
 #include <cmath>
 #include <opencv2/calib3d.hpp>
 namespace scanner {
-namespace {
 cv::Matx33d skew(const cv::Vec3d& v) { return {0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0}; }
-}
 cv::Matx33d rot_exp(const cv::Vec3d& w) {
   const double a = cv::norm(w);
   const cv::Matx33d K = skew(w);

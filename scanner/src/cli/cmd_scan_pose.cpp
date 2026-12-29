@@ -20,7 +20,7 @@
 #include "cli/pose_scan.hpp"
 #include "cli/servo.hpp"
 #include "io/servo.hpp"
-#include "common/errors.hpp"
+#include "common/util.hpp"
 #include "geometry/ply.hpp"
 #include "laser/peaks.hpp"
 #include "profile/laser_axis.hpp"
@@ -63,7 +63,7 @@ public:
     ++frames_;
   }
   // Summary over the rows that had a laser peak in at least half of the frames.
-  void write(const fs::path& file, const char* name, std::ofstream& f) const {
+  void write(const char* name, std::ofstream& f) const {
     std::vector<double> sd, fw, okshare;
     for (size_t i = 0; i < n_.size(); ++i) {
       if (seen_[i] * 2 < frames_ || frames_ < 3) continue;
@@ -76,7 +76,6 @@ public:
       << ", \"fwhm_px_median\": " << pct(fw, 0.5) << ", \"row_mean_px\": [";
     for (size_t i = 0; i < n_.size(); ++i) f << (i ? "," : "") << (n_[i] ? mean_[i] : -1.0);
     f << "]}";
-    (void)file;
   }
   int frames() const { return frames_; }
 private:
@@ -95,7 +94,7 @@ public:
     ply_.append(r.points);
     merge_stats(stats_, r.stats);
   }
-  void write_stats(double elapsed_ms) const { write_profile_stats(dir_ / "scan.json", 0, ply_.count(), stats_, elapsed_ms); }
+  void write_stats(double elapsed_ms) const { write_profile_stats(dir_ / "scan.json", ply_.count(), stats_, elapsed_ms); }
   size_t points() const { return ply_.count(); }
 private:
   fs::path dir_;
@@ -144,7 +143,7 @@ private:
 };
 
 // One CSV line per frame with the pose the frame was placed with (the fixed pose of the scan, repeated): the PC reads it
-// to know where the cameras were for each point. A resumed scan continues the file: frame numbers and times go on.
+// to know where the cameras were for each point. The next station of a scan continues the file: frame numbers and times go on.
 class PoseLog {
 public:
   PoseLog(const fs::path& dir, bool append) {
@@ -179,22 +178,8 @@ private:
   uint32_t next_frame_ = 0; double t_offset_ms_ = 0;
 };
 
-// Colors for the cloud. The scanner has mono cameras only, so every point is white. An RGB camera would fill the three
-// channels from its own frame here (capture.rgb_camera); none is fitted.
-void color_points(std::vector<ProfilePoint>& pts) {
-  for (ProfilePoint& pt : pts) pt.color = {255, 255, 255};
-}
-}  // namespace
-
-namespace {
 // `scan --bench`: trigger test, no processing and no pairing. Starts the pulses, prints what the kernel PWM channel
 // holds, then reads every frame of both cameras for 6 s and reports the sensor timestamps per camera.
-std::string read_attr_text(const fs::path& f) {
-  std::ifstream in(f);
-  std::string s;
-  if (in) in >> s;
-  return s.empty() ? "?" : s;
-}
 int run_scan_pose_bench(const Config& cfg) {
   with_capture(cfg, cfg.capture, [&](CaptureController&, Hardware& hw) {
     const double fps = effective_fps(cfg.capture.fps, cfg.capture.exposure_us);
@@ -203,8 +188,8 @@ int run_scan_pose_bench(const Config& cfg) {
     struct Off { PulseSource& p; ~Off() { try { p.stop(); } catch (...) {} } } off{*hw.pulses};
     const fs::path d = hw.pwm_channel_dir;
     std::printf("bench: kernel pwm: period=%s ns duty_cycle=%s ns polarity=%s enable=%s | requested period %.0f ns, low %.0f ns\n",
-                read_attr_text(d / "period").c_str(), read_attr_text(d / "duty_cycle").c_str(),
-                read_attr_text(d / "polarity").c_str(), read_attr_text(d / "enable").c_str(), period_ms * 1e6,
+                read_word(d / "period").c_str(), read_word(d / "duty_cycle").c_str(),
+                read_word(d / "polarity").c_str(), read_word(d / "enable").c_str(), period_ms * 1e6,
                 (cfg.capture.exposure_us - 14.26) * 1e3);
     Camera* cams[2] = {hw.cam0.get(), hw.cam1.get()};
     cams[0]->flush();
@@ -270,11 +255,11 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
   } else if (line_test_s <= 0)
     std::cerr << "warning: no pose given (scan-pose --pose <file>, from `scanner pose --out`): points stay in the rig frame\n";
   fs::create_directories(out_dir);
+  if (!append) { std::error_code ec; fs::remove(out_dir / kScanTimeFile, ec); }   // the last scan's
   ScanOutput out(out_dir, append);
   RowNoise noise0, noise1;   // line test: how much each row's peak moves from frame to frame
   std::unique_ptr<PoseLog> poses;
   if (fixed) poses = std::make_unique<PoseLog>(out_dir, append);
-  if (append) std::printf("scan: resumed: %zu points so far\n", out.points());
   const auto t0 = clock::now();
   auto elapsed_ms = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
   struct Finish {   // the stats file is written on every exit (error or "shutting down" after a Stop)
@@ -286,8 +271,8 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
         if (n0->frames() > 0) {
           std::ofstream f(dir / "line_test.json", std::ios::trunc);
           f << "{\n  \"frames\": " << n0->frames() << ",\n";
-          n0->write(dir, "cam0", f); f << ",\n";
-          n1->write(dir, "cam1", f); f << "\n}\n";
+          n0->write("cam0", f); f << ",\n";
+          n1->write("cam1", f); f << "\n}\n";
         }
       } catch (...) {}
     }
@@ -303,14 +288,11 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
                   cfg.io.servo_center_deg, cfg.io.servo_sweep_amp_deg, cfg.io.servo_sweep_period_s);
     }
     require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
-    if (cfg.capture.rgb_camera) std::printf("scan: capture.rgb_camera is set but no RGB camera is supported yet: points stay white\n");
-    // The laser is a fixed plane: in each row it can only be where that plane meets the working depth.
     PeakParams scan_peaks = cfg.peaks;   // a lopsided or split line still gives a point, with less weight (profile.doubtful_weight)
     scan_peaks.keep_doubtful = cfg.profile.doubtful_weight > 0;
     std::optional<LaserRoi> roi0, roi1;
-    const std::optional<Plane> plane = cfg.profile.swept_laser ? std::nullopt : calib.laser_plane;   // a swept laser has no known plane
     auto line_len = [&](const CameraModel& c) { return cfg.profile.line_axis == LineAxis::Rows ? c.size.width : c.size.height; };
-    if (cfg.profile.swept_laser && disc && cfg.peaks.roi_margin_px > 0) {   // the laser can be anywhere in the turntable volume
+    if (disc && cfg.peaks.roi_margin_px > 0) {
       const double r = cfg.turntable.disc_radius_mm;   // the disc edge at table level (turntable frame z = 0)
       std::vector<cv::Vec3d> rim;
       for (int k = 0; k < 90; ++k) {
@@ -319,30 +301,8 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       }
       roi0 = make_disc_roi(model, 0, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
       roi1 = make_disc_roi(model, 1, cfg.profile.line_axis, rim, cfg.peaks.roi_margin_px);
-      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; laser search on the turntable (disc r %.0f mm, %.0f px margin; cut left, right and below it): %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
+      std::printf("scan: laser search on the turntable (disc r %.0f mm, %.0f px margin; cut left, right and below it): %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
                   r, cfg.peaks.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
-    } else if (cfg.profile.swept_laser) {
-      std::printf("scan: SWEPT LASER: no laser plane used, two-camera points only; the whole image is searched (no turntable calibration)\n");
-    } else if (calib.laser_plane && cfg.peaks.roi_margin_px > 0) {
-      const PeakParams& pp = cfg.peaks;
-      if (disc && cfg.turntable.roi_extra_mm >= 0) {   // the volume over the disc (calibrated axis frame), a little larger than the crop
-        const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
-        const TurntableConfig& tc = cfg.turntable;
-        const double e = tc.roi_extra_mm, r = tc.crop_radius_mm + e, z0 = tc.crop_z_min_mm - e, z1 = tc.crop_z_max_mm + e;
-        auto inside = [&](const cv::Vec3d& X) {
-          const cv::Vec3d a = axis_from_rig * X;
-          return a[0] * a[0] + a[1] * a[1] <= r * r && a[2] >= z0 && a[2] <= z1;
-        };
-        roi0 = make_laser_roi(model, *calib.laser_plane, 0, cfg.profile.line_axis, inside, pp.roi_margin_px);
-        roi1 = make_laser_roi(model, *calib.laser_plane, 1, cfg.profile.line_axis, inside, pp.roi_margin_px);
-        std::printf("scan: laser search limited to the turntable volume (r %.0f mm, z %.0f..%.0f mm) + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                    r, z0, z1, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
-      } else {
-        roi0 = make_laser_roi(model, *calib.laser_plane, 0, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
-        roi1 = make_laser_roi(model, *calib.laser_plane, 1, cfg.profile.line_axis, pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px);
-        std::printf("scan: laser search limited to depth %.0f..%.0f mm + %.0f px: %.0f%% / %.0f%% of the image (cam0 / cam1)\n",
-                    pp.roi_z_min_mm, pp.roi_z_max_mm, pp.roi_margin_px, 100 * roi_area_share(*roi0, line_len(model.cam0)), 100 * roi_area_share(*roi1, line_len(model.cam1)));
-      }
     }
     CamWorker cam1_worker;
     const Rigid inv = fixed ? fixed->inverse() : Rigid{};   // rig -> turntable
@@ -368,7 +328,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       find0_ms += std::chrono::duration<double, std::milli>(clock::now() - a0).count();
       cam1_worker.wait();
       t_b = clock::now();
-      ProfileResult r = build_profile(model, plane, pk0, pk1, cfg.profile);
+      ProfileResult r = build_profile(model, pk0, pk1, cfg.profile);
       if (sheet) {
         const auto a = clock::now();
         r.stats.off_sheet = sheet->check(r.points);
@@ -426,6 +386,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     if (servo && line_test_s <= 0) sheet = a.sheet;
     if (sheet) std::printf("scan: laser axis: %s\n", sheet->axis() ? "known, pairs off the laser's sheet are dropped" : "not known yet, learned from this scan");
     std::vector<std::pair<uint32_t, StereoPair>> pictures;   // by the frame number in the points
+    bool full = false;   // the point limit is reached
     std::printf("scan: started\n");
     std::fflush(stdout);
     ctl.stream([&](StereoPair&& p) {
@@ -434,8 +395,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       if (servo) servo->set_angle(servo_sweep_angle(sweep, std::chrono::duration<double>(t_a - t_start).count()));
       ProfileResult r = points_of(p);
       if (line_test_s > 0) { noise0.add(pk0); noise1.add(pk1); }
-      for (ProfilePoint& pt : r.points) pt.frame = frame;
-      color_points(r.points);
+      for (ProfilePoint& pt : r.points) { pt.frame = frame; pt.color = {255, 255, 255}; }   // mono cameras: white
       if (fixed) poses->add(frame, t_offset_ms + std::chrono::duration<double, std::milli>(clock::now() - t_start).count(), fixed_axis);
       const auto t_c = clock::now();
       out.add(r);
@@ -467,6 +427,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       if (out.points() >= max_points) {   // RAM limit: end cleanly, the points so far are kept
         std::printf("scan: point limit %zu reached, stopping\n", max_points);
         std::fflush(stdout);
+        full = true;
         return false;
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
@@ -484,19 +445,20 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       try { write_stereo_png16(out_dir / "laser_images", name, pair); }
       catch (const std::exception& e) { std::fprintf(stderr, "scan: warning: laser pictures not saved: %s\n", e.what()); break; }
     }
+    if (full && a.seconds > 0) {   // a station of a full scan: the stations after it would add nothing
+      std::cerr << "scanner: scan: the limit of " << max_points << " points is reached: the scan ends here, what it has so far is kept\n";
+      return kExitFail;
+    }
   }
   return kExitOk;
 }
 
-int run_scan_pose(const Config& cfg_in, const fs::path& out_dir, bool bench, size_t max_points, double line_test_s, const fs::path& pose_file, bool append) {
-  if (bench) return run_scan_pose_bench(cfg_in);
-  Config cfg = cfg_in;
-  // Laser sweep: the servo moves the laser plane during the scan, so the calibrated plane is useless: two-camera points only.
+int run_scan_pose(const Config& cfg, const fs::path& out_dir, bool bench, size_t max_points, double line_test_s, const fs::path& pose_file) {
+  if (bench) return run_scan_pose_bench(cfg);
   std::unique_ptr<Servo> servo;
   if (cfg.io.servo_sweep && line_test_s <= 0) {
     try {
       servo = std::make_unique<Servo>(cfg.io);
-      cfg.profile.swept_laser = true;
     } catch (const std::exception& e) {
       std::cerr << "warning: laser sweep off: " << e.what() << "\n";
     }
@@ -507,13 +469,11 @@ int run_scan_pose(const Config& cfg_in, const fs::path& out_dir, bool bench, siz
     return kExitNoCalib;
   }
   const CalibFile calib = load_calib(cf);
-  if (!calib.laser_plane)
-    std::cerr << "warning: no laser plane in " << cf.string() << ": two-camera points only (epipolar search)\n";
   // The disc's pose is measured before the scan (`scanner pose`, laser off, disc still) and stays fixed: every point goes
   // into the turntable's frame with it. Without a pose file the points stay in the rig frame.
   LaserSheet sheet(cfg.profile.sheet_reject_mm);
   sheet.load(laser_axis_file(cfg), calib.created);
-  const ScanArgs args{out_dir, pose_file, append, 0, line_test_s, max_points, &sheet};
+  const ScanArgs args{out_dir, pose_file, false, 0, line_test_s, max_points, &sheet};
   int r = kExitFail;
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) { r = scan_pose(cfg, calib, ctl, servo.get(), args); },
                [&] { if (servo) servo->finish(cfg.io.servo_center_deg); });   // after the all-off, on every exit and on Stop

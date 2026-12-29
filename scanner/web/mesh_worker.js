@@ -4,14 +4,21 @@ import { align } from './align.js';
 import { stationsFromPoses } from './scanfile.js';
 import { findMatches, combine } from './merge.js';
 import { filter } from './filter.js';
-import { fill } from './fill.js';
 import { reflections } from './reflect.js';
+import { parseDeviceMesh, keptPoints, every } from './device_mesh.js';
 
 self.onmessage = (e) => {
   try {
-    const { cloud, poses, rig, opts, how, add, cut, gaps, reflect } = e.data;
+    const { cloud, poses, rig, opts, how, add, cut, reflect } = e.data;
     const say = (text) => self.postMessage({ progress: text });
     const cams = frameCameras(poses, rig);
+    if (e.data.device) {   // the scanner has built it: only what the page draws is left to do
+      const m = parseDeviceMesh(e.data.device), kept = keptPoints(cloud, m);
+      self.postMessage({ processed: kept }, [kept.pos.buffer, kept.col.buffer]);
+      const stations = stationsFromPoses(poses), { table } = align(every(cloud, 20), cams, stations, rig.step_deg, how), draw = creased(m.verts, m.tris);
+      self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.kept, table, ms: m.ms }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
+      return;
+    }
     const t0 = performance.now();
     const a = align(cloud, cams, stationsFromPoses(poses), rig.step_deg, how, (text) => say('Aligning the stations: ' + text + '…'));
     // a scan without its reflections, judged where the alignment put the stations
@@ -29,8 +36,7 @@ self.onmessage = (e) => {
       all = both; allCams = both.cams;
     }
     say('Filtering the points…');
-    let clean = filter(all, add ? null : cut);   // a merged cloud is cut already, each scan above its own disc
-    if (gaps) { say('Filling between the lines…'); clean = fill(clean, gaps); }
+    const clean = filter(all, add ? null : cut);   // a merged cloud is cut already, each scan above its own disc
     // the processed points are shown as soon as they are ready (a copy: the mesh is still built from them)
     const pos = clean.pos.slice(), col = clean.col.slice();
     self.postMessage({ processed: { pos, col } }, [pos.buffer, col.buffer]);

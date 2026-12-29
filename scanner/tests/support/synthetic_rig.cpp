@@ -39,8 +39,6 @@ SyntheticRig make_rig(bool distortion) {
   rig.model.T = w.R1 * (w.C0 - w.C1);
   rig.plane.n = w.R0 * cv::Vec3d(1, 0, 0);
   rig.plane.d = -cv::Vec3d(1, 0, 0).dot(w.C0);
-  rig.plane.rms_mm = 0.0;
-  rig.plane.n_points = 0;
   rig.aim_point = world_to_rig(w, {0, 0, 0});
   return rig;
 }

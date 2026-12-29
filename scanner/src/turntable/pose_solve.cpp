@@ -97,24 +97,21 @@ PoseSolution solve_pose(const StereoModel& m, const DotTable& table, const std::
   const double steps[6] = {1e-5, 1e-5, 1e-5, 1e-3, 1e-3, 1e-3};
 
   Mat6 H{};
-  double last_cost = 0;
-  int n_obs = 0;
   auto run = [&]() {
     Rigid T = sol.pose;
     double lambda = 1e-3;
-    auto cost_of = [&](const Rigid& Tt, int& n) {
-      double c = 0; n = 0;
+    auto cost_of = [&](const Rigid& Tt) {
+      double c = 0;
       for (size_t i = 0; i < meas.size(); ++i) {
         if (!use[i]) continue;
         cv::Vec2d q;
-        if (!ev.pred(i, Tt, q)) { c += 1e4; ++n; continue; }
+        if (!ev.pred(i, Tt, q)) { c += 1e4; continue; }
         const double r = std::hypot(meas[i].u - q[0], meas[i].v - q[1]);
         c += meas[i].wv * (r <= p.huber_px ? r * r : p.huber_px * (2 * r - p.huber_px)) / (p.sigma_px * p.sigma_px);
-        ++n;
       }
       return c;
     };
-    double cost = cost_of(T, n_obs);
+    double cost = cost_of(T);
     for (int it = 0; it < p.max_iter; ++it) {
       Mat6 A{}; Vec6 g{};
       for (size_t i = 0; i < meas.size(); ++i) {
@@ -145,8 +142,7 @@ PoseSolution solve_pose(const StereoModel& m, const DotTable& table, const std::
         Vec6 d{};
         if (!solve6(Ad, g, d)) { lambda *= 10; continue; }
         const Rigid Tn = apply_delta(T, d);
-        int n2;
-        const double c2 = cost_of(Tn, n2);
+        const double c2 = cost_of(Tn);
         if (c2 < cost) {
           T = Tn; cost = c2; lambda = std::max(lambda * 0.2, 1e-9); improved = true;
           double mag = 0;
@@ -160,7 +156,6 @@ PoseSolution solve_pose(const StereoModel& m, const DotTable& table, const std::
       if (!improved) break;
     }
     sol.pose = T;
-    last_cost = cost;
   };
 
   run();
@@ -195,7 +190,6 @@ PoseSolution solve_pose(const StereoModel& m, const DotTable& table, const std::
     for (int a = 0; a < 6; ++a) for (int b = 0; b < 6; ++b) sol.cov(a, b) = inv[a][b] * scale;
     sol.ok = true;
   }
-  (void)last_cost; (void)n_obs;
   return sol;
 }
 }  // namespace scanner

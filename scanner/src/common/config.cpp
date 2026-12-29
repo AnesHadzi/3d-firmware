@@ -65,6 +65,8 @@ public:
       fail(full(key), "expected one of " + names);
     }
   }
+  // Settings of earlier versions: they do nothing any more, but the file on a scanner outlives the updates.
+  void ignore(std::initializer_list<const char*> keys) { seen_.insert(keys.begin(), keys.end()); }
   Reader section(const std::string& key) {
     auto* v = find(key);
     static const json empty = json::object();
@@ -93,11 +95,11 @@ Config load_config(const std::filesystem::path& file) {
   {
     auto r = top.section("capture"); auto& x = c.capture;
     r.get("exposure_us", x.exposure_us); r.get("calib_exposure_us", x.calib_exposure_us); r.get("calib_gain", x.calib_gain); r.get("gain", x.gain); r.get("fps", x.fps);
-    r.get("frames_per_set", x.frames_per_set); r.get("pair_tolerance_us", x.pair_tolerance_us);
+    r.get("pair_tolerance_us", x.pair_tolerance_us);
     r.get("frame_timeout_ms", x.frame_timeout_ms); r.get("led_for_calib", x.led_for_calib);
     r.get("min_free_gb", x.min_free_gb); r.get("sessions_dir", x.sessions_dir);
-    r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config); r.get("rgb_camera", x.rgb_camera);
-    int removed = 0; r.get("rotate_deg", removed);   // removed in 0.2.20; config files from before still carry it
+    r.get("calib_dir", x.calib_dir); r.get("libcamera_config", x.libcamera_config);
+    r.ignore({"rotate_deg", "frames_per_set", "rgb_camera"});
     r.finish();
   }
   {
@@ -105,8 +107,9 @@ Config load_config(const std::filesystem::path& file) {
     r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("wobble_smooth_s", x.wobble_smooth_s); r.get("min_step_deg", x.min_step_deg); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("roi_extra_mm", x.roi_extra_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("pose_min_arc_deg", x.pose_min_arc_deg); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("pose_min_arc_deg", x.pose_min_arc_deg); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
     r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds); r.get("pose_frames", x.pose_frames); r.get("pose_still_deg", x.pose_still_deg); r.get("pose_still_mm", x.pose_still_mm); r.get("pose_timeout_s", x.pose_timeout_s);
+    r.ignore({"wobble_smooth_s", "min_step_deg", "roi_extra_mm"});
     r.finish();
     if (!(x.pose_min_arc_deg >= 0 && x.pose_min_arc_deg < 360)) throw ConfigError(name + ": turntable needs 0 <= pose_min_arc_deg < 360");
     if (x.dots < 12 || x.min_dots < 6 || !(x.sigma_px > 0) || !(x.motion_margin_px > 0))
@@ -159,16 +162,17 @@ Config load_config(const std::filesystem::path& file) {
     r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}, {"steger", PeakMethod::Steger}});
     r.get("steger_sigma", x.steger_sigma);
     r.get("auto_fwhm", x.auto_fwhm); r.get("reject_saturated", x.reject_saturated); r.get("tail_level", x.tail_level); r.get("smooth_px", x.smooth_px); r.get("roi_margin_px", x.roi_margin_px);
-    r.get("roi_z_min_mm", x.roi_z_min_mm); r.get("roi_z_max_mm", x.roi_z_max_mm); r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
+    r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
+    r.ignore({"roi_z_min_mm", "roi_z_max_mm"});
     r.finish();
     if (!(x.steger_sigma >= 0.8 && x.steger_sigma <= 8)) throw ConfigError(name + ": peaks.steger_sigma must be 0.8..8");
   }
   {
     auto r = top.section("profile"); auto& x = c.profile;
     r.get_enum("line_axis", x.line_axis, {{"rows", LineAxis::Rows}, {"cols", LineAxis::Cols}});
-    r.get("match_radius_px", x.match_radius_px); r.get("plane_reject_sigma", x.plane_reject_sigma); r.get("plane_reject_mm", x.plane_reject_mm); r.get("doubtful_weight", x.doubtful_weight); r.get("snr_ref", x.snr_ref); r.get("swept_laser", x.swept_laser); r.get("max_gap_mm", x.max_gap_mm);
+    r.get("match_radius_px", x.match_radius_px); r.get("doubtful_weight", x.doubtful_weight); r.get("snr_ref", x.snr_ref); r.get("max_gap_mm", x.max_gap_mm);
     r.get("line_neighbors", x.line_neighbors); r.get("line_radius_mm", x.line_radius_mm); r.get("line_trim", x.line_trim); r.get("sheet_reject_mm", x.sheet_reject_mm);
-    r.get("ransac_inlier_mm", x.ransac_inlier_mm); r.get("ransac_iters", x.ransac_iters);
+    r.ignore({"plane_reject_sigma", "plane_reject_mm", "swept_laser", "ransac_inlier_mm", "ransac_iters"});
     r.finish();
   }
   {
@@ -191,5 +195,9 @@ Config load_config(const std::filesystem::path& file) {
   }
   top.finish();
   return c;
+}
+Config load_config_or_defaults(const std::filesystem::path& file, std::string& error) {
+  error.clear();
+  try { return load_config(file); } catch (const std::exception& e) { error = e.what(); return {}; }
 }
 }  // namespace scanner

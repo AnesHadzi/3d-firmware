@@ -4,24 +4,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <ctime>
 #include <opencv2/calib3d.hpp>
 #include "common/errors.hpp"
+#include "common/util.hpp"
 #include "turntable/circle.hpp"
 #include "turntable/machine.hpp"
 #include "turntable/pose_measure.hpp"
 namespace scanner {
 namespace {
-std::string now_iso() {
-  const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-  std::tm tm{};
-  localtime_r(&t, &tm);
-  char b[40];
-  std::strftime(b, sizeof b, "%Y-%m-%dT%H:%M:%S%z", &tm);
-  return b;
-}
 struct Sight { int frame, cam; double u, v; };
 
 // Position of one dot that best explains all its sightings, the poses being fixed (Gauss-Newton on 3 numbers).
@@ -32,7 +23,6 @@ bool fit_dot(const StereoModel& m, const std::vector<Rigid>& poses, const std::v
   const cv::Vec3d X0 = d.X;
   constexpr double kPrior = 0.04;   // (sigma_px / sigma_prior_mm)^2 = (0.1 / 0.5)^2
   for (int pass = 0; pass < 2; ++pass) {   // the second pass without the sightings that were far off
-    std::vector<char> use(sights.size(), 1);
     for (int it = 0; it < 6; ++it) {
       cv::Matx33d A = cv::Matx33d::zeros();
       cv::Vec3d g(0, 0, 0);
@@ -248,7 +238,7 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     c.play_deg = std::max(c.play_deg, d.deg);
     c.play_mm = std::max(c.play_mm, d.mm);
   }
-  c.date = now_iso();
+  c.date = local_time("%Y-%m-%dT%H:%M:%S%z");
   if (c.rms_px > 0.6) throw CalibError("turntable-calib: dots fit only to " + std::to_string(c.rms_px) + " px rms: blurred (turn slower, or focus), the camera calibration is off, or the table does not match the disc");
   return c;
 }

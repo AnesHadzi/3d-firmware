@@ -27,8 +27,7 @@ struct PeakParams {
   // method = Steger: the ridge of the picture smoothed with this sigma in both directions, looked for across the line whatever
   // its slant. Averages the speckle of a wide or dim line better. Lines without a clear ridge use tail_level and smooth_px.
   double steger_sigma = 3.0;
-  double roi_margin_px = 100;       // scan: search only this far around where the laser plane can be (<= 0: whole line)
-  double roi_z_min_mm = 250, roi_z_max_mm = 520;   // depth (camera 0 z) the laser plane is taken from
+  double roi_margin_px = 100;       // scan: search the laser on the turntable's disc and this far around it (<= 0: whole line)
 };
 // Per line, the part of it that is searched: [lo, hi). Empty (hi <= lo): the line has no laser.
 struct LaserRoi { std::vector<int> lo, hi; };
