@@ -295,6 +295,8 @@ void near_points(Mesh& m, const Rays& r, double size, int threads) {
   m.tris.resize(n);
 }
 
+}  // namespace
+
 // Parts with fewer triangles are dropped (stray bits), and unused vertices removed.
 void drop_small_parts(Mesh& m, uint32_t least) {
   std::vector<uint32_t> parent(m.verts.size() / 3), count(parent.size()), to(parent.size(), kNone);
@@ -316,7 +318,6 @@ void drop_small_parts(Mesh& m, uint32_t least) {
   m.tris.resize(n);
   m.verts = std::move(verts);
 }
-}  // namespace
 
 Mesh surface(const Points& p, const std::vector<float>& cams, const Options& o) {
   const size_t n = p.size();
@@ -326,7 +327,7 @@ Mesh surface(const Points& p, const std::vector<float>& cams, const Options& o) 
   float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
   for (size_t i = 0; i < n; i++) {
     if (p.src[i] != 2 || !(p.w[i] > 0) || size_t(p.frame[i]) * 6 + 5 >= cams.size() || !std::isfinite(cams[size_t(p.frame[i]) * 6])) continue;
-    r.w[i] = p.w[i];
+    r.w[i] = std::sqrt(p.w[i]);   // the weights in the cloud differ up to 2500 times, how far the points scatter hardly: the root makes a better surface
     for (size_t k = 0; k < 3; k++) { low[k] = std::min(low[k], p.pos[i * 3 + k]); high[k] = std::max(high[k], p.pos[i * 3 + k]); }
   }
   if (low[0] > high[0]) return {};

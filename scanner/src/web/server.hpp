@@ -67,6 +67,9 @@ private:
   void check_expiry();
   std::shared_ptr<const CalibFile> calib();
   void go_home_after_scan();
+  void mesh_after_scan();
+  unsigned make_mesh(double cut, bool align, bool keep_reflections, bool poisson);
+  std::filesystem::path mesh_file() const { return o_.scan_dir / "mesh.bin"; }
   std::vector<std::string> cli(std::vector<std::string> args) const;
   bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                  bool off_on_failure = false);
@@ -87,6 +90,8 @@ private:
   JobRunner mesh_jobs_;            // `mesh`, beside the other jobs: it uses no hardware
   std::mutex mesh_mu_;             // guards starting it and reading its result
   std::atomic<unsigned> mesh_run_{0};   // the newest request: older ones give up
+  std::vector<std::string> mesh_args_;  // the command of the mesh that is there or being built, empty: none
+  bool mesh_due_ = false, mesh_align_ = false;   // a full scan was started: its mesh once it is over, fitted if it has tilted turns (guarded by ops_mu_)
   Network net_;
   std::mutex ops_mu_;   // held across "no job running" check + project change / job start
   bool home_due_ = false;          // a scan with tilt was started: home once it is over (guarded by ops_mu_)

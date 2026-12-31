@@ -29,6 +29,9 @@ file(GLOB mesh_srcs CONFIGURE_DEPENDS ${SCANNER_SRC}/mesh/*.cpp)
 add_library(mesh_core STATIC ${mesh_srcs})
 target_include_directories(mesh_core PUBLIC ${SCANNER_SRC})
 target_compile_options(mesh_core PRIVATE -O3)
+target_include_directories(mesh_core SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/poisson)
+# warnings inside the library's headers, which are kept as they came
+set_source_files_properties(${SCANNER_SRC}/mesh/poisson.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized;-Wno-stringop-overflow")
 find_package(Threads REQUIRED)
 target_link_libraries(mesh_core PUBLIC Threads::Threads)
 

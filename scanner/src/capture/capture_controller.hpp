@@ -34,6 +34,8 @@ public:
   PairerStats stream(const std::function<bool(StereoPair&&)>& on_pair, bool laser = false, double exposure_us = 0,
                      bool keep_laser = false);   // exposure_us 0 = cfg.exposure_us
   StereoPair snapshot(bool laser, bool led);
+  // The room light: the mean of a few pairs with laser and LED off (times of the last one). exposure_us 0 = cfg.exposure_us.
+  StereoPair laser_off(double exposure_us = 0);
   std::filesystem::path calib_pair(Session& s);
   // Laser off, LED off, pulses stopped, and latches shutdown: afterwards every capture action throws
   // CaptureError("shutting down") without switching anything on. Safe to call from another thread (signal watcher).

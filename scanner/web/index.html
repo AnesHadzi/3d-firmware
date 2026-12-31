@@ -66,14 +66,15 @@
           <button id="stlBtn" class="btn" disabled>Download STL</button>
           <button id="addScan" class="btn" title="Add a saved scan of the same object turned upside down" disabled>Add scan</button>
           <input id="addScanFile" type="file" accept=".ply" hidden>
-          <label class="row gap6" title="Points lower than this are the disc and are left out.">Disc cut <input id="cutMm" type="number" min="0" max="20" step="0.5" value="1.5"> mm</label>
+          <label class="row gap6" title="Points lower than this are the disc and are left out. The scanner itself stores nothing below 0.8 mm (drop_disc_mm).">Disc cut <input id="cutMm" type="number" min="0" max="20" step="0.5" value="1.5"> mm</label>
           <label class="row gap6" title="Use the pose measured from the dots at each station. Off: the motor angle alone."><input id="useDots" type="checkbox" checked> Dots</label>
-          <label class="row gap6" title="Fit the stations to each other by the shape of the object. Off by default: the measured poses are used."><input id="useIcp" type="checkbox"> ICP</label>
+          <label class="row gap6" title="Fit the stations to each other by the shape of the object. Auto: for scans with tilt angles, where the object can slide on the disc; when the scan has ended.">ICP <select id="useIcp"><option value="auto" selected>Auto</option><option value="on">On</option><option value="off">Off</option></select></label>
           <label class="row gap6" title="Drop points that no other station saw and that another station looked straight through: reflections and spikes. Needs two stations or more."><input id="noReflect" type="checkbox" checked> Remove reflections</label>
-          <select id="meshStyle" aria-label="Mesh surface" title="Realistic: faces come out clean and edges stay; very shallow detail (under about 0.1 mm) can disappear. Smooth: flat faces come out flat; detail under about 0.8 mm and sharp corners are a little rounder. Fine: all the detail, with the grain.">
+          <select id="meshStyle" aria-label="Mesh surface" title="Realistic: faces come out clean and edges stay; very shallow detail (under about 0.1 mm) can disappear. Smooth: flat faces come out flat; detail under about 0.8 mm and sharp corners are a little rounder. Fine: all the detail, with the grain. Clean: one closed surface through all points; clears flakes from rough sides and closes small gaps, corners can be a little rounder. The scanner builds it, so only for the scan that is on it.">
             <option value="real" selected>Realistic</option>
             <option value="smooth">Smooth</option>
             <option value="fine">Fine</option>
+            <option value="clean">Clean</option>
           </select>
           <span id="meshInfo" class="muted small push" role="status"></span>
         </div>
@@ -82,6 +83,7 @@
           <button id="nextMatch" class="btn" title="The scans fit more than one way: show the next one" disabled>Next match</button>
           <button id="removeScan" class="btn">Remove second scan</button>
         </div>
+        <div id="movedNote" class="warn-note" role="status" hidden></div>
         <div id="meshViewer" class="viewer mesh-viewer" role="group" aria-label="3D view of the mesh made from the scan. Drag to rotate, wheel to zoom, right-drag to move.">
           <div id="meshEmpty" class="viewer-empty">
             <div class="big">No mesh yet</div>
@@ -98,9 +100,11 @@
         <section class="panel pad col gap12">
           <h2>Scan</h2>
           <button id="scanBtn" class="btn big-btn primary">Scan</button>
+          <label id="tiltsRow" class="col gap6 field" hidden>Tilt angles, °<input id="scanTilts" inputmode="text" autocomplete="off" spellcheck="false" placeholder="0" aria-describedby="tiltsHint"></label>
+          <div id="tiltsHint" class="muted small" hidden></div>
           <div class="row gap6">
             <button id="poseBtn" class="btn" title="Turns the disc one step (debug)">Pose</button>
-            <button id="tiltBtn" class="btn" title="Tilts by this angle (negative: the other way); the motor keeps holding">Tilt</button>
+            <button id="tiltBtn" class="btn" title="Tilts by this angle (negative: the other way); the motor is off afterwards, so an arm that is not balanced can sink: press Home before the next tilt then">Tilt</button>
             <input id="tiltDeg" type="number" value="2" min="-90" max="90" step="1" aria-label="Tilt angle in degrees" style="width:5em">
             <span class="muted small">°</span>
             <button id="homeBtn" class="btn" title="Returns the tilt to level; also done after a scan with tilt">Home</button>
@@ -291,7 +295,7 @@
       <h1>Scanner already in use</h1>
     </div>
     <div id="inUseInfo"></div>
-    <div class="muted">Only one browser can use the scanner. This page opens the scanner by itself when the other browser closes, or after it has been unreachable for 10 seconds. A running scan goes on to its end; anything else is then stopped.</div>
+    <div class="muted">Only one browser can use the scanner. This page opens the scanner by itself when the other browser closes, or after it has been unreachable for 10 seconds. A running scan or calibration goes on to its end; anything else is then stopped.</div>
   </section>
 </div>
 

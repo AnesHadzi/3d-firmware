@@ -33,7 +33,7 @@ nlohmann::json config_to_json(const Config& c) {
                  {"min_coverage", l.min_coverage}, {"min_corners", l.min_corners},
                  {"min_images_per_cam", l.min_images_per_cam}, {"min_pairs", l.min_pairs},
                  {"outlier_factor", l.outlier_factor}};
-  j["peaks"] = {{"threshold", p.threshold}, {"min_contrast", p.min_contrast}, {"second_peak_ratio", p.second_peak_ratio},
+  j["peaks"] = {{"threshold", p.threshold}, {"laser_off_threshold", p.laser_off_threshold}, {"min_contrast", p.min_contrast}, {"second_peak_ratio", p.second_peak_ratio},
                 {"split_radius", p.split_radius}, {"far_peak_ratio", p.far_peak_ratio},
                 {"max_asymmetry", p.max_asymmetry}, {"asym_slack", p.asym_slack}, {"max_run", p.max_run},
                 {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level},
@@ -45,12 +45,12 @@ nlohmann::json config_to_json(const Config& c) {
   j["turntable"] = {{"enabled", t.enabled}, {"dots", t.dots}, {"index_every", t.index_every},
                     {"ring_radius_mm", t.ring_radius_mm}, {"ring_z_mm", t.ring_z_mm}, {"dot_radius_mm", t.dot_radius_mm},
                     {"index_radius_mm", t.index_radius_mm}, {"bevel_deg", t.bevel_deg}, {"min_contrast", t.min_contrast},
-                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"pose_min_arc_deg", t.pose_min_arc_deg}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
+                    {"exposure_us", t.exposure_us}, {"gain", t.gain}, {"crop_radius_mm", t.crop_radius_mm}, {"crop_z_min_mm", t.crop_z_min_mm}, {"drop_disc_mm", t.drop_disc_mm}, {"crop_z_max_mm", t.crop_z_max_mm}, {"disc_radius_mm", t.disc_radius_mm}, {"pose_min_arc_deg", t.pose_min_arc_deg}, {"min_dots", t.min_dots}, {"motion_margin_px", t.motion_margin_px}, {"sigma_px", t.sigma_px},
                     {"calib_min_turn_deg", t.calib_min_turn_deg}, {"calib_max_seconds", t.calib_max_seconds},
                     {"pose_frames", t.pose_frames}, {"pose_still_deg", t.pose_still_deg}, {"pose_still_mm", t.pose_still_mm}, {"pose_timeout_s", t.pose_timeout_s}};
   const MotorConfig& mo = c.motor;
   j["motor"] = {{"device", mo.device}, {"step_deg", mo.step_deg}, {"firmware", mo.firmware}, {"tilt_ratio", mo.tilt_ratio},
-                {"tilt_deg_per_s", mo.tilt_deg_per_s}, {"scan_tilts_deg", mo.scan_tilts_deg}, {"tilt_scan_cycles", mo.tilt_scan_cycles}};
+                {"tilt_deg_per_s", mo.tilt_deg_per_s}, {"tilt_min_deg", mo.tilt_min_deg}, {"tilt_max_deg", mo.tilt_max_deg}, {"scan_tilts_deg", mo.scan_tilts_deg}, {"tilt_scan_cycles", mo.tilt_scan_cycles}};
   j["web"] = {{"bench", c.web.bench}};
   return j;
 }

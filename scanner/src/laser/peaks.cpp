@@ -238,7 +238,16 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   out.pos.resize(nlines); out.value.resize(nlines); out.width.resize(nlines); out.col.resize(nlines);
   out.fwhm.resize(nlines); out.reason.resize(nlines); out.clipped.resize(nlines);
 
-  auto proc = [&](size_t idx) { return off ? uint16_t(std::max(int(on.data[idx]) - int(off->data[idx]), 0)) : on.data[idx]; };
+  // The picture without the room light, made once per frame (each camera has its own thread, and with it its own buffer).
+  static thread_local std::vector<uint16_t> without;
+  if (off) {
+    without.resize(on.data.size());
+    const uint16_t *a = on.data.data(), *b = off->data.data();
+    uint16_t* d = without.data();
+    for (size_t k = 0, all = on.data.size(); k < all; ++k) d[k] = a[k] > b[k] ? uint16_t(a[k] - b[k]) : uint16_t(0);
+  }
+  const uint16_t* const lit = off ? without.data() : on.data.data();
+  auto proc = [&](size_t idx) { return lit[idx]; };
   if (roi && (roi->lo.size() != size_t(nlines) || roi->hi.size() != size_t(nlines)))
     throw std::invalid_argument("find_peaks: laser ROI does not match the image");
   // The searched part of line i is [lo(i), hi(i)): the whole line, or what the ROI leaves.
@@ -246,7 +255,7 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   auto hi_of = [&](int i) { return roi ? std::clamp(roi->hi[size_t(i)], 0, len) : len; };
   std::vector<uint16_t> im_buf(len), raw_buf(len);
   std::vector<float> around;
-  int guess = 64;   // the background of the line before
+  int guess = off ? 0 : 64;   // the background of the line before
   // Weights of the smoothing over neighboring lines.
   const int reach = p.smooth_px > 0 ? int(std::ceil(2.5 * p.smooth_px)) : 0;
   std::vector<float> gauss(size_t(2 * reach + 1), 1.0f);
@@ -265,10 +274,10 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     };
     if (n <= 0) { no_laser(0); continue; }
     const uint16_t *im = im_buf.data(), *raw = raw_buf.data();
-    if (rows && !off) im = raw = on.data.data() + size_t(i) * w + lo;
+    if (rows) { im = lit + size_t(i) * w + lo; raw = on.data.data() + size_t(i) * w + lo; }
     else
       for (int k = 0; k < n; ++k) {
-        const size_t idx = rows ? size_t(i) * w + lo + k : size_t(lo + k) * w + i;
+        const size_t idx = size_t(lo + k) * w + i;
         raw_buf[size_t(k)] = on.data[idx]; im_buf[size_t(k)] = proc(idx);
       }
     const uint16_t peak = max_of(im, n);

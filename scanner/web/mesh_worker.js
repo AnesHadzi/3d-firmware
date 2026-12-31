@@ -5,7 +5,7 @@ import { stationsFromPoses } from './scanfile.js';
 import { findMatches, combine } from './merge.js';
 import { filter } from './filter.js';
 import { reflections } from './reflect.js';
-import { parseDeviceMesh, keptPoints, every } from './device_mesh.js';
+import { parseDeviceMesh, keptPoints, movePoints, every } from './device_mesh.js';
 
 self.onmessage = (e) => {
   try {
@@ -13,10 +13,11 @@ self.onmessage = (e) => {
     const say = (text) => self.postMessage({ progress: text });
     const cams = frameCameras(poses, rig);
     if (e.data.device) {   // the scanner has built it: only what the page draws is left to do
-      const m = parseDeviceMesh(e.data.device), kept = keptPoints(cloud, m);
-      self.postMessage({ processed: kept }, [kept.pos.buffer, kept.col.buffer]);
-      const stations = stationsFromPoses(poses), { table } = align(every(cloud, 20), cams, stations, rig.step_deg, how), draw = creased(m.verts, m.tris);
-      self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.kept, table, ms: m.ms }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
+      const m = parseDeviceMesh(e.data.device), kept = keptPoints(cloud, m), stations = stationsFromPoses(poses);
+      if (m.given) movePoints(kept.pos, kept.frame, stations, m.given.moves);
+      self.postMessage({ processed: { pos: kept.pos, col: kept.col } }, [kept.pos.buffer, kept.col.buffer]);
+      const { table, moved } = align(every(cloud, 20), cams, stations, rig.step_deg, { dots: true, given: m.given }), draw = creased(m.verts, m.tris);
+      self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.kept, table, moved, ms: m.ms }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
       return;
     }
     const t0 = performance.now();
@@ -43,7 +44,7 @@ self.onmessage = (e) => {
     say('Building the mesh…');
     const m = buildMesh(clean, allCams, opts);
     const draw = creased(m.verts, m.tris);
-    self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.points, table: a.table, matches, ms: performance.now() - t0 }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
+    self.postMessage({ verts: m.verts, tris: m.tris, draw, points: m.points, table: a.table, moved: a.moved, matches, ms: performance.now() - t0 }, [m.verts.buffer, m.tris.buffer, draw.verts.buffer, draw.normals.buffer, draw.tris.buffer]);
   } catch (err) {
     self.postMessage({ error: err.message || String(err) });
   }

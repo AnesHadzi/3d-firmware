@@ -65,4 +65,18 @@ private:
   Rigid axis_from_rig_;
   std::deque<PoseEstimate> win_;
 };
+// Can a search for the dots be believed? One picture in a hundred gets them numbered some dots (5 deg each) wrong, and nothing in the
+// picture shows it. So a search counts at once only where the motor should have put the disc; anywhere else (a gear that slipped, or
+// nothing known yet) only when kSame searches in a row say the same.
+class SearchCheck {
+public:
+  static constexpr double kNearDeg = 2.5;   // half the way to the next dot
+  static constexpr int kSame = 5;
+  explicit SearchCheck(std::optional<double> expect_deg) : expect_(expect_deg) {}
+  bool believe(double theta_deg);
+private:
+  std::optional<double> expect_;
+  double last_ = 0;
+  int same_ = 0;
+};
 }  // namespace scanner

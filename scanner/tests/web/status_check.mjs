@@ -1,6 +1,6 @@
 // Run: node tests/web/status_check.mjs
 import assert from 'node:assert/strict';
-import { scanText, scanTime, jobClock, outcome, calibrated } from '../../web/status.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, outcome, calibrated } from '../../web/status.js';
 
 const job = (name, state, log = [], more = {}) => ({ name, state, log, exit_code: state === 'done' ? 0 : 1, cancelled: false, ...more });
 const st = (j, more = {}) => ({ job: j, calib: { cameras: true, turntable: true }, ...more });
@@ -53,4 +53,22 @@ assert.equal(calibrated({ cameras: true, turntable: false, plane: true }), false
 assert.equal(calibrated(null), false);
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: true, turntable: false } }, false), 'Calibrate the turntable first');
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: false, turntable: false } }, false), 'Calibrate the cameras first');
+// the tilt angles typed for a scan; 0 is always scanned, so it may be there or not
+// The page was open before the calibration: the settings' angles appear once the tilt is calibrated.
+assert.equal(tiltsShown(false, [15, -15], null), '0');
+assert.equal(tiltsShown(true, [15, -15], null), '0, 15, -15');
+assert.equal(tiltsShown(true, [15, -15], '0'), '0');     // typed: level only
+assert.equal(tiltsShown(true, [15, -15], ''), '');       // cleared while typing
+assert.deepEqual(parseTilts('0, 20', -30, 30), { angles: [20] });
+assert.deepEqual(parseTilts(' -15 ; 0 15°', -30, 30), { angles: [-15, 15] });
+assert.deepEqual(parseTilts('', -30, 30), { angles: [] });
+assert.deepEqual(parseTilts('20, 20', -30, 30), { angles: [20] });
+assert.match(parseTilts('40', -30, 30).error, /-30.*30/);
+assert.match(parseTilts('2', -30, 30).error, /5/);
+assert.match(parseTilts('a', -30, 30).error, /number/);
+assert.match(parseTilts('5 6 7 8 9', -30, 30).error, /4/);
+
+// an angle that was left out is told with the result
+const left = job('scan', 'done', ['scan: 9 points', 'scan: NOTE 25 deg left out: the dots are not visible there', 'scan: NOTE 25 deg left out: the dots are not visible there', 'scan: NOTE 28 deg scanned at 26.5 deg: the arm came no closer']);
+assert.equal(scanText(st(left), true), 'Done · saved on this computer · 25° left out: the dots are not visible there · 28° scanned at 26.5°: the arm came no closer');
 console.log('status ok');

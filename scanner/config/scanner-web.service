@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 User=scanner
 Group=scanner
+# A scan is kept in /run (RAM): 16 M points and the pictures of 45 stations need 900 MB, the system allows a fifth of the RAM.
+# As root (+); if it fails (-) the scanner starts all the same.
+ExecStartPre=-+/usr/bin/mount -o remount,size=1500M /run
 ExecStart=/usr/bin/scanner serve --port 80
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=on-failure

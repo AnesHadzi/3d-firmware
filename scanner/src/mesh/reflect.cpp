@@ -1,5 +1,7 @@
-// Points that are not there: no other station has a point next to them and another station looked through their place.
+// Points that are not there: no other station has a point next to them and another station looked through their place; then those
+// that more cameras looked through than saw (vote).
 // The numbers and their reasons: web/reflect.js.
+#include <cmath>
 #include <unordered_map>
 #include "mesh/cells.hpp"
 #include "mesh/mesh.hpp"
@@ -26,29 +28,40 @@ V3 smallest(std::array<double, 9> a) {
   return {v[m], v[3 + m], v[6 + m]};
 }
 
-// What one camera of one station saw: per direction the nearest distance and how many points another station confirms.
-struct View {
+// A flat picture plane at a camera, facing the middle of the scan (the origin of the disc's frame).
+struct Frame {
   V3 C{}, f{}, e1{}, e2{};
-  int u0 = 0, v0 = 0, nu = 0, nv = 0;   // the bins held, with a border of one empty bin and one more to look into
-  std::vector<double> nearest;
-  std::vector<uint32_t> sure;
-  bool look(const float* p, int& u, int& v, double& d) const {
+  bool look(const float* p, double bin, int widest, int& u, int& v, double& d) const {   // direction bin and distance of a point
     const double x = p[0] - C[0], y = p[1] - C[1], z = p[2] - C[2], w = x * f[0] + y * f[1] + z * f[2];
     if (!(w > 0)) return false;
-    const double a = std::floor((x * e1[0] + y * e1[1] + z * e1[2]) / w / kBin), b = std::floor((x * e2[0] + y * e2[1] + z * e2[2]) / w / kBin);
-    if (!(std::abs(a) < kWidest && std::abs(b) < kWidest)) return false;
+    const double a = std::floor((x * e1[0] + y * e1[1] + z * e1[2]) / w / bin), b = std::floor((x * e2[0] + y * e2[1] + z * e2[2]) / w / bin);
+    if (!(std::abs(a) < widest && std::abs(b) < widest)) return false;
     u = int(a); v = int(b); d = std::sqrt(x * x + y * y + z * z);
     return true;
   }
 };
-View view_of(const V3& C, const Points& p, const std::vector<uint32_t>& members, const std::vector<uint8_t>& seen) {
-  View q;
-  q.C = C;
+Frame facing(const V3& C) {
   const auto unit = [](V3 v) { double l = std::hypot(v[0], v[1], v[2]); if (l == 0) l = 1; return V3{v[0] / l, v[1] / l, v[2] / l}; };
   const auto cross = [](const V3& a, const V3& b) { return V3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; };
+  Frame q;
+  q.C = C;
   q.f = unit({-C[0], -C[1], -C[2]});
   q.e1 = unit(cross(q.f, std::abs(q.f[2]) < 0.9 ? V3{0, 0, 1} : V3{1, 0, 0}));
   q.e2 = cross(q.f, q.e1);
+  return q;
+}
+
+// What one camera of one station saw: per direction the nearest distance and how many points another station confirms.
+struct View {
+  Frame at;
+  int u0 = 0, v0 = 0, nu = 0, nv = 0;   // the bins held, with a border of one empty bin and one more to look into
+  std::vector<double> nearest;
+  std::vector<uint32_t> sure;
+  bool look(const float* p, int& u, int& v, double& d) const { return at.look(p, kBin, kWidest, u, v, d); }
+};
+View view_of(const V3& C, const Points& p, const std::vector<uint32_t>& members, const std::vector<uint8_t>& seen) {
+  View q;
+  q.at = facing(C);
   int u, v, a = kWidest, b = -kWidest, c = kWidest, e = -kWidest;
   double d;
   for (const uint32_t i : members) if (q.look(&p.pos[size_t(i) * 3], u, v, d)) { a = std::min(a, u); b = std::max(b, u); c = std::min(c, v); e = std::max(e, v); }
@@ -128,6 +141,77 @@ template <class By> void spare(const Points& p, std::vector<uint8_t>& gone, cons
     open = std::move(rest);
   }
 }
+
+// The votes: every camera of every other station looks at the place of a point. It sees the surface there, looks through it at something
+// further away, or cannot tell. On a scan with many stations a false point nearly always has another station's point within kNear, so
+// "seen again" does not find it: between the teeth of a gear 1 point in 8 was false (45 stations, 787 points per mm2). Geometry only:
+// nothing here depends on how bright or wide the laser line is.
+constexpr double kVoteBin = 0.0008, kThrough = 0.35, kThere = 0.25;   // radians: 0.2 mm at 250 mm; mm behind the point; mm around it
+constexpr int kVoteWidest = 1024;   // bins from the middle of the picture: 39 degrees
+constexpr size_t kLeastVotes = 4;   // more than the two cameras of one station: false points of one station are no proof
+void vote(Points& p, const Poses& poses, const std::vector<int16_t>& of, int threads) {
+  const size_t n = p.size(), S = poses.stations.size(), need = std::max(kLeastVotes, S * 2 / 15);
+  if ((S - 1) * 2 < need) return;
+  std::vector<std::vector<uint32_t>> members(S);
+  for (size_t i = 0; i < n; i++) if (of[i] >= 0) members[size_t(of[i])].push_back(uint32_t(i));
+  std::vector<uint16_t> through(n), there(n);
+  std::vector<float> first, near;
+  for (size_t j = 0; j < S * 2; j++) {
+    const auto& m = members[j / 2];
+    if (m.empty()) continue;
+    const float* c = &poses.cams[size_t(p.frame[m[0]]) * 6 + (j % 2) * 3];
+    if (!(std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2]))) continue;
+    const Frame q = facing({c[0], c[1], c[2]});
+    int u, v, a = kVoteWidest, b = -kVoteWidest, g = kVoteWidest, h = -kVoteWidest;
+    double d;
+    for (const uint32_t i : m) if (q.look(&p.pos[size_t(i) * 3], kVoteBin, kVoteWidest, u, v, d)) { a = std::min(a, u); b = std::max(b, u); g = std::min(g, v); h = std::max(h, v); }
+    if (a > b) continue;
+    const int u0 = a - 2, v0 = g - 2, nu = b - a + 5, nv = h - g + 5;   // a border of two empty bins
+    first.assign(size_t(nu) * size_t(nv), INFINITY);
+    near.assign(first.size(), INFINITY);
+    const auto at = [&](int x, int y) { return size_t(x) * size_t(nv) + size_t(y); };
+    for (const uint32_t i : m) if (q.look(&p.pos[size_t(i) * 3], kVoteBin, kVoteWidest, u, v, d)) { float& f = first[at(u - u0, v - v0)]; f = std::min(f, float(d)); }
+    parallel_range(threads, size_t(nu - 2), [&](size_t x0, size_t x1) {   // the nearest in the bins around too: an edge close by protects the point
+      for (int x = int(x0) + 1; x <= int(x1); x++) for (int y = 1; y < nv - 1; y++) {
+        float f = INFINITY;
+        for (int s = -1; s <= 1; s++) for (int t = -1; t <= 1; t++) f = std::min(f, first[at(x + s, y + t)]);
+        near[at(x, y)] = f;
+      }
+    });
+    // Every point is looked up in every view, so this loop is most of the work: in blocks, plain float, no branches in the first part
+    // and no square root, so that the compiler uses vector instructions.
+    const float cx = c[0], cy = c[1], cz = c[2], big = kVoteWidest;
+    float A[3], G[3], F[3];
+    for (size_t k = 0; k < 3; k++) { A[k] = float(q.e1[k] / kVoteBin); G[k] = float(q.e2[k] / kVoteBin); F[k] = float(q.f[k]); }
+    parallel_range(threads, n, [&](size_t i0, size_t i1) {
+      constexpr size_t kBlock = 256;
+      int us[kBlock], vs[kBlock];
+      float rr[kBlock];
+      for (size_t s = i0; s < i1; s += kBlock) {
+        const size_t m = std::min(kBlock, i1 - s);
+        const float* o = &p.pos[s * 3];
+        for (size_t k = 0; k < m; k++) {
+          const float x = o[k * 3] - cx, y = o[k * 3 + 1] - cy, z = o[k * 3 + 2] - cz, w = x * F[0] + y * F[1] + z * F[2];
+          float e = (x * A[0] + y * A[1] + z * A[2]) / w + big, h = (x * G[0] + y * G[1] + z * G[2]) / w + big;   // + big: cutting off then rounds down
+          e = e > 0 && w > 0 ? e : 0; h = h > 0 ? h : 0;
+          us[k] = int(e < 2 * big ? e : 0); vs[k] = int(h < 2 * big ? h : 0);
+          rr[k] = x * x + y * y + z * z;
+        }
+        for (size_t k = 0; k < m; k++) {
+          const int x = us[k] - kVoteWidest - u0, y = vs[k] - kVoteWidest - v0;
+          if (x < 0 || y < 0 || x >= nu || y >= nv || us[k] == 0 || vs[k] == 0) continue;
+          const float f = near[at(x, y)], back = f - float(kThrough), lo = f - float(kThere), hi = f + float(kThere);
+          const size_t i = s + k;
+          if (!(f < INFINITY) || of[i] < 0 || size_t(of[i]) == j / 2) continue;
+          if (back * back > rr[k]) through[i]++; else if (lo * lo < rr[k] && rr[k] < hi * hi) there[i]++;
+        }
+      }
+    });
+  }
+  std::vector<uint8_t> keep(n);
+  for (size_t i = 0; i < n; i++) keep[i] = through[i] < need || through[i] <= there[i];
+  keep_only(p, keep, threads);
+}
 }  // namespace
 
 void drop_reflections(Points& p, const Poses& poses, int threads) {
@@ -201,5 +285,9 @@ void drop_reflections(Points& p, const Poses& poses, int threads) {
   spare(p, gone, proof, threads, [&](uint32_t i) { return seen[i] ? 0u : uint32_t(of[i] + 1); });
   for (auto& g : gone) g = !g;
   keep_only(p, gone, threads);
+  size_t left = 0;
+  for (size_t i = 0; i < n; i++) if (gone[i]) of[left++] = of[i];
+  of.resize(left);
+  vote(p, poses, of, threads);
 }
 }  // namespace scanner::mesh

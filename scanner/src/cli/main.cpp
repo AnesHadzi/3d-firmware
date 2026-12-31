@@ -69,12 +69,15 @@ int main(int argc, char** argv) {
   full->add_option("--out", full_out, "Output directory (use RAM)")->capture_default_str();
   full->add_option("--pose", full_pose, "Pose file, rewritten at every station")->capture_default_str();
 
+  std::vector<double> full_tilts;
+  auto* o_tilts = full->add_option("--tilts", full_tilts, "Also a full turn at each of these tilt angles, e.g. 20,-15 (default: motor.scan_tilts_deg; 0: level only)")->delimiter(',');
+
   double move_deg = 0;
   auto* move_cmd = app.add_subcommand("move", "Turn the disc by this many degrees (motor board on USB)");
   move_cmd->add_option("deg", move_deg, "Relative angle in degrees")->required()->check(CLI::Range(-360.0, 360.0));
 
   double tilt_deg = 0, tilt_ratio = 0, tilt_speed = 0;
-  auto* tilt_cmd = app.add_subcommand("tilt", "Tilt by this many degrees (second motor on the motor board); it keeps holding");
+  auto* tilt_cmd = app.add_subcommand("tilt", "Tilt by this many degrees (second motor on the motor board); the motor is off afterwards");
   auto* o_tilt_deg = tilt_cmd->add_option("deg", tilt_deg, "Relative angle in degrees")->check(CLI::Range(-90.0, 90.0));
   bool tilt_home = false;
   tilt_cmd->add_flag("--home", tilt_home, "Return to level (dots, counted steps if they are out of view)")->excludes(o_tilt_deg);
@@ -95,6 +98,8 @@ int main(int argc, char** argv) {
   mesh_cmd->add_option("--scan", mesh_scan, "Scan directory")->capture_default_str();
   mesh_cmd->add_option("--out", mesh_out, "File to write")->required();
   mesh_cmd->add_option("--cut", mesh_opt.cut, "Points lower than this (mm) are the disc")->capture_default_str()->check(CLI::Range(0.0, 100.0));
+  mesh_cmd->add_flag("--align", mesh_opt.align, "Fit the stations to each other by the shape of the object first (ICP)");
+  mesh_cmd->add_flag("--poisson", mesh_opt.poisson, "One closed, smooth surface through all points (screened Poisson), cut back to where points are");
   mesh_cmd->add_flag("--keep-reflections", mesh_all, "Do not look for reflections");
   mesh_cmd->add_option("--threads", mesh_opt.threads, "Processor cores to use")->capture_default_str()->check(CLI::Range(1, 64));
   ServeOptions serve_opt;
@@ -164,7 +169,15 @@ int main(int argc, char** argv) {
     if (pose_cmd->parsed()) return run_pose(cfg, pose_out);
     if (scan->parsed()) return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file);
     if (mesh_cmd->parsed()) { mesh_opt.scan = mesh_scan; mesh_opt.out = mesh_out; mesh_opt.reflections = !mesh_all; return run_mesh(cfg, mesh_opt); }
-    if (full->parsed()) return run_scan(cfg, full_out, full_pose);
+    if (full->parsed()) {
+      Config scan_cfg = cfg;
+      if (o_tilts->count()) {
+        std::erase(full_tilts, 0.0);
+        scan_cfg.motor.scan_tilts_deg = full_tilts;
+        if (const std::string e = scan_tilts_error(scan_cfg.motor); !e.empty()) { std::cerr << "scanner: scan: " << e << "\n"; return kExitUsage; }
+      }
+      return run_scan(scan_cfg, full_out, full_pose);
+    }
     if (move_cmd->parsed()) return run_move(cfg, move_deg);
     if (tilt_cmd->parsed() && tilt_home) return run_tilt_home(cfg);
     if (tilt_cmd->parsed() && !o_tilt_deg->count()) { std::cerr << "scanner: tilt: give an angle or --home\n"; return kExitUsage; }

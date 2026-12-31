@@ -42,3 +42,16 @@ TEST(ScanLoop, TiltsBeforeEveryFurtherTurn) {
   EXPECT_EQ(scan_loop(2, s, 3), 5);
   EXPECT_EQ(log, "p0 s0 m0 p1 s1 m1 d0 ");   // the level turn is complete
 }
+
+TEST(ScanLoop, AnAngleCanBeSkippedAndTheRestLeftOut) {
+  std::string log;
+  auto step = [&](char c) { return [&log, c](int k) { log += c + std::to_string(k) + " "; return 0; }; };
+  StationSteps s{step('p'), step('s'), step('m')};
+  s.tilt = [&](int t) { return t == 1 ? kSkipTurn : 0; };
+  EXPECT_EQ(scan_loop(1, s, 3), 0);
+  EXPECT_EQ(log, "p0 s0 m0 p2 s2 m2 ");
+  log.clear();
+  s.tilt = [&](int) { return kEndScan; };
+  EXPECT_EQ(scan_loop(1, s, 3), 0);   // what was scanned so far is a good scan
+  EXPECT_EQ(log, "p0 s0 m0 ");
+}

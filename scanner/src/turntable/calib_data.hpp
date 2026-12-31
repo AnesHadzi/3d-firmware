@@ -9,7 +9,7 @@ namespace scanner {
 // The line the tilt arm turns about, in the rig frame: the point p on it nearest the origin, the direction u.
 struct TiltAxis {
   cv::Vec3d p{0, 0, 0}, u{1, 0, 0};
-  double scale = 1;         // turned / commanded angle
+  double scale = 1;         // turned / commanded angle, for the log only: the dots measure the angle
   double residual_mm = 0;   // the largest dot error of the tilt calibration
 };
 // What the turntable calibration stores in calib.json ("turntable").

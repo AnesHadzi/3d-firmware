@@ -218,6 +218,7 @@ Server::Server(ServerOptions o)
       if (stopping_) break;
       g.unlock();
       check_expiry();
+      mesh_after_scan();   // first: the home job takes the place of the scan
       go_home_after_scan();
       g.lock();
     }
@@ -247,7 +248,10 @@ std::vector<std::string> Server::cli(std::vector<std::string> args) const {
 
 void Server::check_expiry() {
   if (!lock_.release_if_expired() || !jobs_.running()) return;
-  if (full_scan_ && jobs_.status().name == "scan") return;   // ends by itself: it goes on without its page, and whoever opens the page next can stop it
+  // These end by themselves: they go on without their page (a locked phone, a browser tab in the background, a gap in the Wi-Fi),
+  // and whoever opens the page next can stop them.
+  const std::string job = jobs_.status().name;
+  if ((full_scan_ && job == "scan") || job == "calib-turntable" || job == "calib-run") return;
   jobs_.cancel();   // the owner went away mid-job
 }
 
@@ -263,6 +267,35 @@ std::shared_ptr<const CalibFile> Server::calib() {
     try { calib_ = std::make_shared<const CalibFile>(load_calib(f)); } catch (const std::exception&) { calib_ = nullptr; }
   }
   return calib_;
+}
+
+// The mesh of the scan with these settings: the one being built or already there, else a new one. With mesh_mu_ held.
+unsigned Server::make_mesh(double cut, bool align, bool keep_reflections, bool poisson) {
+  std::vector<std::string> args{"mesh", "--scan", o_.scan_dir.string(), "--out", mesh_file().string(), "--cut", num(cut)};
+  if (align) args.push_back("--align");
+  if (keep_reflections) args.push_back("--keep-reflections");
+  if (poisson) args.push_back("--poisson");
+  if (args == mesh_args_) return mesh_run_;
+  ++mesh_run_;
+  mesh_jobs_.cancel();
+  std::error_code ec;
+  fs::remove(mesh_file(), ec);
+  mesh_args_.clear();
+  if (!mesh_jobs_.start("mesh", {cli(args)})) throw ProjectError(409, "the mesh is being built");
+  mesh_args_ = args;
+  return mesh_run_;
+}
+
+// A full scan that has ended well gets its mesh at once, with the page's usual settings: it is there when a page asks for it.
+void Server::mesh_after_scan() {
+  std::lock_guard<std::mutex> ops(ops_mu_);
+  const JobStatus job = jobs_.status();
+  if (!mesh_due_ || (job.name == "scan" && jobs_.running())) return;
+  mesh_due_ = false;
+  if (job.name != "scan" || job.state != JobState::Done || !scan_file_info(o_.scan_dir / "scan.ply")) return;
+  std::lock_guard<std::mutex> g(mesh_mu_);
+  if (!mesh_args_.empty()) return;   // a page was faster
+  try { make_mesh(1.5, mesh_align_, false, false); } catch (const std::exception& e) { std::fprintf(stderr, "scanner: mesh after the scan: %s\n", e.what()); }
 }
 
 // Once a scan with tilt is over, however it ended, the arm returns to level.
@@ -382,6 +415,7 @@ void Server::routes() {
     if (const auto sf = scan_file_info(o_.scan_dir / "scan.ply")) j["scan"] = {{"points", sf->points}, {"id", scan_id_.load()}, {"record_bytes", kPlyVertexBytes}};   // record: x y z float first, rgb last 3 bytes
     else j["scan"] = nullptr;
     j["motor"] = fs::exists(o_.cfg.motor.device);
+    j["tilt"] = {{"min_deg", o_.cfg.motor.tilt_min_deg}, {"max_deg", o_.cfg.motor.tilt_max_deg}, {"scan_deg", o_.cfg.motor.scan_tilts_deg}};
     if (jobs_.status().name == "home") {   // how the scan before it ended
       std::lock_guard<std::mutex> g(last_scan_mu_);
       j["last_scan"] = last_scan_.name.empty() ? json(nullptr) : job_json(last_scan_);
@@ -390,18 +424,37 @@ void Server::routes() {
     else j["pose"] = nullptr;
     const auto c = calib();
     j["calib"] = {{"cameras", c != nullptr}, {"turntable", c && c->turntable},
+                  {"tilt", c && c->turntable && c->turntable->tilt_axis},
                   {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
     send_json(res, j);
   });
 
   // Scan: with the motor board `scan` (a full turn: pose, scan-pose and move at every station), without it one pose
   // measurement and then scan-pose until Stop.
-  s.Post("/api/scan", owner_only([this](const Request&, Response& res) {
+  // {"tilts": [20, -15]}: also a full turn at each of these angles (without the key: motor.scan_tilts_deg).
+  s.Post("/api/scan", owner_only([this](const Request& req, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
+    MotorConfig motor = o_.cfg.motor;
+    const json body = body_json(req);
+    if (body.contains("tilts")) {
+      const json& t = body["tilts"];
+      motor.scan_tilts_deg.clear();
+      if (!t.is_array()) throw ProjectError(400, "tilts must be a list of angles");
+      for (const json& a : t) {
+        if (!a.is_number()) throw ProjectError(400, "tilts must be a list of angles");
+        if (a.get<double>() != 0) motor.scan_tilts_deg.push_back(a.get<double>());
+      }
+      if (const std::string e = scan_tilts_error(motor); !e.empty()) throw ProjectError(400, e);
+    }
+    const bool tilts = !motor.scan_tilts_deg.empty(), with_motor = fs::exists(o_.cfg.motor.device);
+    const auto c = calib();
+    if (tilts && with_motor && !(c && c->turntable && c->turntable->tilt_axis))
+      throw ProjectError(409, "the tilt is not calibrated: run the turntable calibration first, it covers all angles");
     {
       std::lock_guard<std::mutex> g(mesh_mu_);   // the scan gets the whole processor
       ++mesh_run_;
+      mesh_args_.clear();
       mesh_jobs_.cancel();
     }
     // One scan replaces the previous one; it lives in RAM only.
@@ -410,8 +463,18 @@ void Server::routes() {
     fs::create_directories(o_.scan_dir, ec);
     ++scan_id_;
     const std::string out = o_.scan_dir.string(), pose = pose_file().string();
-    full_scan_ = fs::exists(o_.cfg.motor.device);
-    if (full_scan_) home_due_ = start_job(res, "scan", {cli({"scan", "--out", out, "--pose", pose})}, true) && !o_.cfg.motor.scan_tilts_deg.empty();
+    full_scan_ = with_motor;
+    if (full_scan_) {
+      std::vector<std::string> args{"scan", "--out", out, "--pose", pose};
+      if (tilts || body.contains("tilts")) {
+        std::string list;
+        for (double a : motor.scan_tilts_deg) list += (list.empty() ? "" : ",") + num(a);
+        args.push_back("--tilts=" + (list.empty() ? "0" : list));   // one word: a list may begin with a minus
+      }
+      mesh_due_ = start_job(res, "scan", {cli(args)}, true);
+      home_due_ = mesh_due_ && tilts;
+      mesh_align_ = tilts;
+    }
     else start_job(res, "scan", {cli({"pose", "--out", pose}), cli({"scan-pose", "--out", out, "--pose", pose})}, true);   // no motor: until Stop
   }));
   // Turns the disc one step (debug). The job is named "pose" after its button.
@@ -421,7 +484,7 @@ void Server::routes() {
     if (!fs::exists(o_.cfg.motor.device)) throw ProjectError(409, "the motor board is not connected");
     start_job(res, "pose", {cli({"move", num(o_.cfg.motor.step_deg)})});
   }));
-  // Tilts by the given angle (positive or negative); the motor keeps holding.
+  // Tilts by the given angle (positive or negative); the motor is off afterwards.
   s.Post("/api/tilt", owner_only([this](const Request& req, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
     require_no_job();
@@ -479,39 +542,35 @@ void Server::routes() {
       send_error(res, 404, "no turntable calibration");
     }
   });
-  // Builds the mesh of the scan here and answers with it (web/device_mesh.js reads the file). Takes seconds; a newer request or scan ends it.
+  // The mesh of the scan (web/device_mesh.js reads the file): the one made after the scan, or a new one with other settings. Building takes
+  // up to half a minute; a request with other settings or a scan ends it.
   s.Post("/api/scan/mesh", owner_only([this](const Request& req, Response& res) {
     const json body = body_json(req);
     const double cut = body.contains("cut") && body["cut"].is_number() ? body["cut"].get<double>() : 1.5;
     if (!(cut >= 0 && cut <= 100)) throw ProjectError(400, "cut must be 0..100 mm");
     const bool keep = body.contains("reflections") && body["reflections"].is_boolean() && !body["reflections"].get<bool>();
+    const bool align = body.contains("align") && body["align"].is_boolean() && body["align"].get<bool>();
+    const bool poisson = body.contains("poisson") && body["poisson"].is_boolean() && body["poisson"].get<bool>();
     unsigned run;
-    fs::path out;
     {
       std::lock_guard<std::mutex> g(mesh_mu_);
       const std::string job = jobs_.status().name;
       if (jobs_.running() && (job == "scan" || job == "pose")) throw ProjectError(409, "a scan is running");
       if (!scan_file_info(o_.scan_dir / "scan.ply")) throw ProjectError(404, "no scan");
-      run = ++mesh_run_;
-      out = o_.scan_dir / ("mesh-" + std::to_string(run) + ".bin");
-      mesh_jobs_.cancel();
-      std::vector<std::string> args{"mesh", "--scan", o_.scan_dir.string(), "--out", out.string(), "--cut", num(cut)};
-      if (keep) args.push_back("--keep-reflections");
-      if (!mesh_jobs_.start("mesh", {cli(args)})) throw ProjectError(409, "the mesh is being built");
+      run = make_mesh(cut, align, keep, poisson);
     }
     while (run == mesh_run_ && mesh_jobs_.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     auto file = std::make_shared<std::ifstream>();
     std::uintmax_t size = 0;
-    std::error_code ec;
     {
       std::lock_guard<std::mutex> g(mesh_mu_);
-      if (run != mesh_run_) { fs::remove(out, ec); throw ProjectError(409, "a newer mesh was asked for"); }
+      if (run != mesh_run_) throw ProjectError(409, "a newer mesh was asked for");
       const JobStatus st = mesh_jobs_.status();
-      if (st.state != JobState::Done) { fs::remove(out, ec); throw ProjectError(500, st.log.empty() ? "the mesh could not be built" : st.log.back()); }
-      size = fs::file_size(out, ec);
-      file->open(out, std::ios::binary);
-      if (ec || !size || !*file) throw ProjectError(500, "the mesh could not be read");
-      fs::remove(out, ec);   // the open file stays readable
+      if (st.state != JobState::Done) { mesh_args_.clear(); throw ProjectError(500, st.log.empty() ? "the mesh could not be built" : st.log.back()); }
+      std::error_code ec;
+      size = fs::file_size(mesh_file(), ec);
+      file->open(mesh_file(), std::ios::binary);   // stays readable when a newer mesh replaces it
+      if (ec || !size || !*file) { mesh_args_.clear(); throw ProjectError(500, "the mesh could not be read"); }
     }
     send_file(res, file, 0, size);
   }));

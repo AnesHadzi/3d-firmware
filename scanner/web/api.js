@@ -18,9 +18,10 @@ class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
-async function send(method, path, body) {
+async function send(method, path, body, timeoutMs = 0) {   // timeoutMs 0: waits as long as the browser does
   const headers = { 'X-Client-Id': clientId };
   const init = { method, headers };
+  if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs);
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -82,7 +83,9 @@ export function saveBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-// Polls /api/status once per second (next poll starts after the previous one ends).
+// Polls /api/status once per second (next poll starts after the previous one ends). A request that hangs is given up after
+// STATUS_TIMEOUT_MS and asked again: the scanner takes a page it does not hear from for 10 s as gone.
+const STATUS_TIMEOUT_MS = 4000;
 export function startPolling(onStatus, onError, intervalMs = 1000) {
   let timer = null;
   let latest = 0;   // newest request started
@@ -90,7 +93,7 @@ export function startPolling(onStatus, onError, intervalMs = 1000) {
   async function tick() {
     const seq = ++latest;
     try {
-      const st = await get('/api/status');
+      const st = await (await send('GET', '/api/status', undefined, STATUS_TIMEOUT_MS)).json();
       if (seq > applied) { applied = seq; onStatus(st); } // drop out-of-order responses
     } catch (e) { if (seq > applied) onError(e); }
     if (seq === latest) { clearTimeout(timer); timer = setTimeout(tick, intervalMs); }

@@ -9,8 +9,25 @@ export const calibrated = (calib) => !!(calib && calib.cameras && calib.turntabl
 // How a scan ended. The scan is in the scanner's memory only, until the next scan or power off: say so until it is saved.
 export function outcome(job, saved) {
   const log = job.log || [], kept = saved ? 'saved on this computer' : 'not saved yet: press Save scan to keep it on this computer';
-  if (job.state === 'done') return 'Done · ' + kept;
+  // A tilt angle that was left out, or came out different.
+  const notes = [...new Set(log.filter((l) => l.startsWith('scan: NOTE ')).map((l) => l.slice(11)))].join(' · ');
+  if (job.state === 'done') return 'Done · ' + kept + (notes ? ' · ' + notes.replace(/(-?[\d.]+) deg/g, '$1°') : '');
   return (job.cancelled ? 'Stopped · ' + kept : 'Failed (exit code ' + job.exit_code + ')') + because(log);
+}
+
+// What the tilt box shows: what the user typed, else the settings' angles. Only level until the tilt is calibrated, and the
+// settings' angles as soon as it is, also when the page was open all along.
+export const tiltsShown = (can, scanDeg, typed) => !can ? '0' : typed != null ? typed : [0, ...scanDeg].join(', ');
+
+// The tilt angles typed for a scan ('0, 20') -> { angles } or { error }. Level is always scanned: a 0 says nothing new.
+export function parseTilts(text, min, max) {
+  const words = text.replace(/°/g, ' ').split(/[\s,;]+/).filter(Boolean), all = words.map(Number);
+  if (all.some((a) => !Number.isFinite(a))) return { error: 'The tilt angles must be numbers, for example 0, 20' };
+  const angles = [...new Set(all.filter((a) => a !== 0))];
+  if (angles.some((a) => a < min || a > max)) return { error: 'The tilt angles must be from ' + min + '° to ' + max + '°' };
+  if (angles.some((a) => Math.abs(a) < 5)) return { error: 'A tilt angle must be at least 5°' };
+  if (angles.length > 4) return { error: 'At most 4 tilt angles besides level' };
+  return { angles };
 }
 
 // Seconds a job has been running, between the scanner's answers too. Counts from the scanner's own elapsed_s, so the two

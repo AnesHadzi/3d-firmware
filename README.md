@@ -8,6 +8,7 @@ Everything that runs on the scanner's Raspberry Pi 5.
 | `os/` | Pi 5 SD image (pi-gen in Docker): IMX296 cameras, PWM trigger, the `scanner` .deb preinstalled. See `os/README.md` | In use |
 | `scanner/` | The `scanner` device program (C++20): calibration, scan, mesh and the web UI. See `scanner/README.md` | In use |
 | `pico/` | SKR Pico wiring and setup (the firmware is in `scanner/pico/`) | Turntable in use; the tilt arm needs mechanical tuning |
+| `docs/plans/` | What is planned and done next: `mesh-precision.md`, `reliable-dots.md` | |
 | `docs/research/` | Notes behind the design: cameras, trigger, triangulation, dots, camera drift | |
 
 ## Quick start

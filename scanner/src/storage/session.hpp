@@ -22,7 +22,9 @@ private:
 };
 void write_png16(const std::filesystem::path& file, const Image16& img);   // values unchanged (0..1023)
 // <dir>/<stem>_cam0.png and _cam1.png (dir is made if needed). Test record: the pictures the dots were found in.
-void write_stereo_png16(const std::filesystem::path& dir, const std::string& stem, const StereoPair& p);
+// Throws, and writes nothing, when less than keep_free_gb is free: the scan needs that space more.
+void write_stereo_png16(const std::filesystem::path& dir, const std::string& stem, const StereoPair& p, double keep_free_gb = 0);
+inline constexpr double kKeepForScanGb = 0.12;   // for the pictures of a scan: room for the last points, the mesh and the pose of Home
 Image16 read_png16(const std::filesystem::path& file);
 double free_space_gb(const std::filesystem::path& p);
 }

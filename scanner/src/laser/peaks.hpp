@@ -10,7 +10,11 @@ enum class PeakMethod { Centroid, Gauss3, Auto, Steger };
 enum class LineAxis { Rows, Cols };
 // Defaults = laserline.py find_peaks defaults, intensity thresholds x4 for 10-bit.
 struct PeakParams {
-  double threshold = 160; double min_contrast = 2.0; double second_peak_ratio = 0.5; int split_radius = 40;
+  double threshold = 160;           // counts of the raw picture, black level (about 60) and room light included
+  // scan: the room light is taken away first (a picture of the station with the laser off, at the scan's exposure), and a line must
+  // stand this many counts above it, instead of `threshold`. 0: no such picture, `threshold` on the raw one.
+  double laser_off_threshold = 30;
+  double min_contrast = 2.0; double second_peak_ratio = 0.5; int split_radius = 40;
   double far_peak_ratio = 0.8; double max_asymmetry = 2.0; double asym_slack = 0.15; int max_run = 40;
   PeakMethod method = PeakMethod::Centroid; double auto_fwhm = 4.0;
   int sat_level = 1023;            // <= 0 disables the clipping check

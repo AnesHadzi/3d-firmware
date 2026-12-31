@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include "calib/calib_file.hpp"
@@ -21,6 +22,7 @@
 #include "turntable/track_config.hpp"
 #include "turntable/pose_measure.hpp"
 #include "turntable/rigid.hpp"
+#include "turntable/tilt_home.hpp"
 namespace scanner {
 namespace {
 constexpr double kSearchSeconds = 8;   // the whole-image search, before the search from the motor position
@@ -40,6 +42,15 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
     std::cerr << "scanner: scan: no turntable calibration (run turntable-calib)\n";
     return kExitNoCalib;
   }
+  // Every station is measured with the dots, all six values: the disc may turn, lean and shift any way. The motors only
+  // say where to look. The calibrated axes say where to look when the arm has tilted, and whether something moved.
+  const std::optional<Machine> machine = machine_from(*calib.turntable);
+  const bool knows_arm = machine && machine->tilt;
+  const std::vector<double>& tilts = cfg.motor.scan_tilts_deg;
+  if (!tilts.empty() && !knows_arm) {
+    std::cerr << "scanner: scan: the tilt is not calibrated: run the turntable calibration (it covers all angles), or scan without tilt\n";
+    return kExitNoCalib;
+  }
   if (ensure_firmware(cfg.motor.device, cfg.motor.firmware)) std::printf("move: motor board firmware updated\n");
   MotorBoard board(cfg.motor.device);
   board.command("PING", 2s);   // fail before the cameras open
@@ -50,23 +61,27 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
   }
   const int stations = int(std::lround(360.0 / cfg.motor.step_deg));
   const double step = 360.0 / stations;
-  const int turns = 1 + int(cfg.motor.scan_tilts_deg.size());   // level, then one per tilt angle
+  const int turns = 1 + int(tilts.size());   // level, then one per tilt angle
   int result = kExitFail;
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) {
     const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
     const cv::Vec2d offset = calib.turntable->center_offset_mm;
-    // Every station is measured with the dots, all six values: the disc may turn, lean and shift any way. The motors only
-    // say where to look. The calibrated axes say where to look when the arm has tilted, and whether something moved.
-    const std::optional<Machine> machine = machine_from(*calib.turntable);
     const SolveParams solve = track_params_from(cfg.turntable).solve;
-    if (!machine || (turns > 1 && !machine->tilt))
-      std::printf("scan: WARNING the calibration has no %s: run the turntable calibration to have the pose checked against it\n",
-                  machine ? "tilt axis" : "turntable axes");
+    if (!machine)
+      std::printf("scan: WARNING the calibration has no turntable axes: run the turntable calibration to have the pose checked against it\n");
+    std::vector<std::string> notes;   // what was left out or came out different, told again at the end
+    auto note = [&](const char* format, auto... v) {
+      char b[160];
+      std::snprintf(b, sizeof b, format, v...);
+      notes.push_back(b);
+      std::printf("scan: NOTE %s\n", b);
+      std::fflush(stdout);
+    };
     std::optional<Rigid> first;
     Rigid last;                 // the pose of the station before
     double theta_first = 0;     // station 1's turn: a full turn ends there again
-    // A tilted turn: the axis as it then stands.
-    Rigid turn_axis = axis_from_rig, turn_start;
+    double arm_now = 0;         // the arm's angle, from the dots
+    Rigid turn_axis = axis_from_rig, turn_start;   // the axis as it stands with the arm there
     // Measures station k. start: where the disc should be (nullptr: search the whole image); theta: about its turn;
     // arm_deg: about the arm's angle.
     auto measure_station = [&](int k, const Rigid* start, double theta, double arm_deg) {
@@ -89,8 +104,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
       std::printf("station %d: turn %.3f deg, lean %.3f deg (x %.3f, y %.3f), shift %.3f %.3f %.3f mm\n", k + 1, a.theta_deg, a.tilt_deg,
                   a.tilt_x_deg, a.tilt_y_deg, a.shift_mm[0], a.shift_mm[1], a.shift_mm[2]);
       if (k > 0 && std::abs(std::remainder(a.theta_deg - theta, 360.0)) > 2)
-        std::printf("scan: WARNING station %d: the disc is %.1f deg from where the motor should have turned it\n", k + 1,
-                    std::remainder(a.theta_deg - theta, 360.0));
+        note("position %d: the disc is %.1f deg from where the motor should have turned it", k + 1, std::remainder(a.theta_deg - theta, 360.0));
       if (machine && (k < stations || machine->tilt)) {
         const std::string w = machine_check(turn_cam1(calib.model, read_cam1_turn(pose_file)), calib.turntable->table, dots, *machine, a.theta_deg, arm_deg, *pose, solve);
         if (!w.empty()) std::printf("scan: WARNING station %d: %s\n", k + 1, w.c_str());
@@ -101,7 +115,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
     const std::filesystem::path turn_check = out_dir / "turn_check.json";
     // A turntable that moved since its calibration: stop before a scan that would come out wrong.
     auto moved_since_calibration = [&](const Rigid& pose) {
-      const cv::Vec3d shift = axis_pose(axis_from_rig, pose).shift_mm;
+      const cv::Vec3d shift = axis_pose(axis_from_rig, knows_arm ? without_tilt(*machine, pose) : pose).shift_mm;
       if (!disc_off_its_axis(offset, shift)) return false;
       std::cerr << "scanner: scan: the turntable has moved since its calibration (disc center " << std::lround(std::hypot(shift[0], shift[1]))
                 << " mm from the axis, calibrated " << std::lround(cv::norm(offset)) << " mm): run the turntable calibration again\n";
@@ -116,42 +130,52 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
       const bool tilted = k >= stations;
       if (tilted && i == 0) return int(kExitOk);   // measured when the arm got there
       if (k > 0) {
-        const double arm_deg = tilted ? cfg.motor.scan_tilts_deg[size_t(k / stations - 1)] : 0.0;
-        const Rigid start = turned_pose(tilted ? turn_axis : axis_from_rig, last, -step);
-        return measure_station(k, &start, theta_first - i * step, arm_deg);
+        const Rigid start = turned_pose(turn_axis, last, -step);
+        return measure_station(k, &start, theta_first - i * step, arm_now);
       }
-      if (const int r = measure_station(0, nullptr, 0, 0)) return r;
+      if (const int r = measure_station(0, nullptr, 0, arm_now)) return r;
       first = last;
       theta_first = axis_pose(axis_from_rig, *first).theta_deg;
       if (moved_since_calibration(*first)) return int(kExitFail);
-      // The tilted turns count from level, which the dots know: the step count is set right, or the scan stops.
-      if (turns > 1) {
-        const double off = axis_pose(axis_from_rig, *first).tilt_deg;
-        if (off > 1) {
-          std::cerr << "scanner: scan: the arm is not level (" << std::lround(off) << " deg): press Home, then scan\n";
-          return int(kExitFail);
-        }
-        set_tilt_position(cfg, 0);
-      }
       return int(kExitOk);
     };
-    // The arm to the next angle and the dots there: where the disc is now says where the turn axis is now. The turntable
-    // has made a full turn and stands as at station 1.
+    // The arm to `target` and the dots there, corrected if it is off by more than `tolerance`. measure: the disc's pose.
+    auto reach = [&](double target, double tolerance, const std::function<std::optional<Rigid>()>& measure) {
+      return reach_tilt(target, arm_now, [&](double t) { tilt_to(board, cfg, t); },
+                        [&]() -> std::optional<double> {
+                          const auto pose = measure();
+                          if (!pose) return std::nullopt;
+                          const double a = arm_angle(*machine, *pose);
+                          std::printf("tilt: the arm is at %.1f deg (%.1f asked)\n", a, target);
+                          std::fflush(stdout);
+                          return a;
+                        },
+                        [&](double a) { set_tilt_position(cfg, a); }, tolerance);
+    };
+    // The arm to the next angle: where the disc is now says where the turn axis is now. The turntable has made a full turn
+    // and stands as at station 1. An angle that cannot be scanned does not spoil what is there: it is left out.
     s.tilt = [&](int turn) {
-      const double angle = cfg.motor.scan_tilts_deg[size_t(turn - 1)];
-      tilt_to(board, cfg, angle);
-      std::optional<Rigid> start;
-      if (machine && machine->tilt) start = machine_pose(*machine, theta_first, angle * machine->tilt->scale);
-      if (const int r = measure_station(turn * stations, start ? &*start : nullptr, theta_first, angle * (start ? machine->tilt->scale : 1.0)))
-        return r;
-      const double got = tilt_between(*first, last), want = std::abs(angle);
-      std::printf("tilt: the disc is %.1f deg from level (%.1f asked)\n", got, want);
+      using End = TiltReach::End;
+      const double angle = tilts[size_t(turn - 1)], from = arm_now;
+      std::printf("tilt: to %.1f deg\n", angle);
       std::fflush(stdout);
-      if (std::abs(got - want) > 3) {
-        std::cerr << "scanner: scan: the arm did not tilt as asked (" << std::lround(got) << " deg instead of " << std::lround(want)
-                  << "): check the tilt motor and motor.tilt_ratio\n";
-        return int(kExitFail);
+      const Rigid start = machine_pose(*machine, theta_first, angle);
+      const TiltReach r = reach(angle, scan_tilt_tolerance(angle, cfg.motor.tilt_min_deg, cfg.motor.tilt_max_deg), [&]() -> std::optional<Rigid> {
+        if (measure_station(turn * stations, &start, theta_first, angle)) return std::nullopt;
+        return last;
+      });
+      if (r.end == End::NoDots) {
+        note("%g deg left out: the dots are not visible there", angle);
+        tilt_to(board, cfg, from);
+        return kSkipTurn;
       }
+      if (r.end == End::Blocked) {
+        note("%g deg and the angles after it left out: the arm stopped at %.1f deg, something is in its way or the tilt motor slips", angle, r.angle_deg);
+        tilt_to(board, cfg, from);
+        return kEndScan;
+      }
+      if (r.end == End::Near) note("%g deg scanned at %.1f deg: the arm came no closer", angle, r.angle_deg);
+      arm_now = r.angle_deg;
       turn_start = last;
       turn_axis = tilted_axis(axis_from_rig, *first, last);
       return int(kExitOk);
@@ -187,14 +211,40 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
     };
     // Every scan starts from the same position of the disc, whatever it was left at (a full turn ends there again).
     s.home = [&] {
-      if (pose_file.empty() || cv::norm(calib.turntable->center_offset_mm) < kMinCenterOffsetMm) return int(kExitOk);   // no home to know
+      const bool knows_home = cv::norm(calib.turntable->center_offset_mm) >= kMinCenterOffsetMm;
+      if (pose_file.empty() || (!knows_home && !knows_arm)) return int(kExitOk);
       std::printf("home: measuring where the disc stands\n");
       std::fflush(stdout);
       std::filesystem::create_directories(out_dir);
-      if (const int r = measure_pose(cfg, calib, ctl, pose_file)) return r;
-      const auto pose = read_pose_file(pose_file);
+      auto measure = [&]() -> std::optional<Rigid> {
+        return measure_pose(cfg, calib, ctl, pose_file) == kExitOk ? read_pose_file(pose_file) : std::nullopt;
+      };
+      std::optional<Rigid> pose = measure();
       if (!pose) return int(kExitFail);
+      if (knows_arm) {
+        arm_now = arm_angle(*machine, *pose);
+        set_tilt_position(cfg, arm_now);   // whatever the count said, e.g. after the arm was moved by hand
+        if (!tilts.empty()) {   // the dots then say where the arm really is: a stuck gear loses steps
+          loosen_tilt(board, cfg);
+          if (!(pose = measure())) return int(kExitFail);
+          arm_now = arm_angle(*machine, *pose);
+          set_tilt_position(cfg, arm_now);
+        }
+        // The first turn of a scan with tilt is the level one. Without tilt the arm stays where the user put it.
+        if (!tilts.empty() && std::abs(arm_now) > 1) {
+          std::printf("tilt: the arm starts at %.1f deg: to level first\n", arm_now);
+          std::fflush(stdout);
+          const TiltReach r = reach(0, 1, [&] { return pose = measure(); });
+          if (r.end == TiltReach::End::NoDots || r.end == TiltReach::End::Blocked) {
+            std::cerr << "scanner: scan: the arm does not come to level (it is at about " << std::lround(r.angle_deg) << " deg): something is in its way, or check the tilt motor\n";
+            return int(kExitFail);
+          }
+          arm_now = r.angle_deg;
+        }
+        if (std::abs(arm_now) > 1) turn_axis = turn_axis_at(*machine, arm_now);
+      }
       if (moved_since_calibration(*pose)) return int(kExitFail);
+      if (!knows_home) return int(kExitOk);
       const auto deg = home_move_deg(calib.turntable->center_offset_mm, axis_from_rig, axis_pose(axis_from_rig, *pose).theta_deg);
       if (deg && std::abs(*deg) >= 0.5) {
         std::printf("home: turning %.1f deg\n", *deg);
@@ -204,6 +254,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
       return int(kExitOk);
     };
     result = scan_loop(stations, s, turns);
+    for (const std::string& n : notes) std::printf("scan: NOTE %s\n", n.c_str());
   }, [&] {
     try { board.send("STOP"); board.send("OFF"); } catch (...) {}   // held between stations, free afterwards
     if (servo) servo->finish(cfg.io.servo_center_deg);

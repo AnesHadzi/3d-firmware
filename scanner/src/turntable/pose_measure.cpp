@@ -93,6 +93,14 @@ cv::Vec3d read_cam1_turn(const std::filesystem::path& f) {
   return j.is_discarded() ? cv::Vec3d(0, 0, 0) : cam1_turn_from_json(j);
 }
 
+bool SearchCheck::believe(double theta_deg) {
+  if (expect_ && std::abs(std::remainder(theta_deg - *expect_, 360.0)) <= kNearDeg) return true;
+  // by quarter turns: with nothing to tell them apart, two searches may take different ones
+  same_ = same_ > 0 && std::abs(std::remainder(theta_deg - last_, 90.0)) < 1 ? same_ + 1 : 1;
+  last_ = theta_deg;
+  return same_ >= kSame;
+}
+
 PoseMove pose_move(const Rigid& from, const Rigid& to) {
   const Rigid d = from.inverse() * to;   // the new pose in the old turntable frame
   return {cv::norm(rot_log(d.R)) * kDeg, cv::norm(d.t)};

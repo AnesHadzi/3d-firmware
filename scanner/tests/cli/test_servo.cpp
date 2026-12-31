@@ -1,9 +1,13 @@
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
+#include <vector>
 #include "cli/servo.hpp"
 #include "io/servo.hpp"
 using namespace scanner;
@@ -20,25 +24,43 @@ TEST(Servo, AngleOutsideTheRangeIsRefused) {
 }
 TEST(Servo, SweepIsATriangleAroundTheCenter) {
   IoConfig io;   // 30 +- 10 deg, 4 s
-  EXPECT_NEAR(servo_sweep_angle(io, 0), 30, 1e-9);
-  EXPECT_NEAR(servo_sweep_angle(io, 1), 40, 1e-9);
-  EXPECT_NEAR(servo_sweep_angle(io, 2), 30, 1e-9);
-  EXPECT_NEAR(servo_sweep_angle(io, 3), 20, 1e-9);
-  EXPECT_NEAR(servo_sweep_angle(io, 4), 30, 1e-9);
-  EXPECT_NEAR(servo_sweep_angle(io, 5), 40, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 0, 30), 30, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 1, 30), 40, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 2, 30), 30, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 3, 30), 20, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 4, 30), 30, 1e-9);
+  EXPECT_NEAR(servo_sweep_angle(io, 5, 30), 40, 1e-9);
   for (double t = 0; t < 12; t += 0.07) {
-    const double a = servo_sweep_angle(io, t);
+    const double a = servo_sweep_angle(io, t, 30);
     EXPECT_GE(a, 20 - 1e-9); EXPECT_LE(a, 40 + 1e-9);
   }
 }
 
-// The probe: one pass over the full range, at the speed of the sweep (30 +- 10 deg in 4 s = 10 deg/s).
-TEST(Servo, ProbeGoesOnceFromTheLowEndToTheHighEndAtSweepSpeed) {
+// The probe: one cycle over the full range, from the center and back to it (30 +- 10 deg in 4 s = 10 deg/s).
+TEST(Servo, ProbeStartsAndEndsAtTheCenter) {
   IoConfig io;
-  EXPECT_NEAR(servo_probe_angle(io, 0), 20, 1e-9);
-  EXPECT_NEAR(servo_probe_angle(io, 1), 30, 1e-9);
-  EXPECT_NEAR(servo_probe_angle(io, 2), 40, 1e-9);
-  EXPECT_NEAR(servo_probe_angle(io, 5), 40, 1e-9);
+  EXPECT_NEAR(servo_probe_angle(io, 0), 30, 1e-9);
+  EXPECT_NEAR(servo_probe_angle(io, 1), 40, 1e-9);
+  EXPECT_NEAR(servo_probe_angle(io, 3), 20, 1e-9);
+  EXPECT_NEAR(servo_probe_angle(io, 4), 30, 1e-9);
+  EXPECT_NEAR(servo_probe_angle(io, 5), 30, 1e-9);
+}
+// The laser never jumps: an object off to one side is swept from the center and back to it, always at the sweep's speed.
+TEST(Servo, AStationNeverJumps) {
+  IoConfig io;
+  for (const std::vector<double>& seen : {std::vector<double>{34, 38}, {21, 23}, {27, 29, 33}, {}}) {
+    const IoConfig n = servo_narrowed(io, seen, 2.0);
+    const double T = servo_scan_seconds(n);
+    EXPECT_NEAR(servo_sweep_angle(n, 0, 30), 30, 1e-9);
+    EXPECT_NEAR(servo_sweep_angle(n, T, 30), 30, 1e-9);
+    double lo = 99, hi = 0, last = 30;
+    for (double t = 0; t < T; t += 0.01) {
+      const double a = servo_sweep_angle(n, t, 30);
+      EXPECT_LE(std::abs(a - last), 0.1 + 1e-9);   // 10 deg/s
+      last = a; lo = std::min(lo, a); hi = std::max(hi, a);
+    }
+    for (double s : seen) { EXPECT_LE(lo, s); EXPECT_GE(hi, s); }
+  }
 }
 TEST(Servo, SweepNarrowsToTheObjectAtTheSameSpeed) {
   IoConfig io;
@@ -51,7 +73,7 @@ TEST(Servo, NarrowedSweepStaysInsideTheFullRange) {
   IoConfig io;
   const IoConfig n = servo_narrowed(io, {21, 23}, 2.0);   // 19..25, the full range starts at 20
   EXPECT_NEAR(n.servo_center_deg - n.servo_sweep_amp_deg, 20, 1e-9);
-  EXPECT_NEAR(n.servo_center_deg + n.servo_sweep_amp_deg, 25, 1e-9);
+  EXPECT_NEAR(n.servo_center_deg + n.servo_sweep_amp_deg, 30, 1e-9);   // and the center stays inside
   const IoConfig w = servo_narrowed(io, {20.5, 39.5}, 2.0);
   EXPECT_NEAR(w.servo_center_deg, 30, 1e-9);
   EXPECT_NEAR(w.servo_sweep_amp_deg, 10, 1e-9);
@@ -89,5 +111,10 @@ TEST(Servo, ARunningChannelTakesTheConfiguredFrequency) {
   EXPECT_EQ(get("period"), "5000000");
   EXPECT_EQ(get("duty_cycle"), "1500000");
   EXPECT_EQ(get("enable"), "1");
+  // The next scan glides from where the servo holds instead of jumping: 10 deg at 20 deg/s.
+  const auto t0 = std::chrono::steady_clock::now();
+  Servo(io).glide_to(80);
+  EXPECT_GE(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 0.4);
+  EXPECT_EQ(get("duty_cycle"), "1400000");
   fs::remove_all(root);
 }

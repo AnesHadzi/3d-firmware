@@ -13,6 +13,7 @@
 #include "io/motor_board.hpp"
 #include "turntable/machine.hpp"
 #include "turntable/pose_measure.hpp"
+#include "turntable/tilt_home.hpp"
 namespace scanner {
 namespace {
 constexpr int kNoiseRuns = 20;
@@ -62,22 +63,65 @@ void machine_calib(const Config& cfg, CalibFile& calib, MotorBoard* board) {
       return;
     }
 
-    const std::vector<double> angles = tilt_calib_angles(cfg.motor.scan_tilts_deg);
+    const std::vector<double> angles = tilt_calib_angles(cfg.motor.tilt_min_deg, cfg.motor.tilt_max_deg);
     if (angles.empty()) {
-      std::printf("turntable-calib: motor.scan_tilts_deg is empty: the arm is not moved, tilt axis not calibrated\n");
+      std::printf("turntable-calib: motor.tilt_min_deg and tilt_max_deg are 0: the arm is not moved, tilt axis not calibrated\n");
       return;
     }
+    // Loosens the gear, then looks whether the arm is still level: a stuck gear loses steps, and the count does not know.
+    // false: it is not, and does not get there. The angles would then not be what the count says: do not tilt.
+    auto loosen = [&] {
+      loosen_tilt(*board, cfg);
+      const TiltHomeResult r = home_tilt(
+          [&]() -> std::optional<cv::Vec2d> {
+            const auto m = measure(std::nullopt);
+            if (!m) return std::nullopt;
+            const AxisPose a = axis_pose(axis_from_rig, m->pose);
+            return cv::Vec2d(a.tilt_x_deg, a.tilt_y_deg);
+          },
+          [&](double d) { tilt_to(*board, cfg, tilt_position(cfg) + d); }, 0, /*tolerance_deg=*/0.5);
+      if (r.end != TiltHomeResult::End::Level) {
+        if (r.end == TiltHomeResult::End::NoDots) std::printf("turntable-calib: tilt axis: the dots are not seen after loosening the gear: the arm is not tilted\n");
+        else std::printf("turntable-calib: tilt axis: the arm stays %.1f deg from level after loosening the gear: something is in its way, or the tilt motor slips\n", r.left_deg);
+        return false;
+      }
+      set_tilt_position(cfg, 0);
+      return true;
+    };
     std::ofstream(tilted_mark(cfg)) << "1\n";
     std::vector<TiltSample> samples;
-    for (int turn = 0; turn < 2; ++turn) {
+    const std::optional<Machine> machine = machine_from(*calib.turntable);   // still without the tilt axis: where level is
+    std::ofstream log(std::filesystem::path(cfg.capture.calib_dir) / "tilt_calib.csv");   // test record, also of a refused result
+    log << "run,target_deg,from_deg,arm_deg\n";
+    bool follows = true;
+    cv::Vec3d positive(0, 0, 0);   // the way the arm turns for a positive angle
+    for (int turn = 0; turn < 2 && follows; ++turn) {
       board->command(scan_move_command(kTurnBetweenDeg), 60s);   // and the motor then holds the disc while the arm moves
+      if (turn == 0 && !loosen()) break;
       const auto level = measure(std::nullopt);
       if (!level) continue;
+      // The arm's angle from the dots, against level as the turn calibration found it, not where this turn happened to start.
+      const Rigid zero = machine ? machine_pose(*machine, level->theta_deg, 0) : level->pose;
+      double at = cv::norm(positive) > 0 ? signed_tilt(zero, level->pose, 0, positive) : 0;
+      set_tilt_position(cfg, at);
       for (double a : angles) {
         std::printf("turntable-calib: tilt axis: arm to %.0f deg\n", a);
         std::fflush(stdout);
         tilt_to(*board, cfg, a);
-        if (const auto m = measure(level->theta_deg)) samples.push_back({a, level->pose, m->pose});
+        const auto m = measure(level->theta_deg);
+        if (!m) { at = tilt_position(cfg); continue; }   // out of view there: by the count, and on to the next angle
+        // The dots say where the arm is, and the count takes it: errors do not add up toward the end of the range.
+        const double got = signed_tilt(zero, m->pose, a, positive), asked = a - at, moved = got - at;
+        std::printf("turntable-calib: tilt axis: the arm is at %.1f deg\n", got);
+        log << turn << ',' << a << ',' << at << ',' << got << std::endl;
+        at = got;
+        set_tilt_position(cfg, got);
+        samples.push_back({a, level->pose, m->pose});
+        if (std::abs(asked) >= 2 && moved / asked < 0.5) {   // a smaller move says nothing
+          std::printf("turntable-calib: tilt axis: the arm stopped at %.1f deg on its way to %.0f: something is in its way, or the tilt motor does not turn it\n", got, a);
+          follows = false;
+          break;
+        }
       }
       tilt_to(*board, cfg, 0);
     }
@@ -91,11 +135,12 @@ void machine_calib(const Config& cfg, CalibFile& calib, MotorBoard* board) {
     axis->residual_mm = tilt_fit_error(calib.turntable->table, *axis, samples);
     std::printf("turntable-calib: tilt axis: %zu positions, turned/commanded %.3f, largest dot error %.3f mm\n",
                 samples.size(), axis->scale, axis->residual_mm);
+    log << "# scale " << axis->scale << ", largest dot error " << axis->residual_mm << " mm\n";
     if (!tilt_axis_usable(*axis)) {
-      std::printf("turntable-calib: tilt axis: NOT calibrated: the arm did not move as asked, or not about one rigid axis\n");
+      std::printf("turntable-calib: tilt axis: NOT calibrated: the arm does not turn about one rigid axis (does the disc or the arm have play?)\n");
       return;
     }
     calib.turntable->tilt_axis = axis;
-  }, [&] { if (board) try { board->send("STOP"); board->send("OFF"); } catch (...) {} });
+  }, [&] { if (board) try { board->send("STOP"); board->send("OFF"); board->send("OFF TILT"); } catch (...) {} });
 }
 }  // namespace scanner

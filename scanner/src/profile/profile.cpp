@@ -12,7 +12,7 @@ namespace {
 struct Obs { int line; cv::Point2d px; cv::Vec3d dir; double fwhm; double q; };   // q: share of the weight (1 = full; less for a split, lopsided or dim line)
 
 // All Ok peaks of one camera with their unit directions in that camera's frame.
-std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful_weight, double snr_ref) {
+std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful_weight, double snr_ref, double black) {
   std::vector<Obs> out;
   std::vector<cv::Point2d> px;
   for (size_t i = 0; i < pk.size(); ++i) {
@@ -23,7 +23,7 @@ std::vector<Obs> ok_obs(const CameraModel& cam, const Peaks& pk, double doubtful
     if (!std::isfinite(x) || !std::isfinite(y)) continue;
     // A weak line (a dark surface) is located worse: the centroid's error goes with width / peak height, so the weight
     // goes with (peak / snr_ref)^2, capped at 1 for lines at least snr_ref bright.
-    const double bright = snr_ref > 0 && pk.value[i] > 0 ? std::min(1.0, (pk.value[i] / snr_ref) * (pk.value[i] / snr_ref)) : 1.0;
+    const double bright = snr_ref > 0 && pk.value[i] > 0 ? std::min(1.0, ((pk.value[i] + black) / snr_ref) * ((pk.value[i] + black) / snr_ref)) : 1.0;
     out.push_back({int(i), {x, y}, {}, pk.fwhm[i], (ok ? 1.0 : doubtful_weight) * bright});
     px.push_back({x, y});
   }
@@ -116,7 +116,7 @@ std::string reasons_json(const std::array<int, 6>& r) {
 }  // namespace
 
 ProfileResult build_profile(const StereoModel& m, const Peaks& p0, const Peaks& p1, const ProfileConfig& cfg) {
-  ProfileResult r = match_epipolar(m, ok_obs(m.cam0, p0, cfg.doubtful_weight, cfg.snr_ref), ok_obs(m.cam1, p1, cfg.doubtful_weight, cfg.snr_ref), cfg);
+  ProfileResult r = match_epipolar(m, ok_obs(m.cam0, p0, cfg.doubtful_weight, cfg.snr_ref, cfg.snr_black), ok_obs(m.cam1, p1, cfg.doubtful_weight, cfg.snr_ref, cfg.snr_black), cfg);
   count_reasons(p0, r.stats.reasons_cam0);
   count_reasons(p1, r.stats.reasons_cam1);
   return r;

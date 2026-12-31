@@ -112,6 +112,17 @@ TEST(Session, FreeSpaceIsPositive) {
   EXPECT_GT(free_space_gb(d.p / "not" / "yet"), 0.0);
 }
 
+TEST(Session, APictureLeavesTheSpaceAScanNeeds) {
+  const fs::path dir = fs::temp_directory_path() / ("scanner_space_" + std::to_string(::getpid()));
+  StereoPair p;
+  p.f0.img = Image16(4, 3); p.f1.img = Image16(4, 3);
+  EXPECT_THROW(write_stereo_png16(dir, "a", p, 1e9), CaptureError);
+  EXPECT_FALSE(fs::exists(dir));
+  write_stereo_png16(dir, "a", p, 1e-6);
+  EXPECT_TRUE(fs::exists(dir / "a_cam1.png"));
+  fs::remove_all(dir);
+}
+
 TEST(Session, WritesAStereoPairAsTwoPngsInANewFolder) {
   const std::filesystem::path dir = std::filesystem::temp_directory_path() / "scanner_pair_test" / "dot_images";
   std::filesystem::remove_all(dir.parent_path());

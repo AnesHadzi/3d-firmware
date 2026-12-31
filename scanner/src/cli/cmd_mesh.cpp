@@ -77,18 +77,22 @@ int run_mesh(const Config& cfg, const MeshCmdOptions& o) {
   mesh::Points p = read_scan(o.scan / "scan.ply");
   const uint32_t total = uint32_t(p.size());
   mesh::Options opt;
-  opt.cut = o.cut; opt.reflections = o.reflections; opt.threads = o.threads;
-  const mesh::Mesh m = mesh::build(p, poses, opt, [](const char* step) { std::cout << "mesh: " << step << std::endl; });
+  opt.cut = o.cut; opt.reflections = o.reflections; opt.align = o.align; opt.poisson = o.poisson; opt.threads = o.threads;
+  mesh::Alignment aligned;
+  const mesh::Mesh m = mesh::build(p, poses, opt, [](const char* step) { std::cout << "mesh: " << step << std::endl; }, &aligned);
+  std::vector<float> moves;   // per station: the turn (3 x 3, row by row) and the shift; then the grip
+  for (const mesh::Move& a : aligned.moves) { moves.insert(moves.end(), a.R.begin(), a.R.end()); moves.insert(moves.end(), a.t.begin(), a.t.end()); }
+  if (!moves.empty()) moves.push_back(float(aligned.grip));
 
   std::vector<uint8_t> kept((size_t(total) + 7) / 8);
   for (const uint32_t i : p.id) kept[i / 8] |= uint8_t(1u << (i % 8));
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-  const std::vector<uint32_t> head{total, uint32_t(p.size()), uint32_t(m.verts.size() / 3), uint32_t(m.tris.size() / 3), uint32_t(ms), 0};
+  const std::vector<uint32_t> head{total, uint32_t(p.size()), uint32_t(m.verts.size() / 3), uint32_t(m.tris.size() / 3), uint32_t(ms), uint32_t(aligned.moves.size())};
   const fs::path tmp = o.out.string() + ".part";
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     f.write(kMeshMagic, 8);
-    put(f, head); put(f, m.verts); put(f, m.tris); put(f, kept);
+    put(f, head); put(f, m.verts); put(f, m.tris); put(f, moves); put(f, kept);
     f.flush();
     if (!f) { fs::remove(tmp, ec); throw std::runtime_error("cannot write " + o.out.string()); }
   }

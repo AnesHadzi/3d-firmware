@@ -117,3 +117,69 @@ TEST(TiltedAxis, TurningAboutItMatchesTheRealTurntable) {
   EXPECT_LT(pose_move(real, got).mm, 1e-6);
   EXPECT_NEAR(tilt_between(first, tilted), 30, 1e-9);
 }
+
+namespace {
+// An arm that turns `scale` times what is asked, up to a stop, and is seen up to `seen_to`.
+struct GoArm {
+  double at = 0, counted = 0, scale = 1, stop_at = 90, seen_to = 90;
+  int moves = 0;
+  TiltReach reach(double target) {
+    return reach_tilt(target, counted, [&](double t) { ++moves; at = std::min(at + (t - counted) * scale, stop_at); counted = t; },
+                      [&]() -> std::optional<double> { return std::abs(at) > seen_to ? std::nullopt : std::optional<double>(at); },
+                      [&](double a) { counted = a; });
+  }
+};
+}  // namespace
+using ReachEnd = TiltReach::End;
+
+TEST(ReachTilt, OneMoveWhenTheArmGoesWhereItIsAsked) {
+  GoArm a;
+  const TiltReach r = a.reach(20);
+  EXPECT_EQ(r.end, ReachEnd::There);
+  EXPECT_NEAR(r.angle_deg, 20, 1e-9);
+  EXPECT_EQ(a.moves, 1);
+}
+TEST(ReachTilt, CorrectsAnArmThatIsOff) {
+  GoArm a;
+  a.scale = 0.8;
+  const TiltReach r = a.reach(-30);
+  EXPECT_EQ(r.end, ReachEnd::There);
+  EXPECT_NEAR(a.at, -30, 1);
+  EXPECT_NEAR(a.counted, a.at, 1e-9);   // the count now says what the dots saw
+}
+TEST(ReachTilt, StopsPushingAnArmThatIsBlockedOrGoesTheWrongWay) {
+  GoArm a;
+  a.stop_at = 4;
+  EXPECT_EQ(a.reach(20).end, ReachEnd::Blocked);
+  EXPECT_EQ(a.moves, 1);
+  GoArm late;
+  late.stop_at = 15;   // gets most of the way, then no further
+  EXPECT_EQ(late.reach(20).end, ReachEnd::Blocked);
+  EXPECT_EQ(late.moves, 2);
+  GoArm wrong;
+  wrong.scale = -1;
+  EXPECT_EQ(wrong.reach(20).end, ReachEnd::Blocked);
+  EXPECT_EQ(wrong.moves, 1);
+}
+TEST(ReachTilt, TakesWhatItGetsAfterTwoCorrections) {
+  GoArm a;
+  a.scale = 0.6;
+  const TiltReach r = a.reach(30);
+  EXPECT_EQ(r.end, ReachEnd::Near);
+  EXPECT_NEAR(r.angle_deg, a.at, 1e-9);
+  EXPECT_EQ(a.moves, 3);
+}
+TEST(ReachTilt, SaysWhenTheDotsAreOutOfView) {
+  GoArm a;
+  a.seen_to = 25;
+  EXPECT_EQ(a.reach(30).end, ReachEnd::NoDots);
+}
+
+// A scan needs the angle known, not exact: about there is good enough, but near the end of the safe range it is 1 deg.
+TEST(ReachTilt, AScanTakesAnAngleThatIsAboutRight) {
+  EXPECT_DOUBLE_EQ(scan_tilt_tolerance(15, -30, 30), 3.75);
+  EXPECT_DOUBLE_EQ(scan_tilt_tolerance(-20, -30, 30), 5);
+  EXPECT_DOUBLE_EQ(scan_tilt_tolerance(5, -30, 30), 1.25);
+  EXPECT_DOUBLE_EQ(scan_tilt_tolerance(28, -30, 30), 2);
+  EXPECT_DOUBLE_EQ(scan_tilt_tolerance(-30, -30, 30), 1);
+}

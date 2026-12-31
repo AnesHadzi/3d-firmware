@@ -435,7 +435,7 @@ export function buildMesh({ pos, w, src, frame, n }, cams, opts = {}) {
     if (src[p] === 0) org.set(cams.subarray(f, f + 3), p * 3);
     else if (src[p] === 1) org.set(cams.subarray(f + 3, f + 6), p * 3);
     else for (let k = 0; k < 3; k++) org[p * 3 + k] = (cams[f + k] + cams[f + 3 + k]) / 2;
-    keep[p] = w[p]; used++;
+    keep[p] = Math.sqrt(w[p]); used++;   // the weights in the cloud differ up to 2500 times, how far the points scatter hardly: the root makes a better surface
   }
   const ts = new Tsdf(voxel, trunc);
   ts.integrate(pos, org, keep, n);

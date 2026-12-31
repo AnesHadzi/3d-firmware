@@ -2,6 +2,7 @@
 // looked straight through its place at something behind. A side only one station saw stays, and so does a reflection that
 // two stations see in the same place. What lies behind may be a reflection itself, which would cut a hole of its shape into a good side:
 // a point that lies on the surface around it goes only when enough of what is behind was seen by yet another station.
+// Then the votes: a point that more cameras looked through than saw goes too, whatever is next to it.
 // Nothing here touches the page.
 
 import { keyOf, smallest } from './align.js';
@@ -48,10 +49,7 @@ export function reflections(cloud, cams, stations, { near = 0.5, margin = 0.6 } 
     for (let c = 0; c < 2; c++) {
       const o = frame[members[s][0]] * 6 + c * 3, C = [cams[o], cams[o + 1], cams[o + 2]];
       if (!C.every(Number.isFinite)) continue;
-      // a flat picture plane facing the middle of the scan (the origin of the turntable's frame)
-      const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((q) => q / l); };
-      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-      const f = unit(C.map((v) => -v)), e1 = unit(cross(f, Math.abs(f[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), e2 = cross(f, e1);
+      const { f, e1, e2 } = facing(C);
       const look = (i) => {
         const dx = pos[i * 3] - C[0], dy = pos[i * 3 + 1] - C[1], dz = pos[i * 3 + 2] - C[2], w = dx * f[0] + dy * f[1] + dz * f[2];
         if (!(w > 0)) return null;
@@ -80,7 +78,66 @@ export function reflections(cloud, cams, stations, { near = 0.5, margin = 0.6 } 
     }
   });
   spare(pos, n, gone, proof, (i) => (seen[i] ? 0 : of(i) + 1));
-  return select(cloud, (i) => !gone[i]);
+  return vote(select(cloud, (i) => !gone[i]), cams, stations);
+}
+
+// A flat picture plane at camera C, facing the middle of the scan (the origin of the turntable's frame).
+function facing(C) {
+  const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((q) => q / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const f = unit(C.map((v) => -v)), e1 = unit(cross(f, Math.abs(f[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+  return { f, e1, e2: cross(f, e1) };
+}
+
+// The votes: every camera of every other station looks at the place of a point. It sees the surface there, looks through it at something
+// further away, or cannot tell. On a scan with many stations a false point nearly always has another station's point within `near`, so
+// "seen again" does not find it: between the teeth of a gear 1 point in 8 was false (45 stations, 787 points per mm2). Geometry only:
+// nothing here depends on how bright or wide the laser line is.
+const VOTE_BIN = 0.0008, THROUGH = 0.35, THERE = 0.25;   // radians: 0.2 mm at 250 mm; mm behind the point; mm around it
+const VOTE_WIDEST = 1024;   // bins from the middle of the picture: 39 degrees
+const LEAST_VOTES = 4;      // more than the two cameras of one station: false points of one station are no proof
+function vote(cloud, cams, stations) {
+  const { pos, frame, n } = cloud, S = stations.length, need = Math.max(LEAST_VOTES, Math.floor(S * 2 / 15)), W = VOTE_WIDEST, SIDE = 2 * W + 3;
+  if ((S - 1) * 2 < need) return cloud;
+  const stationOf = new Int16Array(cams.length / 6).fill(-1), of = new Int16Array(n), firstOf = new Array(S).fill(-1);
+  stations.forEach((s, k) => stationOf.fill(k, s.first_frame, s.first_frame + s.frames));
+  for (let i = n - 1; i >= 0; i--) { of[i] = stationOf[frame[i]] ?? -1; if (of[i] >= 0) firstOf[of[i]] = i; }
+  const through = new Uint16Array(n), there = new Uint16Array(n), bins = new Int32Array(n), dist = new Float64Array(n);
+  const first = new Float32Array(SIDE * SIDE), near = new Float32Array(SIDE * SIDE);
+  for (let j = 0; j < S * 2; j++) {
+    const s = j >> 1;
+    if (firstOf[s] < 0) continue;
+    const o = frame[firstOf[s]] * 6 + (j % 2) * 3, X = cams[o], Y = cams[o + 1], Z = cams[o + 2];
+    if (!Number.isFinite(X + Y + Z)) continue;
+    const { f: [fx, fy, fz], e1: [ax, ay, az], e2: [bx, by, bz] } = facing([X, Y, Z]);
+    first.fill(Infinity); near.fill(Infinity);
+    let u0 = W, u1 = -W, v0 = W, v1 = -W;
+    for (let i = 0; i < n; i++) {
+      bins[i] = -1;
+      const x = pos[i * 3] - X, y = pos[i * 3 + 1] - Y, z = pos[i * 3 + 2] - Z, w = x * fx + y * fy + z * fz;
+      if (!(w > 0) || of[i] < 0) continue;
+      const u = Math.floor((x * ax + y * ay + z * az) / w / VOTE_BIN), v = Math.floor((x * bx + y * by + z * bz) / w / VOTE_BIN);
+      if (!(u > -W && u < W && v > -W && v < W)) continue;
+      const b = bins[i] = (u + W + 1) * SIDE + v + W + 1, d = dist[i] = Math.sqrt(x * x + y * y + z * z);
+      if (of[i] !== s) continue;
+      if (d < first[b]) first[b] = d;
+      if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+    }
+    for (let u = u0 - 1; u <= u1 + 1; u++) for (let v = v0 - 1; v <= v1 + 1; v++) {   // the nearest in the bins around too: an edge close by protects the point
+      const b = (u + W + 1) * SIDE + v + W + 1;
+      if (u + W < 0 || v + W < 0 || u > W || v > W) continue;
+      let m = Infinity;
+      for (let a = Math.max(b - SIDE, v + W + 1); a <= b + SIDE; a += SIDE) for (let c = -1; c <= 1; c++) if (first[a + c] < m) m = first[a + c];
+      near[b] = m;
+    }
+    for (let i = 0; i < n; i++) {
+      if (bins[i] < 0 || of[i] === s) continue;
+      const m = near[bins[i]];
+      if (m === Infinity) continue;
+      if (m > dist[i] + THROUGH) through[i]++; else if (Math.abs(m - dist[i]) < THERE) there[i]++;
+    }
+  }
+  return select(cloud, (i) => through[i] < need || through[i] <= there[i]);
 }
 
 // Takes back the points of `gone` that have little proof against them and lie on the surface the other points make around them.

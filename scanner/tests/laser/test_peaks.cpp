@@ -285,3 +285,40 @@ TEST(Peaks, StegerOnA45DegreeLineAndInBothAxes) {
     EXPECT_NEAR(a.pos[y], b.pos[y], 1e-6);
   }
 }
+
+// The room light: black level 60, a slope, a bright patch beside the line; the laser: 40 counts, 4 px wide, slanted.
+TEST(Peaks, ADimLineIsFoundWithTheRoomLightTakenAway) {
+  Image16 off(300, 60), on(300, 60);
+  std::mt19937 rng(7);
+  std::normal_distribution<double> noise(0, 1.0);
+  auto line_at = [](int y) { return 120.0 + 0.3 * y; };
+  for (int y = 0; y < 60; ++y)
+    for (int x = 0; x < 300; ++x) {
+      const double room = 60 + 0.1 * x + (x > 200 && x < 240 ? 150 : 0), d = x - line_at(y);
+      off.at(x, y) = uint16_t(std::lround(room));
+      on.at(x, y) = uint16_t(std::lround(room + noise(rng) + 40 * std::exp(-0.5 * d * d / (1.7 * 1.7))));
+    }
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 2.5; p.threshold = 120;
+  const Peaks raw = find_peaks(on, nullptr, p, LineAxis::Rows);
+  p.threshold = 30;
+  const Peaks pk = find_peaks(on, &off, p, LineAxis::Rows);
+  int raw_ok = 0;
+  for (int y = 0; y < 60; ++y) {
+    raw_ok += raw.reason[size_t(y)] == Reason::Ok && std::fabs(raw.pos[size_t(y)] - line_at(y)) < 1;
+    ASSERT_EQ(pk.reason[size_t(y)], Reason::Ok) << y;
+    if (y >= 8 && y < 52) { EXPECT_NEAR(pk.pos[size_t(y)], line_at(y), 0.25) << y; }   // at the border the smoothing sees one side only
+    EXPECT_NEAR(pk.value[size_t(y)], 40, 5) << y;
+    EXPECT_NEAR(pk.fwhm[size_t(y)], 4.0, 1.0) << y;   // the laser's own width, not that of the light under it
+  }
+  EXPECT_EQ(raw_ok, 0);
+}
+
+TEST(Peaks, TheRoomLightAloneIsNoLaser) {
+  Image16 off(300, 40, 60);
+  for (int y = 0; y < 40; ++y) for (int x = 100; x < 110; ++x) off.at(x, y) = 900;
+  PeakParams p;
+  p.threshold = 30;
+  const Peaks pk = find_peaks(off, &off, p, LineAxis::Rows);
+  for (Reason r : pk.reason) EXPECT_EQ(r, Reason::NoLaser);
+}

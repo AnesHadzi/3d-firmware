@@ -62,6 +62,11 @@ TEST(Config, EnumsParse) {
   EXPECT_EQ(c.peaks.method, PeakMethod::Steger);
   EXPECT_DOUBLE_EQ(c.peaks.steger_sigma, 2.5);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_sigma":0}})")), ConfigError);
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"turntable":{"crop_z_min_mm":-1}})")).turntable.drop_disc_mm, 0.8);   // the scanners' own files have -1
+  EXPECT_THROW(load_config(write_tmp(R"({"turntable":{"drop_disc_mm":-1}})")), ConfigError);
+  EXPECT_DOUBLE_EQ(c.peaks.laser_off_threshold, 30);   // a scanner.json from before it gets it
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"peaks":{"laser_off_threshold":0}})")).peaks.laser_off_threshold, 0);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"laser_off_threshold":-1}})")), ConfigError);
 }
 TEST(Config, WebBench) {
   EXPECT_TRUE(load_config(write_tmp("{}")).web.bench);   // prototypes: on unless switched off
@@ -99,10 +104,12 @@ TEST(Config, PoseMinArcDefaultsTo90DegAndStaysInsideACircle) {
 TEST(Config, ScanTiltsAreAListOfAnglesWithinLimits) {
   EXPECT_TRUE(load_config(write_tmp("{}")).motor.scan_tilts_deg.empty());
   EXPECT_EQ(load_config(write_tmp("{}")).motor.tilt_scan_cycles, 1);
-  const auto c = load_config(write_tmp(R"({"motor":{"scan_tilts_deg":[15,-30.5],"tilt_scan_cycles":2}})"));
-  EXPECT_EQ(c.motor.scan_tilts_deg, (std::vector<double>{15, -30.5}));
+  const auto c = load_config(write_tmp(R"({"motor":{"scan_tilts_deg":[15,-24.5],"tilt_scan_cycles":2}})"));
+  EXPECT_EQ(c.motor.scan_tilts_deg, (std::vector<double>{15, -24.5}));
   EXPECT_EQ(c.motor.tilt_scan_cycles, 2);
-  for (const char* bad : {R"({"motor":{"scan_tilts_deg":[0]}})", R"({"motor":{"scan_tilts_deg":[50]}})", R"({"motor":{"scan_tilts_deg":[5,10,15,20,25]}})",
+  EXPECT_EQ(c.motor.tilt_min_deg, -30);
+  EXPECT_EQ(load_config(write_tmp(R"({"motor":{"tilt_max_deg":45,"scan_tilts_deg":[40]}})")).motor.scan_tilts_deg, std::vector<double>{40});
+  for (const char* bad : {R"({"motor":{"scan_tilts_deg":[0]}})", R"({"motor":{"scan_tilts_deg":[31]}})", R"({"motor":{"scan_tilts_deg":[4]}})", R"({"motor":{"tilt_min_deg":1}})", R"({"motor":{"tilt_max_deg":91}})", R"({"motor":{"scan_tilts_deg":[5,10,15,20,25]}})",
                           R"({"motor":{"scan_tilts_deg":15}})", R"({"motor":{"scan_tilts_deg":["a"]}})", R"({"motor":{"tilt_scan_cycles":0}})"})
     EXPECT_THROW(load_config(write_tmp(bad)), ConfigError) << bad;
 }

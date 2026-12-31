@@ -10,7 +10,7 @@ constexpr double kRad = CV_PI / 180;
 constexpr double kMaxRmsPx = 1.0;                    // dots that fit the axes worse than this do not fit them
 constexpr double kWarnDeg = 0.3, kWarnMm = 0.3;      // the measured pose this far off the axes is reported
 constexpr double kMinSampleDeg = 2;                  // a smaller tilt says little about the axis
-constexpr double kMinScale = 0.8, kMaxScale = 1.2, kMaxFitErrorMm = 0.5;   // a tilt fit outside these is not kept
+constexpr double kMaxFitErrorMm = 1.5;               // a tilt fit worse than this is not kept: the axis only says where to look, the dots give the poses
 
 // rig <- rig: the arm turned by deg about its line
 Rigid arm(const TiltAxis& t, double deg) {
@@ -104,13 +104,24 @@ std::string machine_check(const StereoModel& s, const DotTable& table, const std
   return b;
 }
 
+double signed_tilt(const Rigid& level, const Rigid& tilted, double commanded_deg, cv::Vec3d& positive) {
+  const cv::Vec3d r = rot_log((tilted * level.inverse()).R);
+  const double deg = cv::norm(r) / kRad;
+  if (cv::norm(positive) == 0) {
+    if (deg >= kMinSampleDeg) positive = r * (commanded_deg > 0 ? 1.0 : -1.0);
+    return std::copysign(deg, commanded_deg);
+  }
+  return std::copysign(deg, r.dot(positive));
+}
+
 std::optional<TiltAxis> fit_tilt_axis(const std::vector<TiltSample>& samples) {
   std::vector<Rigid> D;
   std::vector<double> commanded;
   cv::Vec3d sum(0, 0, 0);
   for (const TiltSample& k : samples) {
-    if (std::abs(k.commanded_deg) < kMinSampleDeg) continue;
-    D.push_back(k.tilted * k.level.inverse());
+    const Rigid moved = k.tilted * k.level.inverse();
+    if (cv::norm(rot_log(moved.R)) < kMinSampleDeg * kRad || k.commanded_deg == 0) continue;
+    D.push_back(moved);
     commanded.push_back(k.commanded_deg);
     sum += rot_log(D.back().R) * (k.commanded_deg > 0 ? 1.0 : -1.0);
   }
@@ -149,14 +160,21 @@ double tilt_fit_error(const DotTable& table, const TiltAxis& axis, const std::ve
   return worst;
 }
 
-bool tilt_axis_usable(const TiltAxis& a) { return a.scale >= kMinScale && a.scale <= kMaxScale && a.residual_mm <= kMaxFitErrorMm; }
+bool tilt_axis_usable(const TiltAxis& a) { return a.residual_mm <= kMaxFitErrorMm; }
 
-std::vector<double> tilt_calib_angles(const std::vector<double>& scan_tilts_deg) {
-  double lo = 0, hi = 0;
-  for (double a : scan_tilts_deg) { lo = std::min(lo, a); hi = std::max(hi, a); }
-  if (lo < 0 && hi > 0) return {lo, lo / 2, hi / 2, hi};
-  const double far = hi > 0 ? hi : lo;
-  if (far == 0) return {};
-  return {far / 4, far / 2, far * 3 / 4, far};
+std::vector<double> tilt_calib_angles(double min_deg, double max_deg) {
+  std::vector<double> out;
+  for (double part : {1.0, 0.5})
+    for (double far : {max_deg, min_deg})
+      if (far != 0) out.push_back(far * part);
+  return out;
 }
+
+double arm_angle(const Machine& m, const Rigid& pose) {
+  const double theta = axis_pose(m.rig_from_axis.inverse(), pose).theta_deg;
+  const Rigid moved = pose * machine_pose(m, theta, 0).inverse();
+  return m.tilt->u.dot(rot_log(moved.R)) / kRad;
+}
+Rigid without_tilt(const Machine& m, const Rigid& pose) { return arm(*m.tilt, -arm_angle(m, pose)) * pose; }
+Rigid turn_axis_at(const Machine& m, double alpha_deg) { return (arm(*m.tilt, alpha_deg) * m.rig_from_axis).inverse(); }
 }  // namespace scanner

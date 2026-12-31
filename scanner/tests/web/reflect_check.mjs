@@ -43,6 +43,17 @@ assert.equal(cloud.n, n, 'the input is not touched');
   assert.equal(left.wall, what.filter((v) => v === 'wall').length, 'the wall has no holes');
   assert.ok(!left.air, 'the points in the air go');
 }
+// Four stations around a face: a false patch above it that two of them see (each confirms the other's) goes, the other two look through it.
+{
+  const c4 = [], st = [], p = [], f = [];
+  for (let s = 0; s < 4; s++) { st.push({ first_frame: s, frames: 1 }); for (const side of [-0.1, 0.1]) c4.push(250 * Math.cos(s * Math.PI / 2 + side), 250 * Math.sin(s * Math.PI / 2 + side), 120); }
+  for (let s = 0; s < 4; s++) for (let x = -10; x < 10; x += 0.2) for (let y = -10; y < 10; y += 0.2) { p.push(x, y, 10); f.push(s); }
+  const face = f.length;
+  for (const s of [0, 1]) for (let x = -3; x < 3; x += 0.2) for (let y = -3; y < 3; y += 0.2) { p.push(x, y, 13); f.push(s); }
+  const m = f.length, o = reflections({ pos: Float32Array.from(p), w: Float32Array.from(f, (_, i) => i), src: new Uint8Array(m).fill(2), frame: Uint32Array.from(f), col: null, n: m }, Float32Array.from(c4), st);
+  assert.equal(o.w.filter((i) => i >= face).length, 0, 'the false patch goes');
+  assert.equal(o.n, face, 'the face stays');
+}
 // one station cannot judge itself
 assert.equal(reflections(cloud, cams, [{ first_frame: 0, frames: 2 }]).n, n);
 console.log('reflect ok');

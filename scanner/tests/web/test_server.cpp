@@ -42,7 +42,7 @@ struct Fixture {
     std::ofstream(cli) << "#!/bin/sh\n"
                           "echo \"$*\" >> '" << (dir / "calls.txt").string() << "'\n"
                           "echo \"fake $3\"\n"
-                          "if [ \"$3\" = preview ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; then\n"
+                          "if [ \"$3\" = preview ] || [ \"$3\" = scan ] || [ \"$3\" = scan-pose ] || [ \"$3\" = turntable-calib ]; then\n"
                           "  trap 'echo terminated; exit 143' TERM\n"
                           "  while [ -f '" << (dir / "slow").string() << "' ]; do sleep 0.05; done\n"
                           "fi\n"
@@ -220,6 +220,26 @@ TEST(WebServer, AFullScanGoesOnWithoutItsPage) {
   fs::remove(f.dir / "slow");
 }
 
+// The turntable calibration too: a phone that locked its screen cost it twice in one night.
+TEST(WebServer, TheTurntableCalibrationGoesOnWithoutItsPage) {
+  Fixture f(300ms);
+  auto a = f.client("A"), b = f.client("B");
+  fs::create_directories(f.dir / "calib");
+  fs::copy_file(fs::path(SCANNER_TEST_DATA) / "turntable/calib.json", f.dir / "calib/calib.json");
+  std::ofstream(f.dir / "slow") << "";
+  const auto started = post(a, "/api/turntable/calib");
+  ASSERT_EQ(started->status, 200) << started->body;
+  std::this_thread::sleep_for(1500ms);
+  EXPECT_TRUE(f.server->jobs().running());
+  const json st = J(b.Get("/api/status"));
+  EXPECT_TRUE(st["owner"]);   // whoever opens the page next takes it over ...
+  EXPECT_EQ(st["job"]["name"], "calib-turntable");
+  ASSERT_EQ(post(b, "/api/job/cancel")->status, 200);   // ... and can stop it
+  EXPECT_FALSE(f.server->jobs().running());
+  EXPECT_TRUE(f.server->jobs().status().cancelled);
+  fs::remove(f.dir / "slow");
+}
+
 TEST(WebServer, AMoveIsStoppedWhenThePageIsGone) {
   Fixture f(300ms);
   auto a = f.client("A");
@@ -290,17 +310,50 @@ TEST(WebServer, ScanRunsTheFullScanWhenTheMotorIsThere) {
 }
 
 const auto kTilts = [](ServerOptions& o) { o.cfg.motor.scan_tilts_deg = {15}; };
+void save_tilt_calib(const fs::path& dir, bool tilt = true) {
+  CalibFile c;
+  c.model.cam0.K = c.model.cam1.K = cv::Matx33d(1800, 0, 700, 0, 1800, 500, 0, 0, 1);
+  c.model.cam0.size = c.model.cam1.size = {1456, 1088};
+  c.turntable = TurntableCalib{};
+  c.turntable->table.dots.resize(72);
+  c.turntable->disc_on_axis = Rigid{};
+  if (tilt) c.turntable->tilt_axis = TiltAxis{};
+  save_calib(dir / "calib/calib.json", c);
+}
+
+// The angles are chosen for every scan; the calibration is not asked again for new ones.
+TEST(WebServer, TheTiltAnglesComeWithTheScan) {
+  Fixture f(10s, kTilts);
+  auto a = f.client();
+  std::ofstream(f.dir / "motor") << "";
+  EXPECT_EQ(post(a, "/api/scan", {{"tilts", {20}}})->status, 409);   // no tilt calibration
+  EXPECT_EQ(f.calls(), "");
+  save_tilt_calib(f.dir);
+  const json st = J(a.Get("/api/status"));
+  EXPECT_EQ(st["calib"]["tilt"], true);
+  EXPECT_EQ(st["tilt"], (json{{"min_deg", -30}, {"max_deg", 30}, {"scan_deg", {15}}}));
+  for (const json& bad : {json{31}, json{2}, json{"a"}, json{5, 6, 7, 8, 9}, json(7)}) EXPECT_EQ(post(a, "/api/scan", {{"tilts", bad}})->status, 400) << bad;
+  ASSERT_EQ(post(a, "/api/scan", {{"tilts", {20, -12.5}}})->status, 200);
+  f.wait_idle();
+  EXPECT_NE(f.calls().find("pose.json --tilts=20,-12.5\n"), std::string::npos) << f.calls();
+  for (int i = 0; i < 60 && f.calls().find("tilt --home") == std::string::npos; ++i) std::this_thread::sleep_for(50ms);
+  f.wait_idle();
+  ASSERT_EQ(post(a, "/api/scan", {{"tilts", json::array()}})->status, 200);   // none, though the settings have one
+  f.wait_idle();
+  EXPECT_NE(f.calls().find("pose.json --tilts=0\n"), std::string::npos) << f.calls();
+}
 
 TEST(WebServer, AScanWithTiltGoesHome) {
   Fixture f(10s, kTilts);
   auto a = f.client();
+  save_tilt_calib(f.dir);
   std::ofstream(f.dir / "motor") << "";
   ASSERT_EQ(post(a, "/api/scan")->status, 200);
   f.wait_idle();
   const std::string dir = (f.dir / "scan").string();
   // once the scan is over the arm goes home, and the status still says how the scan ended
   const std::string cfg = "--config " + (f.dir / "scanner.json").string();
-  const std::string want = cfg + " scan --out " + dir + " --pose " + dir + "/pose.json\n" + cfg + " tilt --home\n";
+  const std::string want = cfg + " scan --out " + dir + " --pose " + dir + "/pose.json --tilts=15\n" + cfg + " tilt --home\n";
   for (int i = 0; i < 60 && f.calls() != want; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
   EXPECT_EQ(f.calls(), want);
   f.wait_idle();
@@ -339,6 +392,7 @@ TEST(WebServer, StoppedScanWithTiltGoesHomeButAllOffDoesNot) {
   for (const char* route : {"/api/job/cancel", "/api/off"}) {
     Fixture f(10s, kTilts);
     auto a = f.client();
+    save_tilt_calib(f.dir);
     std::ofstream(f.dir / "motor") << "";
     std::ofstream(f.dir / "slow") << "";
     ASSERT_EQ(post(a, "/api/scan")->status, 200);
@@ -806,10 +860,12 @@ TEST(WebServer, TheScannerBuildsTheMesh) {
   write_ply(f.dir / "scan/scan.ply", {ProfilePoint{{1, 2, 3}, 1, 2, 0, 0, 0, {}}});
   EXPECT_EQ(ask(b)->status, 403);
   EXPECT_EQ(ask(a, R"({"cut": -1})")->status, 400);
-  auto r = ask(a, R"({"cut": 2.5, "reflections": false})");
+  auto r = ask(a, R"({"cut": 2.5, "reflections": false, "align": true})");
   ASSERT_EQ(r->status, 200);
   EXPECT_EQ(r->body, "MESH --cut");
-  EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 2.5 --keep-reflections"), std::string::npos);
+  EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 2.5 --align --keep-reflections"), std::string::npos);
+  EXPECT_EQ(ask(a, R"({"poisson": true})")->status, 200);
+  EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 1.5 --poisson"), std::string::npos);
   std::ofstream(f.dir / "fail_mesh") << "1";
   r = ask(a);
   EXPECT_EQ(r->status, 500);
@@ -824,7 +880,43 @@ TEST(WebServer, TheScannerBuildsTheMesh) {
   waiting.join();
   EXPECT_EQ(status, 409);
   f.server->jobs().wait();
-  EXPECT_TRUE(fs::is_empty(f.dir / "scan") || !fs::exists(f.dir / "scan/mesh-1.bin"));
+  EXPECT_FALSE(fs::exists(f.dir / "scan/mesh.bin"));
+}
+
+// The mesh of a full scan is made when the scan ends, without a page asking; the page then gets that one.
+TEST(WebServer, AFullScanGetsItsMeshByItself) {
+  for (const bool tilted : {true, false}) {
+    Fixture f(10s, kTilts);
+    auto a = f.client();
+    a.set_read_timeout(10s);
+    save_tilt_calib(f.dir);
+    std::ofstream(f.dir / "motor") << "";
+    std::ofstream(f.dir / "slow") << "";
+    ASSERT_EQ(post(a, "/api/scan", {{"tilts", tilted ? json{15} : json::array()}})->status, 200);
+    write_ply(f.dir / "scan/scan.ply", {ProfilePoint{{1, 2, 3}, 1, 2, 0, 0, 0, {}}});
+    fs::remove(f.dir / "slow");
+    const std::string want = std::string(" --cut 1.5") + (tilted ? " --align" : "") + "\n";
+    for (int i = 0; i < 80 && f.calls().find(want) == std::string::npos; ++i) std::this_thread::sleep_for(50ms);
+    EXPECT_NE(f.calls().find(want), std::string::npos) << f.calls();
+    const auto meshes = [&] { size_t n = 0; const std::string c = f.calls(); for (size_t at = 0; (at = c.find(" mesh --scan", at)) != std::string::npos; ++at) n++; return n; };
+    const auto ask = [&](const json& b) { return a.Post("/api/scan/mesh", b.dump(), "application/json"); };
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(ask({{"cut", 1.5}, {"reflections", true}, {"align", tilted}})->status, 200);
+    EXPECT_EQ(meshes(), 1u);
+    EXPECT_EQ(ask({{"cut", 2}, {"reflections", true}, {"align", tilted}})->status, 200);   // other settings: a new one
+    EXPECT_EQ(meshes(), 2u);
+  }
+}
+
+TEST(WebServer, AStoppedScanGetsNoMeshByItself) {
+  Fixture f(10s, kTilts);
+  auto a = f.client();
+  std::ofstream(f.dir / "motor") << "";
+  std::ofstream(f.dir / "slow") << "";
+  ASSERT_EQ(post(a, "/api/scan", {{"tilts", json::array()}})->status, 200);
+  write_ply(f.dir / "scan/scan.ply", {ProfilePoint{{1, 2, 3}, 1, 2, 0, 0, 0, {}}});
+  ASSERT_EQ(post(a, "/api/job/cancel")->status, 200);
+  std::this_thread::sleep_for(1500ms);
+  EXPECT_EQ(f.calls().find(" mesh --scan"), std::string::npos);
 }
 
 TEST(WebServer, PosesAreSentAsTheyAre) {   // packing them took the scanner seconds, again and again during a scan

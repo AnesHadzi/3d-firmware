@@ -2,7 +2,10 @@
 // applied to its points and its cameras, on top of the dot pose they already have. Points are never edited.
 //   dots on:  the dot pose (nothing to do)      dots off: the motor angle about the calibrated axis
 //   icp:      then point-to-plane ICP of all stations against each other, each held weakly where it started
+// The scanner has the same ICP (src/mesh/align.cpp): change both.
 // Nothing here touches the page, so node can test it.
+
+import { movement, anchored } from './moved.js';
 
 const RAD = Math.PI / 180;
 // The pull back to the starting pose, against the data's pull (1 = as strong as all points). The shift is held much
@@ -24,16 +27,16 @@ const MARK_DEG = 0.5;
 const mul = (A, B) => { const R = new Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) R[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j]; return R; };
 const rot = (R, v) => [R[0] * v[0] + R[1] * v[1] + R[2] * v[2], R[3] * v[0] + R[4] * v[1] + R[5] * v[2], R[6] * v[0] + R[7] * v[1] + R[8] * v[2]];
 export const apply = (T, v) => { const p = rot(T.R, v); return [p[0] + T.t[0], p[1] + T.t[1], p[2] + T.t[2]]; };
-const compose = (A, B) => ({ R: mul(A.R, B.R), t: apply(A, B.t) });   // B first, then A
-const invert = (T) => { const R = [T.R[0], T.R[3], T.R[6], T.R[1], T.R[4], T.R[7], T.R[2], T.R[5], T.R[8]]; const t = rot(R, T.t); return { R, t: [-t[0], -t[1], -t[2]] }; };
+export const compose = (A, B) => ({ R: mul(A.R, B.R), t: apply(A, B.t) });   // B first, then A
+export const invert = (T) => { const R = [T.R[0], T.R[3], T.R[6], T.R[1], T.R[4], T.R[7], T.R[2], T.R[5], T.R[8]]; const t = rot(R, T.t); return { R, t: [-t[0], -t[1], -t[2]] }; };
 export const between = (a, b) => compose(invert(a), b);   // where b puts a point, seen from a
-function rotExp(w) {
+export function rotExp(w) {
   const a = Math.hypot(w[0], w[1], w[2]);
   if (a < 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const x = w[0] / a, y = w[1] / a, z = w[2] / a, c = Math.cos(a), s = Math.sin(a), k = 1 - c;
   return [k * x * x + c, k * x * y - s * z, k * x * z + s * y, k * x * y + s * z, k * y * y + c, k * y * z - s * x, k * x * z - s * y, k * y * z + s * x, k * z * z + c];
 }
-function rotLog(R) {
+export function rotLog(R) {
   const v = [(R[7] - R[5]) / 2, (R[2] - R[6]) / 2, (R[3] - R[1]) / 2];
   const s = Math.hypot(...v), a = Math.atan2(s, (R[0] + R[4] + R[8] - 1) / 2);
   return s < 1e-12 ? v : v.map((q) => q * a / s);
@@ -139,19 +142,49 @@ function solve(A, b, n) {   // Gaussian elimination; A is symmetric positive def
   return x;
 }
 
+// The middle of the object and its size: turns are taken about it, and weighed like moves at that distance.
+function middleOf(stations, T) {
+  const mid = [0, 0, 0];
+  let count = 0, size = 0;
+  stations.forEach((s, k) => { for (let i = 0; i < s.pts.length; i += 30) { const q = apply(T[k], [s.pts[i], s.pts[i + 1], s.pts[i + 2]]); for (let a = 0; a < 3; a++) mid[a] += q[a]; size += q[0] * q[0] + q[1] * q[1] + q[2] * q[2]; count++; } });
+  if (!count) return null;
+  for (let a = 0; a < 3; a++) mid[a] /= count;
+  return { mid, L: Math.max(5, Math.sqrt(Math.max(0, size / count - (mid[0] ** 2 + mid[1] ** 2 + mid[2] ** 2)))) };
+}
+
+// How far the surface moves along its normals (mm, rms) for the turn or move of 1 mm that shows least: near 0 for a round or
+// flat object, whose shape cannot say where it is.
+export function gripOf(stations) {
+  const m = middleOf(stations, stations.map(identity));
+  if (!m) return 0;
+  const { mid, L } = m, H = new Float64Array(36);
+  let n = 0;
+  for (const s of stations) {
+    const { pts } = thin(s.pts, LEVELS[0].voxel), nrm = normals(pts, LEVELS[0].voxel * 3, s.cam);
+    for (let i = 0; i < pts.length; i += 3) {
+      const a = nrm[i], b = nrm[i + 1], c = nrm[i + 2], x = pts[i] - mid[0], y = pts[i + 1] - mid[1], z = pts[i + 2] - mid[2];
+      if (!a && !b && !c) continue;
+      const J = [(y * c - z * b) / L, (z * a - x * c) / L, (x * b - y * a) / L, a, b, c];
+      for (let p = 0; p < 6; p++) for (let q = 0; q < 6; q++) H[p * 6 + q] += J[p] * J[q];
+      n++;
+    }
+  }
+  if (n < 6) return 0;
+  for (let p = 0; p < 36; p++) H[p] = H[p] / n + (p % 7 ? 0 : 1e-9);
+  let x = [1, 0.9, 1.1, 0.8, 1.2, 1], len = 1;
+  for (let it = 0; it < 50; it++) { x = solve(H.slice(), x.slice(), 6); len = Math.hypot(...x); x = Array.from(x, (v) => v / len); }   // inverse iteration: 1 / len is the smallest eigenvalue
+  return Math.sqrt(1 / len);
+}
+
 // Stations [{pts: Float32Array xyz, cam: [x, y, z] or view: direction to the camera per point}] and their starting
 // transforms -> the aligned transforms. holdShift: one pull, or [x, y, z].
 // All stations are moved together: every iteration solves for all of them at once.
 export function icpStations(stations, start, progress = () => {}, holdShift = HOLD_SHIFT, samples = SAMPLES, iterations = ITERATIONS) {
   const n = stations.length, T = start.map((s) => ({ R: s.R.slice(), t: s.t.slice() }));
   if (n < 2) return T;
-  // the middle of the object and its size: rotations are taken about it, and weighed like movements at that distance
-  const mid = [0, 0, 0];
-  let count = 0, size = 0;
-  stations.forEach((s, k) => { for (let i = 0; i < s.pts.length; i += 30) { const q = apply(T[k], [s.pts[i], s.pts[i + 1], s.pts[i + 2]]); for (let a = 0; a < 3; a++) mid[a] += q[a]; size += q[0] * q[0] + q[1] * q[1] + q[2] * q[2]; count++; } });
-  if (!count) return T;
-  for (let a = 0; a < 3; a++) mid[a] /= count;
-  const L = Math.max(5, Math.sqrt(Math.max(0, size / count - (mid[0] ** 2 + mid[1] ** 2 + mid[2] ** 2))));
+  const m = middleOf(stations, T);
+  if (!m) return T;
+  const { mid, L } = m;
 
   LEVELS.forEach(({ voxel, dist }, level) => {
     const local = stations.map((s) => { const t = thin(s.pts, voxel, s.view); return { pts: t.pts, nrm: normals(t.pts, voxel * 3, s.cam, t.view) }; });
@@ -238,8 +271,9 @@ const angleDeg = (T) => Math.hypot(...rotLog(T.R)) / RAD;
 
 // cloud {pos, frame, src, n}, cams (per frame, mesh.js frameCameras), stations (scanfile.js) ->
 // { pos, cams } moved by the stations' transforms, and a table: how far each station is from its motor angle
-// (against station 1) and whether its dot pose differs from the motor by more than MARK_DEG.
-export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false } = {}, progress) {
+// (against station 1) and whether its dot pose differs from the motor by more than MARK_DEG. After ICP also moved: whether the object
+// moved on the disc (moved.js). given {moves, grip}: ICP's corrections, made by the scanner already.
+export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false, given = null } = {}, progress) {
   const motor = motorTransforms(stations, stepDeg);
   let T = stations.map((s, k) => (dots ? identity() : motor[k]));
   const stationOf = new Int16Array(cams.length / 6).fill(-1);
@@ -258,18 +292,22 @@ export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false
     if (k >= 0 && z > DISC_Z && x * x + y * y < DISC_R * DISC_R) list[k].push(x, y, z);
   }
   const seen = stations.map((s, k) => ({ pts: Float32Array.from(list[k]), cam: sum[k].slice(0, 3).map((v) => v / Math.max(sum[k][3], 1)) }));
-  if (icp) {
+  let fix = given && given.moves, grip = given ? given.grip : 0;
+  if (icp && !fix) {
     // each station's points as the start places them, so that ICP's transform is only the correction
     const placed = seen.map((s, k) => {
       const pts = new Float32Array(s.pts.length);
       for (let i = 0; i < pts.length; i += 3) pts.set(apply(T[k], [s.pts[i], s.pts[i + 1], s.pts[i + 2]]), i);
       return { pts, cam: apply(T[k], s.cam) };
     });
-    const fix = icpStations(placed, placed.map(identity), progress, dots ? HOLD_SHIFT : HOLD_SHIFT_MOTOR, SCAN_SAMPLES, SCAN_ITERATIONS);
-    T = T.map((t, k) => compose(fix[k], t));
+    const about = middleOf(placed, placed.map(identity));
+    fix = icpStations(placed, placed.map(identity), progress, dots ? HOLD_SHIFT : HOLD_SHIFT_MOTOR, SCAN_SAMPLES, SCAN_ITERATIONS);
+    if (about) fix = anchored(fix, stations, about.mid);
+    grip = gripOf(placed);
   }
+  if (fix) T = T.map((t, k) => compose(fix[k], t));
 
-  const pos = Float32Array.from(cloud.pos.subarray(0, cloud.n * 3)), moved = Float32Array.from(cams);
+  const pos = Float32Array.from(cloud.pos.subarray(0, cloud.n * 3)), camsNow = Float32Array.from(cams);
   const still = T.map((t) => t.R.every((v, i) => v === identity().R[i]) && t.t.every((v) => v === 0));
   for (let i = 0; i < cloud.n; i++) {
     const k = stationOf[cloud.frame[i]] ?? -1;
@@ -277,7 +315,7 @@ export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false
   }
   for (let f = 0; f < stationOf.length; f++) {
     const k = stationOf[f];
-    if (k >= 0 && !still[k]) for (let c = 0; c < 6; c += 3) moved.set(apply(T[k], [cams[f * 6 + c], cams[f * 6 + c + 1], cams[f * 6 + c + 2]]), f * 6 + c);
+    if (k >= 0 && !still[k]) for (let c = 0; c < 6; c += 3) camsNow.set(apply(T[k], [cams[f * 6 + c], cams[f * 6 + c + 1], cams[f * 6 + c + 2]]), f * 6 + c);
   }
 
   // against station 1, so a movement of everything together does not count
@@ -291,5 +329,5 @@ export function align(cloud, cams, stations, stepDeg, { dots = true, icp = false
     const d = between(used[0], used[k]), q = apply(d, at);
     return { deg: k ? angleDeg(d) : 0, mm: k ? Math.hypot(q[0] - at[0], q[1] - at[1], q[2] - at[2]) : 0, marked: k > 0 && angleDeg(between(dotted[0], dotted[k])) > MARK_DEG };
   });
-  return { pos, cams: moved, table, T };
+  return { pos, cams: camsNow, table, T, moved: fix ? movement(fix, stations, at, grip) : null };
 }

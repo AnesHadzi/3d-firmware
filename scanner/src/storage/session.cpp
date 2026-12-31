@@ -74,7 +74,8 @@ void write_png16(const fs::path& file, const Image16& img) {
   if (!ok) throw CaptureError("cannot write " + file.string());
 }
 
-void write_stereo_png16(const fs::path& dir, const std::string& stem, const StereoPair& p) {
+void write_stereo_png16(const fs::path& dir, const std::string& stem, const StereoPair& p, double keep_free_gb) {
+  if (keep_free_gb > 0 && free_space_gb(dir) < keep_free_gb) throw CaptureError("too little space left in " + dir.string());
   fs::create_directories(dir);
   write_png16(dir / (stem + "_cam0.png"), p.f0.img);
   write_png16(dir / (stem + "_cam1.png"), p.f1.img);

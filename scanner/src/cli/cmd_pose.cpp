@@ -28,12 +28,14 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));
   // The table is known up to a quarter turn (four alike index dots): the disc's offset from the motor axis says which one.
   const cv::Vec2d offset = calib.turntable->center_offset_mm;
+  SearchCheck check(expect_deg);
+  std::optional<double> search_near = expect_deg;   // picks the quarter turn
   if (expect_deg) {
     tt.expect_turn(*expect_deg);
   } else if (tt.set_center_offset(offset); cv::norm(offset) < kMinCenterOffsetMm) {   // then only the previous pose can (the disc turned less than 45 deg since)
     std::printf("pose: WARNING the calibration has no usable disc offset (%.2f mm): the dots can be numbered a quarter turn (90 deg) off; run turntable-calib\n",
                 cv::norm(offset));
-    if (const auto last = out_json.empty() ? std::nullopt : read_pose_file(out_json)) tt.expect_turn(axis_pose(axis_from_rig, *last).theta_deg);
+    if (const auto last = out_json.empty() ? std::nullopt : read_pose_file(out_json)) tt.expect_turn(*(search_near = axis_pose(axis_from_rig, *last).theta_deg));
   }
   PoseCollector col(PoseMeasureParams{tc.pose_frames, tc.pose_still_deg, tc.pose_still_mm, tc.pose_min_arc_deg}, axis_from_rig);
   PoseMeasurement result;
@@ -79,6 +81,11 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       const Rigid predicted = tt.locked() || !start ? tt.predict(p.f0.ts_ns) : *start;
       const CamObs d0 = tt.observe(0, p.f0.img, predicted, acquiring), d1 = tt.observe(1, p.f1.img, predicted, acquiring);
       const PoseEstimate e = tt.update(p.f0.ts_ns, predicted, acquiring, d0, d1);
+      if (e.valid && e.acquired && !check.believe(e.axis.theta_deg)) {   // search again in the next picture
+        tt.reset();
+        if (search_near) tt.expect_turn(*search_near);
+        return secs() <= tc.pose_timeout_s;
+      }
       col.add(e);
       const PoseMeasurement m = col.state();
       if (m.ok) {
@@ -133,7 +140,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   if (log && still_frame) {   // test record: the picture pair of this station, next to the dot record
     char name[32];
     std::snprintf(name, sizeof name, "station_%02d", log->run);
-    try { write_stereo_png16(log->file.parent_path() / "dot_images", name, *still_frame); }
+    try { write_stereo_png16(log->file.parent_path() / "dot_images", name, *still_frame, kKeepForScanGb); }
     catch (const std::exception& e) { std::fprintf(stderr, "pose: warning: pictures not saved: %s\n", e.what()); }
   }
   write(result);

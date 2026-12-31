@@ -30,13 +30,23 @@ std::string machine_check(const StereoModel& s, const DotTable& table, const std
                           double theta0_deg, double alpha0_deg, const Rigid& measured, const SolveParams& p);
 
 struct TiltSample { double commanded_deg; Rigid level, tilted; };   // two poses at the same turn
-// The line the arm turns about. nullopt: fewer than 3 samples of 2 deg or more.
+// The arm's angle between two poses at the same turn, before its axis is known: the first real tilt (2 deg or more) sets which
+// way is positive (`positive`, zero until then) by its command, later ones get their sign from the poses alone.
+double signed_tilt(const Rigid& level, const Rigid& tilted, double commanded_deg, cv::Vec3d& positive);
+// The line the arm turns about. The angles come from the poses; commanded_deg only says which way
+// is positive. nullopt: fewer than 3 samples where the arm really turned 2 deg or more.
 std::optional<TiltAxis> fit_tilt_axis(const std::vector<TiltSample>& samples);
 // The largest distance, over all dots and samples, between the measured dot and the dot turned about the fitted line.
 double tilt_fit_error(const DotTable& table, const TiltAxis& axis, const std::vector<TiltSample>& samples);
-// false: the arm did not move as commanded, or not about one rigid axis; such a fit is not kept.
+// false: the arm did not move about one rigid axis; such a fit is not kept.
 bool tilt_axis_usable(const TiltAxis& a);
-// The arm angles to calibrate at, from motor.scan_tilts_deg: never further, and never to a side the scan does not go.
-// Empty: the scan does not tilt, and the calibration leaves the arm alone.
-std::vector<double> tilt_calib_angles(const std::vector<double>& scan_tilts_deg);
+// The arm angles to calibrate at: the whole safe range, each end and half of it, alternating: small moves
+// stick in the gear. The axis found is a line, so a
+// scan may then use any angle.
+std::vector<double> tilt_calib_angles(double min_deg, double max_deg);
+// How far the arm is from where it was calibrated as level, with its sign, from the measured pose. m.tilt must be there.
+double arm_angle(const Machine& m, const Rigid& pose);
+// The pose with the arm turned back to level, and the turn axis (axis <- rig) with the arm at alpha.
+Rigid without_tilt(const Machine& m, const Rigid& pose);
+Rigid turn_axis_at(const Machine& m, double alpha_deg);
 }  // namespace scanner

@@ -53,6 +53,28 @@ void Servo::write_pulse(double pulse_us) {
     throw HardwareError("servo: cannot program " + dir_.string() + " (is the user in group gpio, and is the PWM free?)");
 }
 
+void Servo::glide(double us) {
+  constexpr double kDegPerS = 20, kStepS = 0.01;
+  double from = last_us_;
+  if (from < 0 && read_word(dir_ / "enable") == "1") from = std::atof(read_word(dir_ / "duty_cycle").c_str()) / 1000;   // it still holds from the last scan
+  if (from >= io_.servo_pulse_min_us && from <= io_.servo_pulse_max_us) {   // else nobody knows where it is
+    const double us_per_s = kDegPerS * (io_.servo_pulse_max_us - io_.servo_pulse_min_us) / io_.servo_range_deg;
+    const int n = int(std::fabs(us - from) / (us_per_s * kStepS));
+    for (int i = 1; i <= n; ++i) {
+      write_pulse(from + (us - from) * i / (n + 1));
+      std::this_thread::sleep_for(std::chrono::duration<double>(kStepS));
+    }
+  }
+  write_pulse(us);
+  last_us_ = us;
+}
+
+void Servo::glide_to(double deg) {
+  const double us = servo_pulse_us(io_, deg);
+  std::lock_guard<std::mutex> l(m_);
+  if (!done_) glide(us);
+}
+
 void Servo::set_angle(double deg) {
   const double us = servo_pulse_us(io_, deg);
   std::lock_guard<std::mutex> l(m_);
@@ -66,8 +88,7 @@ void Servo::finish(double deg) {
   std::lock_guard<std::mutex> l(m_);
   if (done_) return;
   done_ = true;
-  write_pulse(us);
-  last_us_ = us;
+  glide(us);
 }
 
 void Servo::off() {

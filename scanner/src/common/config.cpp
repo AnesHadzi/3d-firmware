@@ -1,5 +1,6 @@
 #include "common/config.hpp"
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <nlohmann/json.hpp>
@@ -107,7 +108,7 @@ Config load_config(const std::filesystem::path& file) {
     r.get("enabled", x.enabled); r.get("dots", x.dots); r.get("index_every", x.index_every);
     r.get("ring_radius_mm", x.ring_radius_mm); r.get("ring_z_mm", x.ring_z_mm); r.get("dot_radius_mm", x.dot_radius_mm);
     r.get("index_radius_mm", x.index_radius_mm); r.get("bevel_deg", x.bevel_deg); r.get("min_contrast", x.min_contrast);
-    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("pose_min_arc_deg", x.pose_min_arc_deg); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
+    r.get("exposure_us", x.exposure_us); r.get("gain", x.gain); r.get("crop_radius_mm", x.crop_radius_mm); r.get("crop_z_min_mm", x.crop_z_min_mm); r.get("drop_disc_mm", x.drop_disc_mm); r.get("crop_z_max_mm", x.crop_z_max_mm); r.get("disc_radius_mm", x.disc_radius_mm); r.get("pose_min_arc_deg", x.pose_min_arc_deg); r.get("min_dots", x.min_dots); r.get("motion_margin_px", x.motion_margin_px); r.get("sigma_px", x.sigma_px);
     r.get("calib_min_turn_deg", x.calib_min_turn_deg); r.get("calib_max_seconds", x.calib_max_seconds); r.get("pose_frames", x.pose_frames); r.get("pose_still_deg", x.pose_still_deg); r.get("pose_still_mm", x.pose_still_mm); r.get("pose_timeout_s", x.pose_timeout_s);
     r.ignore({"wobble_smooth_s", "min_step_deg", "roi_extra_mm"});
     r.finish();
@@ -155,7 +156,7 @@ Config load_config(const std::filesystem::path& file) {
   }
   {
     auto r = top.section("peaks"); auto& x = c.peaks;
-    r.get("threshold", x.threshold); r.get("min_contrast", x.min_contrast);
+    r.get("threshold", x.threshold); r.get("laser_off_threshold", x.laser_off_threshold); r.get("min_contrast", x.min_contrast);
     r.get("second_peak_ratio", x.second_peak_ratio); r.get("split_radius", x.split_radius);
     r.get("far_peak_ratio", x.far_peak_ratio); r.get("max_asymmetry", x.max_asymmetry);
     r.get("asym_slack", x.asym_slack); r.get("max_run", x.max_run);
@@ -166,6 +167,8 @@ Config load_config(const std::filesystem::path& file) {
     r.ignore({"roi_z_min_mm", "roi_z_max_mm"});
     r.finish();
     if (!(x.steger_sigma >= 0.8 && x.steger_sigma <= 8)) throw ConfigError(name + ": peaks.steger_sigma must be 0.8..8");
+    if (!(x.laser_off_threshold >= 0 && x.laser_off_threshold < 1023)) throw ConfigError(name + ": peaks.laser_off_threshold must be 0 (off) or up to 1022");
+    if (!(c.turntable.drop_disc_mm >= 0 && c.turntable.drop_disc_mm <= 20)) throw ConfigError(name + ": turntable.drop_disc_mm must be 0 (off) to 20");
   }
   {
     auto r = top.section("profile"); auto& x = c.profile;
@@ -184,17 +187,31 @@ Config load_config(const std::filesystem::path& file) {
     auto r = top.section("motor"); auto& x = c.motor;
     r.get("device", x.device); r.get("step_deg", x.step_deg); r.get("firmware", x.firmware); r.get("tilt_ratio", x.tilt_ratio); r.get("tilt_deg_per_s", x.tilt_deg_per_s);
     r.get("scan_tilts_deg", x.scan_tilts_deg); r.get("tilt_scan_cycles", x.tilt_scan_cycles);
+    r.get("tilt_min_deg", x.tilt_min_deg); r.get("tilt_max_deg", x.tilt_max_deg);
     r.finish();
     if (!(x.step_deg > 0 && x.step_deg < 45)) throw ConfigError(name + ": motor.step_deg must be above 0 and below 45");
     if (!(x.tilt_ratio >= 1 && x.tilt_ratio <= 200)) throw ConfigError(name + ": motor.tilt_ratio must be 1..200");
     if (!(x.tilt_deg_per_s >= 1 && x.tilt_deg_per_s <= 90)) throw ConfigError(name + ": motor.tilt_deg_per_s must be 1..90");
-    bool angles_ok = x.scan_tilts_deg.size() <= 4;
-    for (double a : x.scan_tilts_deg) angles_ok = angles_ok && a != 0 && std::abs(a) <= 45;
-    if (!angles_ok) throw ConfigError(name + ": motor.scan_tilts_deg: at most 4 angles, each -45..45 and not 0");
+    if (!(x.tilt_min_deg >= -90 && x.tilt_min_deg <= 0 && x.tilt_max_deg >= 0 && x.tilt_max_deg <= 90))
+      throw ConfigError(name + ": motor.tilt_min_deg must be -90..0 and motor.tilt_max_deg 0..90");
+    if (const std::string e = scan_tilts_error(x); !e.empty()) throw ConfigError(name + ": motor.scan_tilts_deg: " + e);
     if (!(x.tilt_scan_cycles >= 1 && x.tilt_scan_cycles <= 20)) throw ConfigError(name + ": motor.tilt_scan_cycles must be 1..20");
   }
   top.finish();
   return c;
+}
+std::string scan_tilts_error(const MotorConfig& m) {
+  constexpr double kSmallest = 5;   // web/align.js takes a station within 3 deg of level for a level one
+  if (m.scan_tilts_deg.size() > 4) return "at most 4 tilt angles";
+  char b[96];
+  for (double a : m.scan_tilts_deg) {
+    if (!(a >= m.tilt_min_deg && a <= m.tilt_max_deg)) {
+      std::snprintf(b, sizeof b, "tilt angles must be from %g to %g deg", m.tilt_min_deg, m.tilt_max_deg);
+      return b;
+    }
+    if (std::abs(a) < kSmallest) return "a tilt angle must be at least 5 deg";
+  }
+  return "";
 }
 Config load_config_or_defaults(const std::filesystem::path& file, std::string& error) {
   error.clear();

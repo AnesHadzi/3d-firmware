@@ -30,7 +30,7 @@ struct ServeOptions {
   std::string config_error;   // the settings file could not be read: the page says so
 };
 // The mesh of a saved scan (scan.ply and poses.csv in `scan`), with calib.json as it is now -> one file for the web page (web/device_mesh.js).
-struct MeshCmdOptions { std::filesystem::path scan = "/run/scanner/scan", out; double cut = 1.5; bool reflections = true; int threads = 4; };
+struct MeshCmdOptions { std::filesystem::path scan = "/run/scanner/scan", out; double cut = 1.5; bool reflections = true, align = false, poisson = false; int threads = 4; };
 inline constexpr const char* kMeshMagic = "SCMESH1\n";
 int run_mesh(const Config& cfg, const MeshCmdOptions& o);
 // Web UI server (never touches the hardware itself; runs this program as a child for every hardware action).
@@ -57,13 +57,17 @@ int run_pose(const Config& cfg, const std::filesystem::path& out_json = {});
 int run_off(const Config& cfg);
 // Turns the disc by deg (motor board on USB; its firmware is updated first if needed).
 int run_move(const Config& cfg, double deg);
-// Tilts by deg through a ratio:1 gearbox (second motor on the board); the motor keeps holding afterwards.
+// Tilts by deg through a ratio:1 gearbox (second motor on the board); the motor is off afterwards.
 int run_tilt(const Config& cfg, double deg, double ratio, double deg_per_s);
 // Back to level (the dots, and the counted steps if they are out of view).
 int run_tilt_home(const Config& cfg);
 class MotorBoard;
 // Tilts to `target_deg` by the count, arriving from the same side each time.
 void tilt_to(MotorBoard& board, const Config& cfg, double target_deg);
+// The tilt gear can stick after a rest: swings the arm fast 15 deg both ways and back to where it was, inside the
+// safe range. A stuck gear can lose steps in this: check the arm with the dots afterwards.
+void loosen_tilt(MotorBoard& board, const Config& cfg);
+std::vector<double> tilt_loosen_angles(double at_deg, double min_deg, double max_deg);   // the angles of that swing
 double tilt_sync(MotorBoard& board, const Config& cfg);   // adds what the board moved since last asked, returns tilt_position
 double tilt_position(const Config& cfg);   // degrees from home by the counted steps
 void set_tilt_position(const Config& cfg, double deg);   // the arm is known to be there (0 = level)

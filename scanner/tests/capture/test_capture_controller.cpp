@@ -196,6 +196,24 @@ TEST(CaptureController, SnapshotSetsPinsThenAllOff) {
   r.expect_all_off();
 }
 
+// The first pairs may carry the light from before and are left out; of the others the mean is taken.
+TEST(CaptureController, LaserOffIsTheMeanOfPairsWithoutLaserAndLight) {
+  Rig r;
+  int first = -1;
+  auto source = [&first](int pulse, bool laser, bool led) {
+    if (first < 0) first = pulse;
+    const int n = pulse - first;
+    return Image16(16, 8, uint16_t(laser || led ? 1000 : n < 4 ? 500 : 60 + 2 * (n % 2)));
+  };
+  r.c0.set_image_source(source);
+  r.c1.set_image_source([](int, bool laser, bool led) { return Image16(16, 8, uint16_t(laser || led ? 1000 : 70)); });
+  r.laser.set(true);
+  const StereoPair p = r.ctl.laser_off(4000);
+  EXPECT_EQ(p.f0.img.at(3, 3), 61);
+  EXPECT_EQ(p.f1.img.at(3, 3), 70);
+  r.expect_all_off();
+}
+
 TEST(CaptureController, DestructorSwitchesAllOff) {
   FakeCamera c0{0}, c1{1};
   FakePin laser, led;

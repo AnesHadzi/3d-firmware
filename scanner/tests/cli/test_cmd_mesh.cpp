@@ -49,6 +49,18 @@ TEST(CmdMesh, WritesTheMeshAndWhichPointsWereKept) {
   float v[3];
   std::memcpy(v, b.data() + 32, 12);
   EXPECT_NEAR(v[2], 10, 0.05);
+  EXPECT_EQ(h[5], 0u);
+  o.align = true;   // the same with how the two stations were moved: 12 numbers each and the grip
+  ASSERT_EQ(run_mesh(cfg, o), kExitOk);
+  std::ifstream af(o.out, std::ios::binary);
+  const std::string ab(std::istreambuf_iterator<char>(af), {});
+  std::memcpy(h, ab.data() + 8, 24);
+  EXPECT_EQ(h[5], 2u);
+  const size_t moves = 32 + size_t(h[2]) * 12 + size_t(h[3]) * 12;
+  ASSERT_EQ(ab.size(), moves + 2 * 48 + 4 + (pts.size() + 7) / 8);
+  std::memcpy(v, ab.data() + moves, 12);
+  EXPECT_NEAR(v[0], 1, 1e-3);
+  EXPECT_NEAR(v[1], 0, 1e-2);
   fs::resize_file(dir / "scan.ply", fs::file_size(dir / "scan.ply") - 5);
   EXPECT_THROW(run_mesh(cfg, o), std::runtime_error);
   fs::remove_all(dir);

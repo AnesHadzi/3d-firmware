@@ -253,6 +253,11 @@ TEST(Profile, DimPeaksKeepTheirPointsWithLessWeight) {
   ASSERT_EQ(dim.points.size(), bright.points.size());   // nothing lost
   ASSERT_GT(bright.points.size(), 100u);
   for (size_t i = 0; i < dim.points.size(); ++i) EXPECT_NEAR(dim.points[i].weight, 0.25 * 0.25 * bright.points[i].weight, 1e-6 * bright.points[i].weight);   // (200/400)^2 per camera
+  c.snr_black = 60;   // the same line with the black level taken away reads 60 less and weighs the same
+  for (size_t i = 0; i < p0.size(); ++i) { p0.value[i] = 140; p1.value[i] = 140; }
+  const auto without_black = build_profile(rig.model, p0, p1, c);
+  ASSERT_EQ(without_black.points.size(), dim.points.size());
+  for (size_t i = 0; i < dim.points.size(); ++i) EXPECT_NEAR(without_black.points[i].weight, dim.points[i].weight, 1e-6 * dim.points[i].weight);
   c.snr_ref = 0;   // off: brightness does not matter
   const auto off = build_profile(rig.model, p0, p1, c);
   for (size_t i = 0; i < off.points.size(); ++i) EXPECT_NEAR(off.points[i].weight, bright.points[i].weight, 1e-9);

@@ -1,7 +1,8 @@
 import * as api from './api.js';
 import { RecordStream, PointCloud, addRecords } from './cloud.js';
 import { stationsFromPoses, posesCsv, posesReader, buildScanFile, parseScanFile, binaryStl, duration } from './scanfile.js';
-import { scanText, scanTime, jobClock, calibrated } from './status.js';
+import { turnsOf, movedText } from './moved.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, calibrated } from './status.js';
 
 const $ = (id) => document.getElementById(id);
 const KIND = { scan: 'Old scan', calib: 'Calibration', plane: 'Old laser plane' };   // the folders on the SD card, by name
@@ -187,6 +188,19 @@ function renderScan() {
 
   $('viewerEmpty').hidden = !!S.scanView.file || !!(st.scan && st.scan.points > 0) || run;
 
+  // The tilt angles of the next scan: the settings' own until the user types something.
+  const tl = st.tilt;
+  $('tiltsRow').hidden = $('tiltsHint').hidden = !(st.motor && tl);
+  if (tl) {
+    const can = !!(st.calib && st.calib.tilt);
+    const box = $('scanTilts'), show = tiltsShown(can, tl.scan_deg, S.tiltsTyped);
+    if (!can) S.tiltsTyped = null;
+    if (box.value !== show) box.value = show;
+    $('scanTilts').disabled = run || !can;
+    $('tiltsHint').textContent = can ? 'One full turn at each angle, ' + tl.min_deg + ' to ' + tl.max_deg + '. For example 0, 20. Fix the object to the disc.'
+      : 'To scan with tilt, run the turntable calibration once: it covers all angles.';
+  }
+
   // Pose turns the disc one step (debug).
   $('poseBtn').disabled = run || !st.motor;
   $('tiltBtn').disabled = run || !st.motor;
@@ -198,6 +212,7 @@ function renderScan() {
     : '';
 }
 
+$('scanTilts').addEventListener('input', () => { S.tiltsTyped = $('scanTilts').value; });
 $('scanBtn').addEventListener('click', async () => {
   $('scanBtn').disabled = true; // renderScan re-enables it on the next poll
   const job = jobOf();
@@ -205,7 +220,13 @@ $('scanBtn').addEventListener('click', async () => {
     if (['scan', 'pose', 'tilt', 'home'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
     return;
   }
-  await act(() => api.post('/api/scan'));
+  const tl = S.status && S.status.tilt, tilts = tl && S.status.motor ? parseTilts($('scanTilts').value, tl.min_deg, tl.max_deg) : { angles: [] };
+  if (tilts.error) { toast(tilts.error); $('scanBtn').disabled = false; return; }
+  if (tilts.angles.length && !(await confirmBox({ title: 'Tilt with the object on?', text: 'The arm tilts to ' + tilts.angles.join('°, ') + '°. The object must be fixed to the disc, and nothing may be in the way of the arm.', ok: 'Scan' }))) {
+    $('scanBtn').disabled = false;
+    return;
+  }
+  await act(() => api.post('/api/scan', { tilts: tilts.angles }));
 });
 $('poseBtn').addEventListener('click', async () => {
   $('poseBtn').disabled = true;
@@ -239,14 +260,23 @@ async function initViewer() {
 }
 
 // The Mesh choice -> what buildMesh takes.
-const MESH_STYLES = { real: { voxel: 0.4, fine: 0.4, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };
+const MESH_STYLES = { real: { voxel: 0.4, fine: 0.2, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };   // clean: only the scanner can
+
+// ICP: 'auto' fits the stations of a scan with tilted turns: an object slides there easily. A level scan keeps the poses from the dots.
+const tilted = (poses) => turnsOf(stationsFromPoses(poses)).length > 1;
+const icpOn = (poses) => $('useIcp').value === 'on' || ($('useIcp').value === 'auto' && tilted(poses));
+function showMoved(moved, isTilted) {
+  const text = moved ? movedText(moved, isTilted) : '';
+  $('movedNote').textContent = text;
+  $('movedNote').hidden = !text;
+}
 
 // The poses of the scan on the scanner and where its cameras are.
 const readPoses = posesReader((from) => api.getText('/files/poses.csv?from=' + from));
 const scannerInputs = () => Promise.all([readPoses(S.status.scan && S.status.scan.id), api.get('/api/scan/rig')]);
 
 // The scanner builds the mesh of its own scan with the usual settings (src/mesh); everything else is built in this browser.
-const onScanner = (inputs) => inputs === scannerInputs && !S.scanView.add && $('useDots').checked && !$('useIcp').checked && $('meshStyle').value === 'real';
+const onScanner = (inputs) => inputs === scannerInputs && !S.scanView.add && $('useDots').checked && ['real', 'clean'].includes($('meshStyle').value);
 
 // When a scan has ended: the mesh is built by the scanner or in a worker from the cloud (two-camera points) and the poses of its frames.
 async function buildMeshView(id, inputs = scannerInputs) {
@@ -256,6 +286,7 @@ async function buildMeshView(id, inputs = scannerInputs) {
   if (!cloud) return;
   stopMesh();
   const run = sv.build;
+  showMoved(null);
   sv.meshed = id;
   sv.inputs = inputs;
   const info = $('meshInfo');
@@ -265,20 +296,21 @@ async function buildMeshView(id, inputs = scannerInputs) {
     if (run !== sv.build) return;
     sv.seconds = rig.scan_s || 0;
     showScanSize();
-    let device = null, why = '';
+    const how = { dots: $('useDots').checked, icp: icpOn(poses) };
+    const style = $('meshStyle').value;
+    let device = null, why = style === 'clean' ? ' · built as Realistic: Clean needs the scan on the scanner, with Dots on' : '';
     if (onScanner(inputs)) {
-      info.textContent = 'The scanner is building the mesh…';
+      info.textContent = how.icp ? 'The scanner is aligning the stations and building the mesh…' : 'The scanner is building the mesh…';
       try {
-        device = await api.postBuffer('/api/scan/mesh', { cut: Number($('cutMm').value) || 0, reflections: $('noReflect').checked });
+        device = await api.postBuffer('/api/scan/mesh', { cut: Number($('cutMm').value) || 0, reflections: $('noReflect').checked, align: how.icp, poisson: style === 'clean' });
       } catch (e) {
         if (run !== sv.build) return;
         console.error(e);
-        why = ' · built here, the scanner could not: ' + e.message;
+        why = ' · built here' + (style === 'clean' ? ' as Realistic' : '') + ', the scanner could not: ' + e.message;
       }
       if (run !== sv.build) return;
     }
     const worker = sv.worker = new Worker('./mesh_worker.js', { type: 'module' });
-    const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
     const m = await new Promise((resolve, reject) => {
       worker.onmessage = (e) => {
         if (e.data.progress) info.textContent = e.data.progress;
@@ -291,11 +323,12 @@ async function buildMeshView(id, inputs = scannerInputs) {
       worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
       const add = sv.add && { cloud: sv.add.cloud, poses: sv.add.poses, rig: sv.add.rig, matches: sv.add.matches, index: sv.add.index };
       const cut = Number($('cutMm').value) || 0;
-      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[$('meshStyle').value], how, add, cut, reflect: $('noReflect').checked, device }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer, ...(device ? [device] : [])]);
+      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[style] || MESH_STYLES.real, how, add, cut, reflect: $('noReflect').checked, device }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer, ...(device ? [device] : [])]);
     });
     worker.terminate();
     if (run !== sv.build) return; // a newer build or a new scan has started meanwhile
     showStations(m.table);
+    showMoved(m.moved, tilted(poses));
     if (sv.add && m.matches) { sv.add.matches = m.matches; showMatch(); }
     if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; return; }
     const size = S.meshViewer.meshSet(m.draw);
@@ -331,7 +364,7 @@ function clearMesh() {
   stopMesh();
   const sv = S.scanView;
   sv.meshed = null; sv.inputs = null; sv.add = null; $('mergeBar').hidden = true;
-  S.meshViewer.meshClear(); if (S.viewer) S.viewer.processedClear(); $('meshEmpty').hidden = false; $('meshInfo').textContent = ''; $('stationBox').hidden = true;
+  S.meshViewer.meshClear(); if (S.viewer) S.viewer.processedClear(); $('meshEmpty').hidden = false; $('meshInfo').textContent = ''; $('stationBox').hidden = true; showMoved(null);
 }
 
 // The same scan again, placed differently.
@@ -417,7 +450,7 @@ async function liveProcess() {
     const [poses, rig] = await scannerInputs();
     const cloud = S.viewer.scanCloud();
     if (!cloud || sv.id !== id || live.worker !== worker) { live.busy = false; return; }
-    const how = { dots: $('useDots').checked, icp: $('useIcp').checked };
+    const how = { dots: $('useDots').checked, icp: false };   // ICP is made once, at the end
     worker.postMessage({ cloud, cut: Number($('cutMm').value) || 0, poses, rig, how, still, reflect: $('noReflect').checked }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer]);
   } catch (e) {
     console.error(e);
@@ -984,7 +1017,7 @@ function renderCalib() {
   $('btnTurntable').disabled = !ttRun && (busy || !c.cameras_ok);
   $('btnTurntable').textContent = ttRun ? 'Stop' : 'Calibrate turntable';
   $('btnTurntable').className = 'btn big-btn' + (ttRun ? ' danger' : (c.cameras_ok && !c.turntable_ok ? ' ok' : ''));
-  $('ttHint').textContent = 'Empty disc, laser off. ' + (S.status && S.status.motor ? 'Press the button: the motor turns the disc once (about 40 seconds).'
+  $('ttHint').textContent = 'Empty disc, laser off. ' + (S.status && S.status.motor ? 'Press the button: the motor turns the disc once, then the arm tilts from ' + S.status.tilt.min_deg + '° to ' + S.status.tilt.max_deg + '° (a few minutes). Keep the arm\'s way clear.'
     : 'Press the button, then turn the disc once by hand, slowly (about 10° per second).') + ' Needs step 1. Measures every white dot of the disc and the axis.';
   const tt = c.turntable || {};
   $('ttText').textContent = c.turntable_ok ? num(tt.rms_px, 2) + ' px · ' + num(tt.tilt_std_deg, 2) + '° · ' + num(tt.shift_std_mm, 2) + ' mm' : '–';
@@ -1082,7 +1115,12 @@ function renderTurntableDetail() {
 }
 for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnTurntable', '/api/turntable/calib']]) {
   // The turntable button reads Stop while its job runs.
-  $(id).addEventListener('click', () => act(() => api.post(id === 'btnTurntable' && running() && jobOf().name === 'calib-turntable' ? '/api/job/cancel' : path)));
+  $(id).addEventListener('click', async () => {
+    const stop = id === 'btnTurntable' && running() && jobOf().name === 'calib-turntable', st = S.status;
+    if (id === 'btnTurntable' && !stop && st && st.motor && !(await confirmBox({ title: 'Is the disc empty and the arm level?',
+      text: 'The disc turns once, then the arm tilts from ' + st.tilt.min_deg + '° to ' + st.tilt.max_deg + '°. Nothing may be in its way. Where the arm stands now becomes level.', ok: 'Calibrate' }))) return;
+    act(() => api.post(stop ? '/api/job/cancel' : path));
+  });
 }
 
 $('btnNewCalib').addEventListener('click', async () => {

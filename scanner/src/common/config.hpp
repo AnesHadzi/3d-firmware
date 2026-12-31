@@ -24,7 +24,7 @@ struct IoConfig {
   double servo_pulse_min_us = 600.0, servo_pulse_max_us = 2400.0, servo_range_deg = 180.0;
   double servo_pwm_hz = 50.0;   // pulses per second: 50 for an analog servo, more only for a digital one rated for it
   // scan: sweep the laser with the servo . Triangle wave
-  // center +- amp, one full cycle (center-amp -> center+amp -> center-amp) in period seconds; on Stop the servo goes to center.
+  // center +- amp, one full cycle (center -> center+amp -> center-amp -> center) in period seconds; it starts and ends at the center.
   bool servo_sweep = true; double servo_center_deg = 30.0, servo_sweep_amp_deg = 10.0, servo_sweep_period_s = 4.0;
   // scan with a pose: first one pass over the full sweep at this exposure (no points saved) finds where the object is,
   // and the sweep is limited to it. 0: no probe, always the full sweep.
@@ -44,6 +44,7 @@ struct ProfileConfig {
   LineAxis line_axis = LineAxis::Rows; double match_radius_px = 3.0;
   double max_gap_mm = 0.15;       // the largest distance between the two camera rays of a pair (0.006 mm on average); a pair further apart is a wrong one
   double snr_ref = 400;           // scan: a peak dimmer than this many counts (10-bit) counts with (peak / this)^2 of its weight: dark surfaces keep their points but weigh less (0 = all peaks equal)
+  double snr_black = 0;           // set by the scan, not in scanner.json: counts added to a peak's height for snr_ref where the black level was taken away with the room light
   double doubtful_weight = 0.25;  // scan: a Split or Lopsided peak is kept at this share of its weight instead of being dropped (0 = drop)
   int line_neighbors = 2;         // scan: a point needs this many others of its laser line within line_radius_mm, else it floats and is dropped (0 = off)
   double line_radius_mm = 0.8;
@@ -60,6 +61,7 @@ struct TurntableConfig {
   double ring_radius_mm = 87.5, ring_z_mm = -2.5, dot_radius_mm = 2.0, index_radius_mm = 2.75, bevel_deg = 45;
   double min_contrast = 4;            // counts a dot must rise above its surroundings (measured: about 5 at 2 ms, 30 at 10 ms, no lamp)
   double exposure_us = 10000, gain = 6.0;   // turntable-calib: the dots need light, the camera board does not (own settings)
+  double drop_disc_mm = 0.8;   // a scan keeps no points lower than this over the disc: they are the disc (0.5 mm and less) and only fill the RAM; 0 = keep them
   double crop_radius_mm = 100, crop_z_min_mm = -1, crop_z_max_mm = 250;   // points outside this cylinder over the disc are dropped (desk, stand, far single-camera outliers)
   double disc_radius_mm = 90;   // the turntable disc (diameter 180): the laser search is cut left, right and below its edge in the picture
   int min_dots = 8;                   // dots over both cameras for a pose
@@ -78,14 +80,17 @@ struct MotorConfig {
   double step_deg = 30;   // scan: the disc turns this much between stations (below 45: the pose tells quarter turns apart)
   std::string firmware = "/usr/share/scanner/pico/main.py";   // installed on the board when its version differs
   double tilt_ratio = 16;   // tilt gearbox: motor turns per turn of the arm
-  std::vector<double> scan_tilts_deg;   // scan: one more full turn at each of these tilt angles (none = level only)
+  std::vector<double> scan_tilts_deg;   // scan: one more full turn at each of these tilt angles (none = level only), if the scan names none
+  double tilt_min_deg = -30, tilt_max_deg = 30;   // the arm never leaves this range; the tilt calibration covers it
   int tilt_scan_cycles = 1;   // laser sweep cycles per station on the tilted turns (level: io.servo_scan_cycles)
-  double tilt_deg_per_s = 10;   // speed of the arm (the board also stops at 1 motor turn per second)
+  double tilt_deg_per_s = 30;   // speed of the arm (the board allows 1.5 motor turns per second at most)
 };
 struct Config {
   CaptureConfig capture; IoConfig io; BoardConfig board; CalibLimits limits; PeakParams peaks; ProfileConfig profile;
   WebConfig web; TurntableConfig turntable; MotorConfig motor;
 };
+// Why these angles cannot be scanned, "" if they can: at most 4, in the safe range, none so small that it is the level turn again.
+std::string scan_tilts_error(const MotorConfig& m);
 // Throws ConfigError naming the file and the key. Missing keys keep defaults; unknown keys are errors.
 Config load_config(const std::filesystem::path& file);
 // For the web server, which must come up in any case: a file that cannot be read gives the defaults, and why in `error` (else "").

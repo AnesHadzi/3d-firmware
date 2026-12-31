@@ -165,3 +165,19 @@ TEST(PoseCollector, KeepsTheDotsOfItsWindow) {
   ASSERT_EQ(col.measurements().size(), 2u);   // only the window
   EXPECT_EQ(col.measurements()[0].idx, 3);
 }
+
+TEST(SearchCheck, BelievesTheMotorAtOnceAndAnythingElseOnlyWhenItRepeats) {
+  SearchCheck c(141.0);
+  EXPECT_FALSE(c.believe(106.2));   // 7 dots off, as in a scan of 2026-12-29
+  EXPECT_FALSE(c.believe(171.0));   // another wrong one starts the count again
+  EXPECT_TRUE(c.believe(140.2));
+  EXPECT_TRUE(SearchCheck(-179.5).believe(179.5));   // across 180
+  // a gear that slipped: the disc did not turn, every search says so
+  SearchCheck stuck(141.0);
+  for (int i = 1; i < SearchCheck::kSame; ++i) EXPECT_FALSE(stuck.believe(165.0 + 0.1 * i));
+  EXPECT_TRUE(stuck.believe(165.0));
+  // nothing known: also only when it repeats, whichever of the four alike quarter turns a search takes
+  SearchCheck first(std::nullopt);
+  for (int i = 1; i < SearchCheck::kSame; ++i) EXPECT_FALSE(first.believe(20 + 90 * (i % 4)));
+  EXPECT_TRUE(first.believe(20));
+}

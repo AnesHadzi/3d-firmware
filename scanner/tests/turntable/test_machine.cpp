@@ -1,3 +1,4 @@
+#include "turntable/pose_measure.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
 #include "turntable/machine.hpp"
@@ -87,16 +88,63 @@ TEST(MachineCheck, IsSilentWhenTheDiscSitsAsCalibratedAndSaysWhenItLeans) {
   EXPECT_NE(machine_check(s, table, dots_at(s, table, moved), m, 60, -10, moved, SolveParams{}).find("leans"), std::string::npos);
 }
 
-TEST(Machine, RefusesATiltAxisFromAnArmThatDidNotMoveAsAsked) {
+// The angles come from the dots: how far the motor was told to go does not matter, only which way.
+TEST(Machine, TiltAxisDoesNotDependOnTheCommandedAngles) {
+  Machine m = tilting_machine();
+  m.disc_on_axis = Rigid{};
+  std::vector<TiltSample> s;
+  const double turned[] = {-19, -6, 5, 22};
+  for (double a : turned) s.push_back({a > 0 ? 10.0 : -10.0, machine_pose(m, 0, 0), machine_pose(m, 0, a)});
+  const auto t = fit_tilt_axis(s);
+  ASSERT_TRUE(t.has_value());
+  EXPECT_LT(cv::norm(t->u - m.tilt->u), 1e-6);
+  EXPECT_LT(cv::norm((m.tilt->p - t->p).cross(m.tilt->u)), 1e-4);
+  EXPECT_TRUE(tilt_axis_usable(*t));
+  for (TiltSample& k : s) k.tilted = k.level;   // the arm stood still, whatever was commanded
+  EXPECT_FALSE(fit_tilt_axis(s).has_value());
+}
+
+// An arm stuck on one side must not be taken for one on the other side because it was sent there.
+TEST(Machine, TheDotsSayWhichWayTheArmIsTilted) {
+  const Machine m = tilting_machine();
+  const Rigid level = machine_pose(m, 0, 0);
+  cv::Vec3d positive(0, 0, 0);
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, 0.5), 10, positive), 0.5, 1e-6);
+  EXPECT_EQ(cv::norm(positive), 0);   // too little to tell
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, 28), 30, positive), 28, 1e-6);
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, 28), -10, positive), 28, 1e-6);   // sent to -10, still at 28
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, -9), -10, positive), -9, 1e-6);
+  cv::Vec3d other(0, 0, 0);
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, -9), -10, other), -9, 1e-6);   // a range with a negative side only
+  EXPECT_NEAR(signed_tilt(level, machine_pose(m, 0, 4), -20, other), 4, 1e-6);
+}
+
+TEST(Machine, RefusesATiltAxisThatIsNotOneRigidAxis) {
   EXPECT_TRUE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 0.97, 0.08}));
-  EXPECT_FALSE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 0.02, 0.08}));   // the arm stood still
-  EXPECT_FALSE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 1.5, 0.08}));    // wrong gear ratio
+  EXPECT_TRUE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 0.7, 0.08}));     // turned less than asked: the dots say how much
+  EXPECT_TRUE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 1.0, 1.2}));
   EXPECT_FALSE(tilt_axis_usable(TiltAxis{{}, {1, 0, 0}, 1.0, 2.0}));     // not one rigid axis
 }
 
-TEST(Machine, CalibratesTiltsOnlyWhereTheScanGoes) {
-  EXPECT_TRUE(tilt_calib_angles({}).empty());
-  EXPECT_EQ(tilt_calib_angles({10, 16, -10, -16}), (std::vector<double>{-16, -8, 8, 16}));
-  EXPECT_EQ(tilt_calib_angles({10, 20}), (std::vector<double>{5, 10, 15, 20}));    // never to the other side
-  EXPECT_EQ(tilt_calib_angles({-12}), (std::vector<double>{-3, -6, -9, -12}));
+// The calibration covers the whole safe range, whatever a scan will use, in big moves.
+TEST(Machine, CalibratesOverTheWholeSafeRange) {
+  EXPECT_EQ(tilt_calib_angles(-30, 30), (std::vector<double>{30, -30, 15, -15}));
+  EXPECT_EQ(tilt_calib_angles(0, 45), (std::vector<double>{45, 22.5}));
+  EXPECT_TRUE(tilt_calib_angles(0, 0).empty());
+}
+
+TEST(Machine, ReadsTheArmsAngleWithItsSign) {
+  const Machine m = tilting_machine();
+  for (double a : {-28.0, -0.4, 0.0, 12.5, 30.0})
+    for (double turn : {0.0, 77.0, -140.0}) EXPECT_NEAR(arm_angle(m, machine_pose(m, turn, a)), a, 0.05) << a << " " << turn;
+  // a lean the arm cannot make is not taken for its angle
+  const Rigid lean = machine_pose(m, 0, 0) * Rigid{rot_exp({0, 0.8 * CV_PI / 180, 0}), {0, 0, 0}};
+  EXPECT_LT(std::abs(arm_angle(m, lean)), 0.8);
+}
+
+TEST(Machine, TakesTheArmsTiltOutOfAPose) {
+  const Machine m = tilting_machine();
+  const PoseMove d = pose_move(without_tilt(m, machine_pose(m, 50, 20)), machine_pose(m, 50, 0));
+  EXPECT_LT(d.deg, 0.05);
+  EXPECT_LT(d.mm, 0.3);
 }

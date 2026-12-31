@@ -196,6 +196,28 @@ StereoPair CaptureController::snapshot(bool laser, bool led) {
   return std::move(grab(1).pairs.front());
 }
 
+StereoPair CaptureController::laser_off(double exposure_us) {
+  constexpr int kSkip = 4, kMean = 8;   // the first frames may still carry the light from before; the mean has a third of one frame's noise
+  ExitCall off{this, &CaptureController::switch_off};
+  set_pins(false, false);
+  GrabResult g = grab(kSkip + kMean, exposure_us);
+  StereoPair out = std::move(g.pairs.back());
+  g.pairs.pop_back();
+  auto mean = [&](Frame StereoPair::* f) {
+    Image16& to = (out.*f).img;
+    std::vector<uint16_t> sum = to.data;   // 8 x 1023 fits
+    for (size_t i = kSkip; i < g.pairs.size(); ++i) {
+      const std::vector<uint16_t>& v = (g.pairs[i].*f).img.data;
+      if (v.size() != sum.size()) throw CaptureError("laser_off: the frames differ in size");
+      for (size_t k = 0; k < sum.size(); ++k) sum[k] = uint16_t(sum[k] + v[k]);
+    }
+    for (size_t k = 0; k < sum.size(); ++k) to.data[k] = uint16_t((sum[k] + kMean / 2) / kMean);
+  };
+  mean(&StereoPair::f0);
+  mean(&StereoPair::f1);
+  return out;
+}
+
 namespace {
 void check_free_space(const Session& s, double min_gb) {
   const double gb = free_space_gb(s.dir());
