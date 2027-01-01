@@ -80,19 +80,6 @@ std::optional<Rigid> read_pose_file(const std::filesystem::path& f) {
   return pose_from_json(j);
 }
 
-cv::Vec3d cam1_turn_from_json(const nlohmann::json& j) {
-  try {
-    const auto& a = j.at("cam1_turn_deg");
-    return cv::Vec3d(a.at(0).get<double>(), a.at(1).get<double>(), a.at(2).get<double>()) * (1 / kDeg);
-  } catch (const std::exception&) { return {0, 0, 0}; }
-}
-
-cv::Vec3d read_cam1_turn(const std::filesystem::path& f) {
-  std::ifstream in(f);
-  const nlohmann::json j = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
-  return j.is_discarded() ? cv::Vec3d(0, 0, 0) : cam1_turn_from_json(j);
-}
-
 bool SearchCheck::believe(double theta_deg) {
   if (expect_ && std::abs(std::remainder(theta_deg - *expect_, 360.0)) <= kNearDeg) return true;
   // by quarter turns: with nothing to tell them apart, two searches may take different ones

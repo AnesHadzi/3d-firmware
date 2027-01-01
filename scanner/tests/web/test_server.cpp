@@ -10,6 +10,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/calib_checks.hpp"
 #include "calib/cameras_moved.hpp"
 #include "geometry/ply.hpp"
 #include "web/server.hpp"
@@ -1030,6 +1031,50 @@ TEST(WebServer, StatusSaysThatACameraHasMovedUntilTheNextCalibration) {
   std::this_thread::sleep_for(20ms);
   save_calib(dir / "calib.json", c);
   EXPECT_TRUE(moved().is_null());
+}
+
+// The dots go with the cameras as the turntable calibration found them, so a pose after it sees nothing wrong.
+TEST(WebServer, StatusSaysThatTheTurntableCalibrationFoundTheCamerasMoved) {
+  Fixture f;
+  auto a = f.client();
+  CalibFile c;
+  c.created = "2026-12-31T23:39:02+0000";
+  c.model.cam0.K = c.model.cam1.K = cv::Matx33d(1800, 0, 700, 0, 1800, 500, 0, 0, 1);
+  c.model.cam0.size = c.model.cam1.size = {1456, 1088};
+  c.turntable = TurntableCalib{};
+  c.turntable->table.dots.resize(72);
+  c.turntable->cam1_turn = {0, 0.12 * CV_PI / 180, 0};
+  const auto dir = f.dir / "calib";
+  save_calib(dir / "calib.json", c);
+  const auto moved = [&] { return J(a.Get("/api/status"))["calib"]["cameras_moved"]; };
+  ASSERT_TRUE(moved().is_object());
+  EXPECT_NEAR(moved()["deg"].get<double>(), 0.12, 1e-9);
+  note_cameras(dir, c, 0.01);
+  EXPECT_TRUE(moved().is_object());
+  c.turntable->cam1_turn = {0, 0.05 * CV_PI / 180, 0};   // warming up
+  std::this_thread::sleep_for(20ms);
+  save_calib(dir / "calib.json", c);
+  EXPECT_TRUE(moved().is_null());
+}
+
+TEST(WebServer, StatusCarriesTheChecksAndTheButtonRunsThem) {
+  Fixture f;
+  auto a = f.client();
+  EXPECT_EQ(post(a, "/api/calib/check")->status, 400);   // nothing to check
+  save_tilt_calib(f.dir);
+  const auto dir = f.dir / "calib";
+  CalibFile c = load_calib(dir / "calib.json");
+  const auto calib = [&] { return J(a.Get("/api/status"))["calib"]; };
+  EXPECT_TRUE(calib()["camera_check"].is_null());
+  EXPECT_TRUE(calib()["turntable_check"].is_null());
+  note_check(dir, c, TurntableCheck{true, 0.2, 0.1, -0.3, 0.26, 0.015, "2027-01-01T11:01:00+0000"});
+  EXPECT_EQ(calib()["turntable_check"]["ok"], true);
+  EXPECT_NEAR(calib()["turntable_check"]["height_mm"].get<double>(), -0.3, 1e-12);
+  EXPECT_NEAR(calib()["turntable_check"]["cam_turn_deg"].get<double>(), 0.015, 1e-12);
+  const auto before = fs::last_write_time(dir / "calib.json");
+  const auto r = post(a, "/api/calib/check");
+  ASSERT_EQ(r->status, 200) << r->body;
+  EXPECT_EQ(fs::last_write_time(dir / "calib.json"), before);
 }
 
 // What a scan needs is the camera and the turntable calibration.

@@ -19,6 +19,8 @@ void note_cameras(const std::filesystem::path& dir, const CalibFile& calib, std:
 }
 
 std::optional<CamerasMoved> cameras_moved(const std::filesystem::path& dir, const CalibFile& calib) {
+  if (calib.turntable)
+    if (const double deg = cv::norm(calib.turntable->cam1_turn) * 180 / CV_PI; deg > kCamsMovedDeg) return CamerasMoved{deg};
   std::ifstream in(note_file(dir));
   if (!in) return std::nullopt;
   const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);

@@ -1,6 +1,7 @@
 #pragma once
 // Whether the cameras still stand as the calibration found them. Every dot measurement says it; the web page then asks for a
 // calibration. Kept as <calib_dir>/cameras_moved.json with the calibration it speaks of: a new calibration ends it.
+// The turntable calibration's own look (turntable.cam1_turn) counts until the next one: a pose after it compares with its dots.
 #include <filesystem>
 #include <optional>
 #include "calib/calib_file.hpp"

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include "calib/calib_checks.hpp"
 #include "calib/calib_file.hpp"
 #include "common/config.hpp"
 #include "web/job.hpp"
@@ -67,6 +68,7 @@ private:
   Handler owner_only(Handler h);
   void check_expiry();
   std::shared_ptr<const CalibFile> calib();
+  std::optional<CameraCheck> camera_check();   // calib.json against its own board pictures (calib_checks.hpp)
   void go_home_after_scan();
   void mesh_after_scan();
   unsigned make_mesh(double cut, bool align, bool keep_reflections, bool poisson, double size = 0);
@@ -106,6 +108,7 @@ private:
   std::mutex calib_mu_;
   std::shared_ptr<const CalibFile> calib_;   // calib.json as of calib_time_
   std::optional<std::filesystem::file_time_type> calib_time_;
+  std::optional<CameraCheck> camera_check_;   // of calib_
   std::atomic<int> scan_id_{0};        // counts started scans: a client that sees it change drops the cloud it holds
   std::atomic<int> scan_streams_{0};   // open /api/scan/stream responses (each holds a server thread): at most one
   std::unique_ptr<httplib::Server> http_;

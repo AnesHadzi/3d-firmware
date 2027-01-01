@@ -3,15 +3,41 @@
 const reason = (log) => [...log].reverse().find((l) => /^scanner:/.test(l)) || log[log.length - 1] || '';   // `scanner off` logs after the error
 const because = (log) => { const why = reason(log); return why ? ' · ' + why : ''; };
 
-// A scan needs both calibrations, and the cameras where they were then.
-export const calibrated = (calib) => !!(calib && calib.cameras && calib.turntable && !calib.cameras_moved);
+// A scan needs both calibrations, and nothing that says they no longer hold: the calibration's own board pictures, or the dots (a bumped camera, the turntable).
+export const calibrated = (calib) => !!(calib && calib.cameras && calib.turntable && !notCalibrated(calib).length);
 
-// What to do when a camera was bumped ('' when none was). The scanner sees it with the white dots.
-export function movedText(calib) {
-  const m = calib && calib.cameras_moved;
-  if (!m) return '';
-  return 'A camera has moved since the calibration' + (typeof m.deg === 'number' ? ' (' + m.deg.toFixed(2) + '°)' : '') +
-    '. Check its screws and cable, press Start over, take new pictures and calibrate the cameras, then the turntable';
+const failed = (check) => !!(check && !check.ok);
+const signed = (v, d) => (v > 0 ? '+' : '') + v.toFixed(d);
+// What the last checks found wrong, one text each. Nothing is corrected by itself: each says what to do.
+export function notCalibrated(calib) {
+  const out = [], c = calib || {}, m = c.cameras_moved, cam = c.camera_check, tt = c.turntable_check;
+  const again = '. Press Start over, take new pictures and calibrate the cameras, then the turntable';
+  if (failed(cam)) {
+    out.push('Camera calibration has changed: its own board pictures now give sizes ' + signed(cam.size_pct, 2) + '% and ' + cam.lines_px.toFixed(2) +
+      ' px between the cameras, at the calibration ' + signed(cam.size_then_pct, 2) + '% and ' + cam.lines_then_px.toFixed(2) + ' px' + again);
+  } else if (c.cameras && !cam) {
+    out.push('Camera calibration was made by an older version and cannot be checked' + again);
+  }
+  if (m) out.push('A camera has moved since the calibration' + (typeof m.deg === 'number' ? ' (' + m.deg.toFixed(2) + '° by the white dots)' : '') + again);
+  if (failed(tt)) {
+    out.push('Turntable not calibrated: the disc leans ' + tt.lean_deg.toFixed(1) + '° and sits ' + signed(tt.height_mm, 1) + ' mm in height, ' +
+      signed(tt.center_mm, 1) + ' mm from its center. Run the turntable calibration');
+  }
+  return out;
+}
+
+// The line under each calibration step.
+const when = (date) => { const t = new Date(date.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')); return isNaN(t) ? date : t.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+export function cameraText(calib) {
+  const c = (calib && calib.camera_check) || null, t = (calib && calib.turntable_check) || null, m = calib && calib.cameras_moved;
+  const file = !c ? 'no numbers kept' : (c.ok ? 'unchanged' : 'changed') + ' on its own ' + c.pictures + ' pictures: sizes ' + signed(c.size_pct, 2) + '%, ' + c.lines_px.toFixed(2) + ' px between the cameras';
+  const moved = m ? 'a camera has moved' + (typeof m.deg === 'number' ? ' by ' + m.deg.toFixed(2) + '°' : '') : t ? 'not moved (' + t.cam_turn_deg.toFixed(2) + '° by the dots, ' + when(t.date) + ')' : 'movement not checked yet';
+  return file + ' · ' + moved;
+}
+export function turntableText(t) {
+  if (!t) return 'Not checked since the calibration';
+  return (t.ok ? 'Calibrated' : 'Not calibrated') + ' · lean ' + t.lean_deg.toFixed(2) + '°, center ' + signed(t.center_mm, 1) + ' mm, height ' + signed(t.height_mm, 1) +
+    ' mm, dots ' + t.rms_px.toFixed(2) + ' px · ' + when(t.date);
 }
 
 // How a scan ended. The scan is in the scanner's memory only, until the next scan or power off: say so until it is saved.
@@ -84,6 +110,8 @@ export function scanText(st, saved) {
   }
   if (job.name === 'scan') return outcome(job, saved);
   if (run) return 'Scanner is busy: ' + job.name;
-  if (movedText(st.calib)) return 'A camera has moved: calibrate again';
+  const c = st.calib;
+  if (c && c.cameras && c.turntable && notCalibrated(c).length)
+    return c.cameras_moved ? 'A camera has moved: calibrate again' : !c.camera_check || !c.camera_check.ok ? 'Cameras not calibrated' : 'Turntable not calibrated';
   return calibrated(st.calib) ? 'Ready' : st.calib && st.calib.cameras ? 'Calibrate the turntable first' : 'Calibrate the cameras first';
 }

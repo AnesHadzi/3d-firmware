@@ -48,7 +48,7 @@ double circle_dist(const Circle3& C, const cv::Vec3d& p) {
 }  // namespace
 
 TurntableTracker::TurntableTracker(const StereoModel& m, const DotTable& table, const Rigid& axis_from_rig, const TrackParams& p)
-    : calibrated_(m), m_(m), table_(table), axis_from_rig_(axis_from_rig), p_(p) {
+    : m_(m), table_(table), axis_from_rig_(axis_from_rig), p_(p) {
   double r = 0, z = 0;
   for (const auto& d : table_.dots) { r += std::hypot(d.X[0], d.X[1]); z += d.X[2]; }
   if (!table_.dots.empty()) { ring_r_ = r / double(table_.dots.size()); ring_dz_ = z / double(table_.dots.size()); }
@@ -274,11 +274,13 @@ bool TurntableTracker::acquire(const CamObs& c0, const CamObs& c1, PoseSolution&
 // After a search that gave no good pose. One camera turned a little (a bump, a pulled cable) leaves every dot in place for each
 // camera alone, but the two no longer agree: 0.1 deg is 1.2 px, more than a pose may have. A turn about the line between the
 // cameras also parts the rays that should meet, and the ring is not found at all: such turns are tried one after the other.
-bool TurntableTracker::acquire_turned(const CamObs& c0, const CamObs& c1, PoseSolution& sol, std::vector<DotMeas>& meas, bool have_expect, double expect_deg) {
+// Only to name the reason: no pose comes from turned cameras.
+void TurntableTracker::look_for_turned_cameras(const CamObs& c0, const CamObs& c1, bool have_expect, double expect_deg) {
   cameras_apart_ = false;
-  if (c0.blobs.size() < 8 || c1.blobs.size() < 8) return false;
+  if (c0.blobs.size() < 8 || c1.blobs.size() < 8) return;
   SolveParams sp = p_.solve;
   sp.reject_px = std::max(sp.reject_px, 3.0);
+  const StereoModel calibrated = m_;
   auto fits_alone = [&](const std::vector<DotMeas>& seen, const Rigid& start) {
     constexpr double kAloneRmsPx = 0.6;
     constexpr int kAloneDots = 10;
@@ -286,39 +288,33 @@ bool TurntableTracker::acquire_turned(const CamObs& c0, const CamObs& c1, PoseSo
       std::vector<DotMeas> one;
       for (const DotMeas& d : seen) if (d.cam == cam) one.push_back(d);
       if (int(one.size()) < kAloneDots) return false;
-      const PoseSolution s = solve_pose(calibrated_, table_, one, start, sp);
+      const PoseSolution s = solve_pose(calibrated, table_, one, start, sp);
       if (!s.ok || s.n_used[cam] < kAloneDots || s.rms_px > kAloneRmsPx) return false;
     }
     return true;
   };
-  const StereoModel was = m_;
   const AcquireInfo first = info_;
-  const cv::Vec3d between = cv::normalize(calibrated_.T);
+  const cv::Vec3d between = cv::normalize(calibrated.T);
   bool apart = false;
+  PoseSolution sol;
+  std::vector<DotMeas> meas;
   // The first round takes the search just done. The others cost a search each: not for every picture without dots.
   const bool all = failed_searches_++ % 10 == 0;
-  for (int k = 0; k <= 50; ++k) {   // 0, 0.02, -0.02, 0.04, ... to kMaxCam1TurnDeg; with steps of 0.05 some turns are missed
+  for (int k = 0; k <= 50 && !apart; ++k) {   // 0, 0.02, -0.02, 0.04, ... to kMaxCam1TurnDeg; with steps of 0.05 some turns are missed
     const double deg = (k + 1) / 2 * (k % 2 ? 0.02 : -0.02);
     if (k > 0) {
       if (!all) break;
-      m_ = turn_cam1(calibrated_, between * (deg * CV_PI / 180));
+      m_ = turn_cam1(calibrated, between * (deg * CV_PI / 180));
       acquire(c0, c1, sol, meas, have_expect, expect_deg);
     }
     if (wide_.size() < size_t(p_.min_dots)) continue;
-    const std::vector<DotMeas> seen = wide_;   // the next search writes wide_
-    const Rigid start = wide_pose_;
-    const StationFit f = fit_station(calibrated_, table_, seen, start, sp);
-    if (f.ok && f.rms_px <= p_.max_rms_px) {
-      m_ = turn_cam1(calibrated_, f.cam1_turn);
-      if (acquire(c0, c1, sol, meas, have_expect, expect_deg) && good(sol)) { failed_searches_ = 0; return true; }
-    }
-    apart = apart || fits_alone(seen, start);
+    const StationFit f = fit_station(calibrated, table_, wide_, wide_pose_, sp);
+    apart = (f.ok && f.rms_px <= p_.max_rms_px) || fits_alone(wide_, wide_pose_);
   }
-  m_ = was;
+  m_ = calibrated;
   info_ = first;
   cameras_apart_ = apart || (!all && apart_before_);
   apart_before_ = cameras_apart_;
-  return false;
 }
 
 // Every dot has a predicted blob size, the index dots (every 18th) a larger one. When the blobs sit on the dots the
@@ -372,17 +368,11 @@ PoseEstimate TurntableTracker::update(int64_t ts_ns, const Rigid& predicted, boo
     double expect = theta_last_;
     if (have_theta_) expect += std::clamp(rate_deg_s_ * double(ts_ns - theta_ts_) * 1e-9, -40.0, 40.0);
     const bool got = acquire(c0, c1, sol, meas, have_theta_, expect);
-    // Above this the cameras may have turned although the pose passes: the fit has then dropped the dots that do not suit it.
-    constexpr double kSuspectRmsPx = 0.5;   // 0.25 to 0.3 with the cameras as calibrated
-    if (got && good(sol) && !(p_.find_cam1_turn && sol.rms_px > kSuspectRmsPx)) cameras_apart_ = false;
-    else if (p_.find_cam1_turn) {
-      const PoseSolution plain = sol;
-      const std::vector<DotMeas> plain_meas = meas;
-      if (!acquire_turned(c0, c1, sol, meas, have_theta_, expect)) {
-        if (!got || !good(plain)) return fail();
-        sol = plain; meas = plain_meas; cameras_apart_ = false;
-      }
-    } else if (!got) return fail();
+    if (got && good(sol)) { cameras_apart_ = false; failed_searches_ = 0; }
+    else {
+      if (p_.name_turned_cameras) look_for_turned_cameras(c0, c1, have_theta_, expect);
+      return fail();
+    }
     e.acquired = true;
   } else {
     meas = c0.meas;

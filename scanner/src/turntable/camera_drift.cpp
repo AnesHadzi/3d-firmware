@@ -123,7 +123,7 @@ StationFit fit_station(const StereoModel& m, const DotTable& table, const std::v
 }
 
 void fit_turn(const StereoModel& m, DotTable& table, std::vector<Rigid>& poses, const std::vector<std::vector<DotMeas>>& meas,
-              cv::Vec3d& cam1_turn, const SolveParams& p) {
+              cv::Vec3d& cam1_turn, const SolveParams& p, bool turn_camera) {
   constexpr double kDotDamping = 0.04;   // a dot seen only at a slant or by one camera must not run along its line of sight
   const int N = int(table.dots.size()), G = 3 * N + 3;   // dots, then camera 1's turn; the poses are eliminated frame by frame
   for (int it = 0; it < 15; ++it) {
@@ -142,7 +142,7 @@ void fit_turn(const StereoModel& m, DotTable& table, std::vector<Rigid>& poses, 
         const double w = weight(d, e, p);
         const int at[6] = {3 * d.idx, 3 * d.idx + 1, 3 * d.idx + 2, 3 * N, 3 * N + 1, 3 * N + 2};
         cv::Matx<double, 2, 6> J;
-        for (int a = 0; a < 2; ++a) for (int k = 0; k < 3; ++k) { J(a, k) = row.dot(a, k); J(a, 3 + k) = row.turn(a, k); }
+        for (int a = 0; a < 2; ++a) for (int k = 0; k < 3; ++k) { J(a, k) = row.dot(a, k); J(a, 3 + k) = turn_camera ? row.turn(a, k) : 0; }
         const auto PP = w * (row.pose.t() * row.pose), PG = w * (row.pose.t() * J), GG = w * (J.t() * J);
         const auto gp = w * (row.pose.t() * row.r), gg = w * (J.t() * row.r);
         for (int a = 0; a < 6; ++a) {

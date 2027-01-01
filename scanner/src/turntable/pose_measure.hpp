@@ -26,7 +26,7 @@ struct PoseMeasurement {
   int dots[2] = {0, 0};     // mean dots used, per camera
   int dot_count = 0;        // median number of different dots
   double arc_deg = 0;       // median arc of the ring they cover
-  cv::Vec3d cam1_turn{0, 0, 0};   // how camera 1 stood against its calibration (rad, camera_drift.hpp): the pose and the laser points need it
+  cv::Vec3d cam1_turn{0, 0, 0};   // how camera 1 stood against its calibration by the dots (rad, camera_drift.hpp): report only
 };
 // Median of poses: translation per component, rotation as the median rotation vector about the first pose.
 Rigid median_pose(const std::vector<Rigid>& poses);
@@ -34,8 +34,6 @@ Rigid median_pose(const std::vector<Rigid>& poses);
 nlohmann::json pose_to_json(const PoseMeasurement& m);
 std::optional<Rigid> pose_from_json(const nlohmann::json& j);   // nullopt if it has no usable pose (not ok, or malformed)
 std::optional<Rigid> read_pose_file(const std::filesystem::path& f);
-cv::Vec3d cam1_turn_from_json(const nlohmann::json& j);   // rad; 0 if the pose has none
-cv::Vec3d read_cam1_turn(const std::filesystem::path& f);
 // How far the disc moved between two poses: the total rotation in degrees and the shift of the turntable origin in mm.
 struct PoseMove { double deg = 0, mm = 0; };
 PoseMove pose_move(const Rigid& from, const Rigid& to);

@@ -94,19 +94,26 @@ TEST(CameraDrift, NeedsDotsInBothCamerasAndRefusesMovedCameras) {
   EXPECT_FALSE(fit_station(m, t, look(turn_cam1(m, {0, 0.02, 0}), t, T, rng), T, wide).ok);   // 1.1 deg
 }
 
-TEST(CameraDrift, TheTurntableCalibrationFindsItAndTheTrueDots) {
-  const StereoModel calibrated = testrig::stereo(), now = turn_cam1(calibrated, kDrift);
-  DotTable truth = nominal_table({});
+namespace {
+// One turn of a disc with dots a little off the CAD, seen by cameras that stand `drift` off their calibration.
+struct Turned { DotTable truth; TurntableCalib c; };
+Turned calibrate_disc(const StereoModel& calibrated, const cv::Vec3d& drift) {
+  Turned t{nominal_table({}), {}};
   cv::RNG rng(6);
-  for (auto& d : truth.dots) d.X += cv::Vec3d(rng.gaussian(0.1), rng.gaussian(0.1), rng.gaussian(0.05));
+  for (auto& d : t.truth.dots) d.X += cv::Vec3d(rng.gaussian(0.1), rng.gaussian(0.1), rng.gaussian(0.05));
   TurntableCalibrator cal(calibrated);
   for (double th = 0; th < 360; th += 6) {
     const Rigid T = testrig::tt_pose(th);
-    cal.add_record(T, look(now, truth, T, rng));
+    cal.add_record(T, look(turn_cam1(calibrated, drift), t.truth, T, rng));
   }
-  const TurntableCalib c = cal.finish(0, 40);
-  EXPECT_TRUE(c.cam1_fitted);
-  EXPECT_LT(cv::norm(c.cam1_turn - kDrift) * kDeg, 0.004);
+  t.c = cal.finish(0, 40);
+  return t;
+}
+}  // namespace
+
+TEST(CameraDrift, TheTurntableCalibrationFindsTheTrueDots) {
+  const auto [truth, c] = calibrate_disc(testrig::stereo(), {0, 0, 0});
+  EXPECT_LT(cv::norm(c.cam1_turn) * kDeg, 0.004);
   double sum2 = 0;   // distances between dots do not depend on the table's frame
   int n = 0;
   for (size_t i = 0; i < 72; ++i)
@@ -119,10 +126,23 @@ TEST(CameraDrift, TheTurntableCalibrationFindsItAndTheTrueDots) {
   EXPECT_LT(c.rms_px, 0.16);
 }
 
-TEST(CameraDrift, ThePoseFileCarriesTheTurn) {
+// The dots report a turn of camera 1. What is kept (dots, axis) goes with the cameras as the board calibrated them.
+TEST(CameraDrift, TheTurntableCalibrationReportsATurnAndCorrectsNothing) {
+  const StereoModel calibrated = testrig::stereo();
+  const auto [truth, c] = calibrate_disc(calibrated, kDrift);
+  EXPECT_LT(cv::norm(c.cam1_turn - kDrift) * kDeg, 0.004);
+  cv::RNG rng(7);
+  const Rigid T = testrig::tt_pose(25);
+  const auto seen = look(turn_cam1(calibrated, kDrift), truth, T, rng);
+  const PoseSolution with_cal = solve_pose(calibrated, c.table, seen, T, {}), turned = solve_pose(turn_cam1(calibrated, kDrift), c.table, seen, T, {});
+  ASSERT_TRUE(with_cal.ok);
+  std::printf("dots against the kept table: calibrated cameras %.3f px, turned ones %.3f px\n", with_cal.rms_px, turned.rms_px);
+  EXPECT_LT(with_cal.rms_px, turned.rms_px);
+}
+
+TEST(CameraDrift, ThePoseFileReportsTheTurn) {
   PoseMeasurement m;
   m.ok = true;
   m.cam1_turn = kDrift;
-  EXPECT_LT(cv::norm(cam1_turn_from_json(pose_to_json(m)) - kDrift), 1e-12);
-  EXPECT_EQ(cv::norm(cam1_turn_from_json(nlohmann::json::object())), 0);   // a file of an older version
+  EXPECT_NEAR(pose_to_json(m)["cam1_turn_deg"][1].get<double>(), kDrift[1] * kDeg, 1e-12);
 }

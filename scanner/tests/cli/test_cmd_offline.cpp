@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <nlohmann/json.hpp>
 #include "../calib/calib_test_rig.hpp"
+#include "calib/calib_checks.hpp"
 #include "calib/calib_file.hpp"
 #include "calib/synthetic.hpp"
 #include "cli/cli_util.hpp"
@@ -78,6 +79,11 @@ TEST(CliOffline, CalibrateWritesTheCalibration) {
   const fs::path cf = calib_file(cfg);
   const CalibFile c = load_calib(cf);
   EXPECT_FALSE(c.turntable.has_value());
+  const auto check = check_cameras(cfg.capture.calib_dir, c);   // it can be checked on its own pictures
+  ASSERT_TRUE(check);
+  EXPECT_TRUE(check->ok) << describe(*check);
+  EXPECT_GE(check->pictures, 8);
+  EXPECT_NEAR(check->now.size_pct, 0, 0.05);
   EXPECT_NEAR(c.baseline_mm, cv::norm(rig.model.T), 1.0);
   // Report and overlays in <calib_dir>/<timestamp>/, previous calib.json kept.
   int reports = 0, report_json = 0, overlays = 0, kept = 0;

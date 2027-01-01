@@ -93,6 +93,8 @@ int main(int argc, char** argv) {
   std::string pose_out;
   pose_cmd->add_option("--out", pose_out, "Also write the pose to this JSON file (ok = the disc stands still)");
 
+  auto* check_calib = app.add_subcommand("check-calib", "Are the cameras and the turntable still calibrated? The calibration's own board pictures and the dots of the level disc (laser off); changes nothing");
+
   auto* tt_calib = app.add_subcommand("turntable-calib", "Turntable dot table and axis from one hand-turned revolution of the empty disc -> calib.json");
 
   std::string mesh_scan = "/run/scanner/scan", mesh_out;
@@ -172,6 +174,7 @@ int main(int argc, char** argv) {
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (tt_calib->parsed()) return run_turntable_calib(cfg);
     if (pose_cmd->parsed()) return run_pose(cfg, pose_out);
+    if (check_calib->parsed()) return run_check_calib(cfg);
     if (save_lines) cfg.capture.save_lines = true;
     if (scan->parsed()) return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file);
     if (mesh_cmd->parsed()) { mesh_opt.scan = mesh_scan; mesh_opt.out = mesh_out; mesh_opt.reflections = !mesh_all; return run_mesh(cfg, mesh_opt); }

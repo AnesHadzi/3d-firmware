@@ -219,6 +219,8 @@ CalibResult calibrate_stereo(const std::vector<CalibInput>& inputs, const BoardC
     too_few_pairs();
   }
 
+  for (const Pair& p : pairs) r.used.emplace_back(d0[p.view], d1[p.view]);
+
   // 4. Derived numbers and warnings.
   r.baseline_mm = cv::norm(r.model.T);
   const cv::Vec3d z1 = r.model.R.t() * cv::Vec3d(0, 0, 1);

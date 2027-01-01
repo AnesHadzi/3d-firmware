@@ -18,7 +18,7 @@
     <button id="calibChip" class="chip" aria-label="Calibration status, open calibration"><span class="dot"></span><span id="calibChipText">Requires calibration</span></button>
   </div>
 </header>
-<div id="camsMoved" class="banner" role="alert" hidden></div>
+<div id="notCalibrated" class="banner" role="alert" hidden></div>
 <div id="configError" class="banner" role="alert" hidden><b>The settings file could not be read</b>, so the scanner cannot scan or calibrate. Fix <span class="mono">scanner.json</span>, or install another version in Settings, Updates. <span id="configErrorText" class="mono small"></span></div>
 
 <div class="shell">
@@ -268,6 +268,7 @@
     <div id="view-calib" class="view" hidden>
       <div class="calib-head">
         <h2 class="h-lg">Calibration</h2>
+        <div class="row gap8 wrap"><button id="btnCheckCalib" class="btn big-btn">Check calibration</button><span class="muted small">Looks at the cameras and the turntable with the white dots, without the board. Changes nothing. Every scan does it too.</span></div>
       </div>
       <div class="cards narrow pad20">
         <section class="panel pad col gap12">
@@ -276,6 +277,7 @@
           <div class="row between mono"><span>Poses</span><span id="poseCount">0 / 40</span></div>
           <div class="bar"><div id="poseBar" class="bar-fill"></div></div>
           <div class="row gap8 wrap"><button id="btnPose" class="btn big-btn primary">Capture pose</button><button id="btnCalib" class="btn big-btn">Calibrate</button><button id="btnNewCalib" class="btn big-btn">Start over</button></div>
+          <div class="kv"><span>Check</span><span id="camCheck" class="small">–</span></div>
           <div class="kv"><span>RMS cam0 · cam1 · stereo</span><span id="rmsText" class="mono">–</span></div>
           <div class="cov-grid">
             <div><div class="small row between"><span>cam0 covers</span><span id="cov0Text" class="mono">–</span></div><canvas id="cov0" class="cov" width="364" height="272"></canvas></div>
@@ -289,6 +291,7 @@
           <div class="row between"><h2>2 · Turntable</h2><span id="ttStep" class="small">Not done</span></div>
           <div class="muted small" id="ttHint"></div>
           <div class="row gap8 wrap"><button id="btnTurntable" class="btn big-btn primary">Calibrate turntable</button></div>
+          <div class="kv"><span>Check</span><span id="ttCheck" class="small">–</span></div>
           <div class="kv"><span>Dot error · wobble</span><span id="ttText" class="mono">–</span></div>
           <div id="ttDetail" class="muted small"></div>
           <div id="ttDots" class="dotbars" hidden></div>

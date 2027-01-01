@@ -143,7 +143,7 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   t.center_offset_mm = {1.5, -2.0};
   t.disc_on_axis = Rigid{rot_exp({0.01, 0, 0}), {0.5, -0.25, 0.1}};
   t.tilt_axis = TiltAxis{{1, 40, 250}, {1, 0, 0}, 0.98, 0.05};
-  t.cam1_fitted = true;
+  t.cam1_turn = {0.0001, -0.0006, 0.0002};
   c.turntable = t;
   const auto f = fs::temp_directory_path() / "scanner_calib_tt.json";
   save_calib(f, c);
@@ -156,7 +156,7 @@ TEST(CalibFile, TurntableCalibrationRoundTrips) {
   EXPECT_NEAR(r.turntable->turn_deg, 361, 1e-9);
   EXPECT_NEAR(r.turntable->center_offset_mm[0], 1.5, 1e-9);
   EXPECT_NEAR(r.turntable->center_offset_mm[1], -2.0, 1e-9);
-  EXPECT_TRUE(r.turntable->cam1_fitted);
+  EXPECT_LT(cv::norm(r.turntable->cam1_turn - t.cam1_turn), 1e-12);
   ASSERT_TRUE(r.turntable->disc_on_axis.has_value());
   EXPECT_NEAR(r.turntable->disc_on_axis->t[1], -0.25, 1e-9);
   EXPECT_NEAR(r.turntable->disc_on_axis->R(2, 1), std::sin(0.01), 1e-9);

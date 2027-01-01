@@ -23,4 +23,4 @@ Plain HTML/CSS/JS ES modules, no build step. Served by `scanner serve` at `/`
 
 Tests: `node tests/web/<name>_check.mjs` from the `scanner` folder.
 
-**A camera that has moved.** `calib.cameras_moved` of `/api/status` (`{"deg": x}`, null when they stand) makes the chip say **Requires calibration**, shows a banner with what to do, and **Scan** asks first. It goes away with the next calibration.
+**Still calibrated?** `/api/status` carries `calib.camera_check` (the calibration on its own board pictures, null when an older version made it), `calib.cameras_moved` (the dots: a camera has turned) and `calib.turntable_check` (the dots: the disc). **Check calibration** (`POST /api/calib/check`) measures the dots, and so does every scan's first position. `notCalibrated()` in `status.js` turns them into one text each: the chip says **Requires calibration**, a banner says what is not calibrated, and **Scan** asks first. Nothing is corrected.

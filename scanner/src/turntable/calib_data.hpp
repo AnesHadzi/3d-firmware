@@ -27,8 +27,7 @@ struct TurntableCalib {
   std::string date;
   std::optional<Rigid> disc_on_axis;    // the disc in the axis frame at turn 0; absent: calibrated before it was stored
   std::optional<TiltAxis> tilt_axis;    // absent: no tilt calibration (no motor board)
-  bool cam1_fitted = false;             // the dots were fitted together with camera 1's turn: a scan may then do the same (camera_drift.hpp)
-  cv::Vec3d cam1_turn{0, 0, 0};         // what the fit found; the caller turns the camera model by it (not stored)
+  cv::Vec3d cam1_turn{0, 0, 0};         // how far the dots say camera 1 had turned since the camera calibration (rad); report only
   double play_deg = 0, play_mm = 0;     // the largest distance of a calibration frame from axis + disc (report only, not stored)
 };
 }  // namespace scanner

@@ -5,6 +5,7 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/calib_checks.hpp"
 #include "calib/cameras_moved.hpp"
 #include "capture/capture_controller.hpp"
 #include "cli/cli_util.hpp"
@@ -27,7 +28,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
   TrackParams track = track_params_from(tc);
-  track.find_cam1_turn = calib.turntable->cam1_fitted;   // with an older dot table the turn would make up for the table's error
+  track.name_turned_cameras = true;
   TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track);
   // The table is known up to a quarter turn (four alike index dots): the disc's offset from the motor axis says which one.
   const cv::Vec2d offset = calib.turntable->center_offset_mm;
@@ -52,25 +53,15 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     if (m.ok && before) { const PoseMove mv = pose_move(*before, m.pose); j["moved_deg"] = mv.deg; j["moved_mm"] = mv.mm; }
     write_file(out_json, j.dump(2) + "\n");
   };
-  // The pose from all dots of the window at once, together with camera 1's turn. Only with a dot table that was made the
-  // same way: with an older one the turn would make up for the table's error, and the points could come out worse.
+  // What the dots say about the cameras, for the report: the pose is the one with the cameras as calibrated.
   const SolveParams solve = track_params_from(tc).solve;
-  bool too_far = false;
-  auto with_cameras = [&](PoseMeasurement m) {
-    if (!calib.turntable->cam1_fitted) return m;
+  bool turn_measured = false;
+  auto with_report = [&](PoseMeasurement m) {
     std::vector<DotMeas> all;
     for (const DotFrame& f : col.sightings()) all.insert(all.end(), f.found.begin(), f.found.end());
     const StationFit s = fit_station(calib.model, calib.turntable->table, all, m.pose, solve);
-    if (!s.ok && s.used >= 20 && s.rms_px < 0.6) {   // a good fit, but with a turn beyond kMaxCam1TurnDeg
-      too_far = true;
-      return m;
-    }
-    if (!s.ok) {
-      std::printf("pose: WARNING camera 1's turn could not be measured with these dots: the calibrated cameras are used\n");
-      return m;
-    }
-    m.pose = s.pose; m.cam1_turn = s.cam1_turn; m.rms_px = s.rms_px;
-    m.axis = axis_pose(axis_from_rig, m.pose);
+    turn_measured = s.ok;
+    if (s.ok) m.cam1_turn = s.cam1_turn;
     return m;
   };
   write(PoseMeasurement{});
@@ -98,8 +89,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       const PoseMeasurement m = col.state();
       if (m.ok) {
         done = true;
-        result = with_cameras(m);
-        done = !too_far;
+        result = with_report(m);
         if (log) still_frame = std::move(p);
         return false;
       }
@@ -121,9 +111,9 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       return secs() <= tc.pose_timeout_s;
     }, /*laser=*/false, tc.exposure_us);
   }
-  if (!done && (too_far || tt.cameras_apart())) {
+  if (!done && tt.cameras_apart()) {
     note_cameras(cfg.capture.calib_dir, calib, std::nullopt);
-    std::cerr << "scanner: pose: the cameras have moved against each other since the calibration: run the camera calibration with new pictures, then the turntable calibration\n";
+    std::cerr << "scanner: pose: the two cameras do not agree on the dots: a camera has moved since the calibration. Calibrate the cameras, then the turntable\n";
     return kExitFail;
   }
   if (!done) {
@@ -135,15 +125,21 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,
               result.spread_mm, result.rms_px, result.dots[0], result.dots[1], result.dot_count, result.arc_deg);
-  if (calib.turntable->cam1_fitted) {
+  if (turn_measured) {
     const double off = cv::norm(result.cam1_turn) * 180 / CV_PI;
-    std::printf("pose: camera 1 stands %.3f deg off its calibration: corrected\n", off);
+    std::printf("pose: by the dots camera 1 stands %.3f deg off its calibration (reported only, nothing is corrected)\n", off);
     note_cameras(cfg.capture.calib_dir, calib, off);
-    if (off > kCamsMovedDeg)
-      std::printf("pose: WARNING the cameras have moved against each other by %.2f deg, more than by warming up: run the camera calibration with new pictures, then the turntable calibration\n", off);
+    if (off > kCamsMovedDeg) std::printf("pose: WARNING that is more than warming up, a camera has moved: calibrate the cameras, then the turntable\n");
   }
-  else
-    std::printf("pose: WARNING the turntable calibration is from an older version: run it again to have the cameras' warming up corrected\n");
+  if (!expect_deg && std::abs(tilt_position(cfg)) < 0.5) {   // the first look at a level disc: is it where the turntable calibration had it?
+    if (const auto cams = check_cameras(cfg.capture.calib_dir, calib)) std::printf("pose: camera calibration %s\n", describe(*cams).c_str());
+    else std::printf("pose: camera calibration: no numbers to check it with, it was made by an older version: calibrate the cameras again\n");
+    TurntableCheck c = check_turntable(*calib.turntable, result.axis, result.rms_px);
+    c.cam_turn_deg = cv::norm(result.cam1_turn) * 180 / CV_PI;
+    note_check(cfg.capture.calib_dir, calib, c);
+    std::printf("pose: turntable %s\n", describe(c).c_str());
+    if (!c.ok) std::printf("pose: WARNING run the turntable calibration again\n");
+  }
   if (!expect_deg && disc_off_its_axis(offset, result.axis.shift_mm))
     std::printf("pose: WARNING the turntable has moved since its calibration (disc center %.1f mm from the axis, calibrated %.1f mm): run the turntable calibration again\n",
                 std::hypot(result.axis.shift_mm[0], result.axis.shift_mm[1]), cv::norm(offset));
@@ -151,8 +147,8 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
     const PoseMove mv = pose_move(*before, result.pose);
     std::printf("pose: moved since the last pose %.3f deg, %.3f mm\n", mv.deg, mv.mm);
   }
-  if (log) write_dot_log(log->file, log->run, log->append, dot_sights(turn_cam1(calib.model, result.cam1_turn), calib.turntable->table, result.pose, col.sightings(), solve.rim_samples));
-  if (log && calib.turntable->cam1_fitted) {   // test record: how camera 1 stood at every station
+  if (log) write_dot_log(log->file, log->run, log->append, dot_sights(calib.model, calib.turntable->table, result.pose, col.sightings(), solve.rim_samples));
+  if (log && turn_measured) {   // test record: how camera 1 stood at every station, by the dots
     std::ofstream f(log->file.parent_path() / "cameras.csv", log->append ? std::ios::app : std::ios::trunc);
     if (!log->append) f << "run,cam1_turn_x_deg,cam1_turn_y_deg,cam1_turn_z_deg,rms_px\n";
     const cv::Vec3d t = result.cam1_turn * (180 / CV_PI);

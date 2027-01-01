@@ -291,30 +291,38 @@ PoseEstimate look_turned(const Rig& r, TurntableTracker& tr, const cv::Vec3d& ax
 }
 }  // namespace
 
-// 2027-01-01: camera 1 was bumped by 0.1 deg. All dots were matched, no pose was believed ("dots not found"), Home and scan failed.
-TEST(Tracker, ASmallTurnOfACameraIsFoundAndTheDotsStillGiveThePose) {
+// 2027-01-01: camera 1 was bumped by 0.1 deg. The dots may say so, but a pose always comes from the cameras as calibrated.
+TEST(Tracker, ATurnedCameraIsNamedAndNeverCorrected) {
   Rig r;
   const Rigid truth = testrig::tt_pose(20, {0.003, 0.002, 0}, {0.2, 0, 0});
+  int poses = 0, named = 0;
   for (const cv::Vec3d& axis : {cv::Vec3d(1, 0, 0), cv::Vec3d(-1, 0, 0), cv::Vec3d(0, 1, 0), cv::Vec3d(0, 0, 1), cv::Vec3d(-0.6, 0.7, 0.2), cv::Vec3d(0.5, 0.5, 0.7)})
-  for (double deg : {0.05, 0.1, 0.2, 0.3, 0.4}) {
+  for (double deg : {0.02, 0.05, 0.1, 0.2, 0.3, 0.4}) {
     SCOPED_TRACE(cv::format("%.2f deg about %.1f %.1f %.1f", deg, axis[0], axis[1], axis[2]));
-    TrackParams p; p.find_cam1_turn = true;
+    TrackParams p; p.name_turned_cameras = true;
     TurntableTracker tr(r.m, r.table, r.axis_from_rig, p);
     const PoseEstimate e = look_turned(r, tr, axis, deg, truth, 1);
-    ASSERT_TRUE(e.valid);
-    EXPECT_FALSE(tr.cameras_apart());
-    const StationFit f = fit_station(r.m, r.table, e.found, e.pose, {});   // what `pose` makes of it
+    EXPECT_NE(e.valid, tr.cameras_apart());   // a pose, or the reason why there is none
+    if (!e.valid) { ++named; continue; }
+    ++poses;
+    double sum2 = 0;   // the pose fits the dots as seen by the calibrated cameras, as well as it says
+    for (const DotMeas& d : e.kept) {   // without the ones it threw out
+      cv::Vec2d q;
+      ASSERT_TRUE(predict_dot_pixel(r.m, d.cam, r.table.dots[size_t(d.idx)], e.pose, p.solve.rim_samples, q));
+      sum2 += cv::norm(cv::Vec2d(d.u, d.v) - q, cv::NORM_L2SQR);
+    }
+    EXPECT_NEAR(std::sqrt(sum2 / double(e.kept.size())), e.rms_px, 0.1);
+    const StationFit f = fit_station(r.m, r.table, e.found, e.pose, p.solve);   // what `pose` reports about the cameras with it
     ASSERT_TRUE(f.ok);
     EXPECT_NEAR(cv::norm(f.cam1_turn) * 180 / CV_PI, deg, 0.02);
-    const cv::Vec3d lean = rot_log((truth.inverse() * f.pose).R) * (180 / CV_PI);
-    EXPECT_LT(std::hypot(lean[0], lean[1]), 0.05);
-    EXPECT_TRUE(look_turned(r, tr, axis, deg, truth, 20'000'000).valid);   // and it goes on tracking with it
   }
+  EXPECT_GT(poses, 5);
+  EXPECT_GT(named, 5);
 }
 
 TEST(Tracker, CamerasTurnedTooFarAreNamedNotTheDots) {
   Rig r;
-  TrackParams p; p.find_cam1_turn = true;
+  TrackParams p; p.name_turned_cameras = true;
   TurntableTracker tr(r.m, r.table, r.axis_from_rig, p);
   EXPECT_FALSE(look_turned(r, tr, {-0.6, 0.7, 0.2}, 0.8, testrig::tt_pose(20), 1).valid);
   EXPECT_TRUE(tr.cameras_apart());
@@ -322,7 +330,7 @@ TEST(Tracker, CamerasTurnedTooFarAreNamedNotTheDots) {
 
 TEST(Tracker, WithoutDotsNothingIsSaidAboutTheCameras) {
   Rig r;
-  TrackParams p; p.find_cam1_turn = true;
+  TrackParams p; p.name_turned_cameras = true;
   TurntableTracker tr(r.m, r.table, r.axis_from_rig, p);
   const Image16 dark(1456, 1088);
   EXPECT_FALSE(tr.update(1, Rigid{}, true, tr.observe(0, dark, Rigid{}, true), tr.observe(1, dark, Rigid{}, true)).valid);

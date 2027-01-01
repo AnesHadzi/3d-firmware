@@ -14,6 +14,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/calib_checks.hpp"
 #include "calib/cameras_moved.hpp"
 #include "calib/calib_report.hpp"
 #include "common/version.hpp"
@@ -267,8 +268,15 @@ std::shared_ptr<const CalibFile> Server::calib() {
   if (!calib_time_ || *calib_time_ != time) {
     calib_time_ = time;
     try { calib_ = std::make_shared<const CalibFile>(load_calib(f)); } catch (const std::exception&) { calib_ = nullptr; }
+    camera_check_ = calib_ ? check_cameras(o_.cfg.capture.calib_dir, *calib_) : std::nullopt;
   }
   return calib_;
+}
+
+std::optional<CameraCheck> Server::camera_check() {
+  calib();   // reads calib.json again if it has changed
+  std::lock_guard<std::mutex> g(calib_mu_);
+  return camera_check_;
 }
 
 // The mesh of the scan with these settings: the one being built or already there, else a new one. With mesh_mu_ held.
@@ -449,10 +457,19 @@ void Server::routes() {
     const auto c = calib();
     j["calib"] = {{"cameras", c != nullptr}, {"turntable", c && c->turntable},
                   {"tilt", c && c->turntable && c->turntable->tilt_axis},
-                  {"cameras_moved", nullptr},   // {"deg": x}, x null: too far to measure
+                  {"cameras_moved", nullptr},   // by the dots: {"deg": x}, x null: too far to measure
+                  {"camera_check", nullptr},      // the calibration on its own board pictures; null: made by an older version
+                  {"turntable_check", nullptr},   // the last look at the dots; null: none yet
                   {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
-    if (c)
-      if (const auto m = cameras_moved(o_.cfg.capture.calib_dir, *c)) j["calib"]["cameras_moved"] = {{"deg", m->deg ? json(*m->deg) : json(nullptr)}};
+    if (c) {
+      const fs::path dir = o_.cfg.capture.calib_dir;
+      if (const auto m = cameras_moved(dir, *c)) j["calib"]["cameras_moved"] = {{"deg", m->deg ? json(*m->deg) : json(nullptr)}};
+      if (const auto k = camera_check())
+        j["calib"]["camera_check"] = {{"ok", k->ok}, {"pictures", k->pictures}, {"size_pct", k->now.size_pct}, {"lines_px", k->now.lines_px},
+                                      {"size_then_pct", k->then.size_pct}, {"lines_then_px", k->then.lines_px}};
+      if (const auto k = last_turntable_check(dir, *c))
+        j["calib"]["turntable_check"] = {{"ok", k->ok}, {"lean_deg", k->lean_deg}, {"center_mm", k->center_mm}, {"height_mm", k->height_mm}, {"rms_px", k->rms_px}, {"cam_turn_deg", k->cam_turn_deg}, {"date", k->date}};
+    }
     send_json(res, j);
   });
 
@@ -712,6 +729,14 @@ void Server::routes() {
     require_no_job();
     if (!calib()) throw ProjectError(400, "calibrate the cameras first");
     start_job(res, "calib-turntable", {cli({"turntable-calib"})}, true);
+  }));
+  // Looks only: the calibration stays as it is. The result comes with /api/status.
+  s.Post("/api/calib/check", owner_only([this](const Request&, Response& res) {
+    std::lock_guard<std::mutex> ops(ops_mu_);
+    require_no_job();
+    const auto c = calib();
+    if (!c || !c->turntable) throw ProjectError(400, "calibrate the cameras and the turntable first");
+    start_job(res, "calib-check", {cli({"check-calib"})}, true);
   }));
   s.Post("/api/calib/new", owner_only([this](const Request&, Response& res) {   // "Start over"
     std::lock_guard<std::mutex> ops(ops_mu_);

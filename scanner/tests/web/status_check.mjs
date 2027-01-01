@@ -1,9 +1,9 @@
 // Run: node tests/web/status_check.mjs
 import assert from 'node:assert/strict';
-import { scanText, parseTilts, tiltsShown, scanTime, jobClock, outcome, calibrated, movedText } from '../../web/status.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, outcome, calibrated, notCalibrated, cameraText, turntableText } from '../../web/status.js';
 
 const job = (name, state, log = [], more = {}) => ({ name, state, log, exit_code: state === 'done' ? 0 : 1, cancelled: false, ...more });
-const st = (j, more = {}) => ({ job: j, calib: { cameras: true, turntable: true }, ...more });
+const st = (j, more = {}) => ({ job: j, calib: { cameras: true, turntable: true, camera_check: { ok: true } }, ...more });
 
 // a scan stays in the scanner's memory only until it is saved: the text says so, and stops saying so once it is saved
 const done = job('scan', 'done', ['scan: 5 points']);
@@ -48,17 +48,36 @@ assert.equal(clock.now(7000), 2);
 
 // what a scan needs is the cameras and the turntable
 assert.equal(scanText(st(job(null, 'idle')), false), 'Ready');
-assert.equal(calibrated({ cameras: true, turntable: true, plane: false }), true);
+assert.equal(calibrated({ cameras: true, turntable: true, camera_check: { ok: true } }), true);
 assert.equal(calibrated({ cameras: true, turntable: false, plane: true }), false);
 assert.equal(calibrated(null), false);
-// A bumped camera: the button asks for a calibration again.
-const bumped = { cameras: true, turntable: true, cameras_moved: { deg: 0.1 } };
+// What the checks say: the calibration on its own board pictures, and the dots about the cameras and the turntable.
+const camOk = { ok: true, pictures: 30, size_pct: -0.009, lines_px: 0.087, size_then_pct: -0.009, lines_then_px: 0.087 }, camBad = { ...camOk, ok: false, size_pct: 0.172, lines_px: 0.177 };
+const both = { cameras: true, turntable: true, camera_check: camOk }, idle = (calib) => scanText({ job: job(null, 'idle'), calib }, false);
+const ttOk = { ok: true, lean_deg: 0.2, center_mm: 0.1, height_mm: -0.2, rms_px: 0.3, cam_turn_deg: 0.015, date: '2027-01-01T11:00:00+0000' }, ttBad = { ...ttOk, ok: false, lean_deg: 1.8, height_mm: -3.49 };
+assert.deepEqual(notCalibrated(both), []);
+assert.deepEqual(notCalibrated(null), []);
+assert.equal(calibrated({ ...both, turntable_check: ttOk, cameras_moved: null }), true);
+assert.equal(calibrated({ ...both, camera_check: camBad }), false);
+assert.equal(calibrated({ ...both, camera_check: null }), false);   // from before the check
+assert.equal(calibrated({ ...both, turntable_check: ttBad }), false);
+assert.match(notCalibrated({ ...both, camera_check: camBad })[0], /^Camera calibration has changed: .* sizes \+0\.17% and 0\.18 px .*at the calibration -0\.01% and 0\.09 px.*Start over/);
+assert.match(notCalibrated({ ...both, camera_check: null })[0], /older version and cannot be checked/);
+assert.match(notCalibrated({ ...both, turntable_check: ttBad })[0], /^Turntable not calibrated: the disc leans 1\.8° and sits -3\.5 mm in height/);
+assert.equal(notCalibrated({ ...both, camera_check: camBad, turntable_check: ttBad, cameras_moved: { deg: 0.1 } }).length, 3);
+const bumped = { ...both, cameras_moved: { deg: 0.1 } };   // old pictures still fit: only the dots see it
 assert.equal(calibrated(bumped), false);
-assert.equal(calibrated({ ...bumped, cameras_moved: null }), true);
-assert.match(movedText(bumped), /has moved since the calibration \(0\.10°\).*Start over/);
-assert.match(movedText({ ...bumped, cameras_moved: { deg: null } }), /since the calibration\. Check/);
-assert.equal(movedText({ cameras: true, turntable: true }), '');
-assert.equal(scanText({ job: job(null, 'idle'), calib: bumped }, false), 'A camera has moved: calibrate again');
+assert.match(notCalibrated(bumped)[0], /^A camera has moved since the calibration \(0\.10° by the white dots\)\. Press Start over/);
+assert.match(notCalibrated({ ...both, cameras_moved: { deg: null } })[0], /since the calibration\. Press/);
+assert.equal(idle(bumped), 'A camera has moved: calibrate again');
+assert.equal(idle({ ...both, camera_check: camBad }), 'Cameras not calibrated');
+assert.equal(idle({ ...both, turntable_check: ttBad }), 'Turntable not calibrated');
+assert.equal(idle({ ...both, turntable_check: ttOk }), 'Ready');
+assert.match(cameraText({ ...both, turntable_check: ttOk }), /^unchanged on its own 30 pictures: sizes -0\.01%, 0\.09 px between the cameras · not moved \(0\.01° by the dots, .*2027|^unchanged.*not moved \(0\.02°/);
+assert.match(cameraText(both), /movement not checked yet$/);
+assert.match(cameraText(bumped), /a camera has moved by 0\.10°$/);
+assert.equal(turntableText(null), 'Not checked since the calibration');
+assert.match(turntableText(ttBad), /^Not calibrated · lean 1\.80°, center \+0\.1 mm, height -3\.5 mm, dots 0\.30 px/);
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: true, turntable: false } }, false), 'Calibrate the turntable first');
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: false, turntable: false } }, false), 'Calibrate the cameras first');
 // the tilt angles typed for a scan; 0 is always scanned, so it may be there or not

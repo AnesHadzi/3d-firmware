@@ -160,7 +160,7 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     for (auto& d : table.dots) { d.X = Gi * d.X; d.n = Gi.R * d.n; }
     for (auto& T : poses) T = T * G;
   };
-  StereoModel m = m_;
+  const StereoModel& m = m_;
   auto fit_poses = [&] {
     for (size_t k = 0; k < K; ++k) {
       PoseSolution s = solve_pose(m, table, cm[k], poses[k], sp);
@@ -176,12 +176,16 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
     own_frame();   // (b)
     fit_poses();   // (c) again with the refined table
   }
-  // Then everything at once, with camera 1's turn: the cameras are no longer quite where the camera calibration found them.
-  cv::Vec3d cam1_turn(0, 0, 0);
-  fit_turn(m_, table, poses, cm, cam1_turn, sp);
+  // Then everything at once. The cameras stay as the board calibrated them; what the dots say about them is only reported.
+  cv::Vec3d cam1_turn(0, 0, 0), none(0, 0, 0);
+  {
+    DotTable t = table;
+    std::vector<Rigid> at = poses;
+    fit_turn(m_, t, at, cm, cam1_turn, sp);
+  }
   if (cv::norm(cam1_turn) * 180 / CV_PI > kMaxCam1TurnDeg)
     throw CalibError("turntable-calib: the cameras have turned " + std::to_string(cv::norm(cam1_turn) * 180 / CV_PI) + " deg against each other since the camera calibration: run the camera calibration again");
-  m = turn_cam1(m_, cam1_turn);
+  fit_turn(m_, table, poses, cm, none, sp, /*turn_camera=*/false);
   own_frame();
   fit_poses();
   // quality, axis, wobble
@@ -198,7 +202,6 @@ TurntableCalib TurntableCalibrator::finish(double min_turn_deg, int min_frames) 
   }
   TurntableCalib c;
   c.table = table;
-  c.cam1_fitted = true;
   c.cam1_turn = cam1_turn;
   c.frames = int(K);
   c.rms_px = n ? std::sqrt(sum2 / double(n)) : 0;

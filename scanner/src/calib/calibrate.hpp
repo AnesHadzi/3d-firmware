@@ -10,7 +10,8 @@ struct ViewReport { std::string name; int corners0 = 0, corners1 = 0, markers0 =
 struct CalibResult {
   StereoModel model; double rms0 = 0, rms1 = 0, rms_stereo = 0; double baseline_mm = 0, axis_angle_deg = 0;
   double coverage0 = 0, coverage1 = 0; std::vector<cv::Point2f> pts0, pts1;   // corners of the views used per camera (for the report)
-   std::vector<ViewReport> views; std::vector<std::string> warnings;
+  std::vector<std::pair<Detection, Detection>> used;   // the board corners of the picture pairs used for the two cameras together
+  std::vector<ViewReport> views; std::vector<std::string> warnings;
 };
 struct CalibInput { std::string name; cv::Mat img0, img1; };   // 8-bit grayscale
 // Spec 5.9. Throws CalibError (message lists counts) if fewer than limits.min_images_per_cam / min_pairs usable;

@@ -1,6 +1,7 @@
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include "calib/calib_checks.hpp"
 #include "calib/calib_file.hpp"
 #include "calib/calib_report.hpp"
 #include "calib/calibrate.hpp"
@@ -76,6 +77,7 @@ int run_calibrate(const Config& cfg, const fs::path& session_dir) {
   c.baseline_mm = r.baseline_mm;
   c.axis_angle_deg = r.axis_angle_deg;
   const fs::path cf = calib_file(cfg);
+  save_board_numbers(cfg.capture.calib_dir, c, r.used);
   save_calib(cf, c);
   write_file(report, header + format_report(r) + "\ncalib.json: " + cf.string() + "\n");
   write_file(out_dir / "calib_report.json", calib_report_json(r, "").dump() + "\n");

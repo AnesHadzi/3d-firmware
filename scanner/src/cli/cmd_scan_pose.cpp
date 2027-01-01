@@ -32,7 +32,6 @@
 #include "storage/line_strips.hpp"
 #include "storage/session.hpp"
 #include "turntable/crop.hpp"
-#include "turntable/camera_drift.hpp"
 #include "turntable/pose_measure.hpp"
 #include "turntable/rigid.hpp"
 #include <memory>
@@ -259,7 +258,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
   const bool disc = cfg.turntable.enabled && calib.turntable && line_test_s <= 0;   // the laser search is limited to the disc
   std::optional<Rigid> fixed;
   AxisPose fixed_axis;
-  StereoModel model = calib.model;   // with a pose: the cameras as the dots saw them just now
+  const StereoModel& model = calib.model;
   if (line_test_s <= 0 && !pose_file.empty()) {
     if (!calib.turntable) {
       std::cerr << "scanner: scan: no turntable calibration in " << cf.string() << " (run turntable-calib)\n";
@@ -270,7 +269,6 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       std::cerr << "scanner: scan: no valid pose in " << pose_file.string() << ": run pose first\n";
       return kExitFail;
     }
-    model = turn_cam1(calib.model, read_cam1_turn(pose_file));
     fixed_axis = axis_pose(calib.turntable->rig_from_axis.inverse(), *fixed);
     std::printf("scan: fixed pose: turn %.3f deg, tilt %.3f deg, shift %.3f %.3f %.3f mm\n", fixed_axis.theta_deg, fixed_axis.tilt_deg,
                 fixed_axis.shift_mm[0], fixed_axis.shift_mm[1], fixed_axis.shift_mm[2]);

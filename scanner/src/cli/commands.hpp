@@ -53,6 +53,8 @@ int run_turntable_calib(const Config& cfg);
 // The pose of the disc standing still (laser off, turntable exposure and gain): waits until the disc stops moving, prints the median
 // of the last frames (turn, tilt, shift) and writes it to out_json if given. Fails if the dots are not found or the disc keeps moving.
 int run_pose(const Config& cfg, const std::filesystem::path& out_json = {});
+// Are the cameras and the turntable still calibrated (calib/calib_checks.hpp)? Needs no board, changes nothing. Arm level, laser off.
+int run_check_calib(const Config& cfg);
 // Laser and LED GPIOs low, PWM channel disabled if exported. No cameras, no trigger_mode. 0 if all done, else 1.
 int run_off(const Config& cfg);
 // Turns the disc by deg (motor board on USB; its firmware is updated first if needed).

@@ -16,7 +16,6 @@
 #include "cli/servo.hpp"
 #include "io/motor_board.hpp"
 #include "io/motor_update.hpp"
-#include "turntable/camera_drift.hpp"
 #include "turntable/center_offset.hpp"
 #include "turntable/machine.hpp"
 #include "turntable/track_config.hpp"
@@ -107,7 +106,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
       if (k > 0 && std::abs(std::remainder(a.theta_deg - theta, 360.0)) > 2)
         note("position %d: the disc is %.1f deg from where the motor should have turned it", k + 1, std::remainder(a.theta_deg - theta, 360.0));
       if (machine && (k < stations || machine->tilt)) {
-        const std::string w = machine_check(turn_cam1(calib.model, read_cam1_turn(pose_file)), calib.turntable->table, dots, *machine, a.theta_deg, arm_deg, *pose, solve);
+        const std::string w = machine_check(calib.model, calib.turntable->table, dots, *machine, a.theta_deg, arm_deg, *pose, solve);
         if (!w.empty()) std::printf("scan: WARNING station %d: %s\n", k + 1, w.c_str());
       }
       std::fflush(stdout);

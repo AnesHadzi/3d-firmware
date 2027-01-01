@@ -3,7 +3,7 @@ import { RecordStream, PointCloud, addRecords } from './cloud.js';
 import { stationsFromPoses, posesCsv, posesReader, buildScanFile, parseScanFile, binaryStl, duration } from './scanfile.js';
 import { parseCad, cadText } from './cad.js';
 import { turnsOf, movedText } from './moved.js';
-import { scanText, parseTilts, tiltsShown, scanTime, jobClock, calibrated, movedText as cameraMovedText } from './status.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, calibrated, notCalibrated, cameraText, turntableText } from './status.js';
 
 const $ = (id) => document.getElementById(id);
 const KIND = { scan: 'Old scan', calib: 'Calibration', plane: 'Old laser plane' };   // the folders on the SD card, by name
@@ -144,9 +144,9 @@ function renderHeader() {
   $('calibChipText').textContent = ok ? 'Calibrated' : 'Requires calibration';
   $('configError').hidden = !bad;
   if (bad) $('configErrorText').textContent = bad;
-  const moved = cameraMovedText(S.status.calib);
-  $('camsMoved').hidden = !moved;
-  $('camsMoved').textContent = moved && moved + '.';
+  const wrong = notCalibrated(S.status.calib);
+  $('notCalibrated').hidden = !wrong.length;
+  $('notCalibrated').replaceChildren(...wrong.map((t) => el('div', { textContent: t + '.' })));
 }
 
 // ---------- scan view ----------
@@ -227,8 +227,8 @@ $('scanBtn').addEventListener('click', async () => {
     if (['scan', 'pose', 'tilt', 'home'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
     return;
   }
-  const moved = cameraMovedText(S.status && S.status.calib);
-  if (moved && !(await confirmBox({ title: 'Scan without a new calibration?', text: moved + '. The scan can be less exact until then.', ok: 'Scan anyway' }))) {
+  const wrong = notCalibrated(S.status && S.status.calib);
+  if (wrong.length && !(await confirmBox({ title: 'Scan although it is not calibrated?', text: wrong.join('. ') + '. Until then the scan can be less exact.', ok: 'Scan anyway' }))) {
     $('scanBtn').disabled = false;
     return;
   }
@@ -1078,10 +1078,15 @@ function renderCalib() {
   const pb = $('poseBar');
   pb.style.width = Math.min(100, poses / POSES_MAX * 100) + '%';
   pb.className = 'bar-fill' + (poses >= 25 ? ' ok' : '');
-  const moved = !!cameraMovedText(S.status && S.status.calib);
-  stepBadge($('camStep'), c.cameras_ok && !moved);
-  if (moved) $('camStep').textContent = 'A camera has moved';
-  stepBadge($('ttStep'), c.turntable_ok);
+  const st = (S.status && S.status.calib) || {}, cam = st.camera_check, disc = st.turntable_check;
+  const camBad = !cam || !cam.ok || !!st.cameras_moved, discBad = !!(disc && !disc.ok);
+  stepBadge($('camStep'), c.cameras_ok && !camBad);
+  if (c.cameras_ok && camBad) $('camStep').textContent = st.cameras_moved ? 'A camera has moved' : 'Not calibrated';
+  stepBadge($('ttStep'), c.turntable_ok && !discBad);
+  if (c.turntable_ok && discBad) $('ttStep').textContent = 'Not calibrated';
+  $('camCheck').textContent = c.cameras_ok ? cameraText(st) : '–';
+  $('ttCheck').textContent = c.turntable_ok ? turntableText(disc) : '–';
+  $('btnCheckCalib').disabled = busy || !c.turntable_ok;
   const ttRun = busy && jobOf().name === 'calib-turntable';
   $('btnTurntable').disabled = !ttRun && (busy || !c.cameras_ok);
   $('btnTurntable').textContent = ttRun ? 'Stop' : 'Calibrate turntable';
@@ -1182,7 +1187,7 @@ function renderTurntableDetail() {
   box.hidden = !s.length;
   box.replaceChildren(...s.map((v, i) => el('i', { className: v < 0.3 * mx ? 'weak' : '', title: 'dot ' + i + ': ' + v + ' frames', style: 'height:' + Math.max(5, v / mx * 100) + '%' })));
 }
-for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnTurntable', '/api/turntable/calib']]) {
+for (const [id, path] of [['btnPose', '/api/calib/pose'], ['btnCalib', '/api/calib/run'], ['btnTurntable', '/api/turntable/calib'], ['btnCheckCalib', '/api/calib/check']]) {
   // The turntable button reads Stop while its job runs.
   $(id).addEventListener('click', async () => {
     const stop = id === 'btnTurntable' && running() && jobOf().name === 'calib-turntable', st = S.status;

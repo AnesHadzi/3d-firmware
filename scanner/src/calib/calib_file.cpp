@@ -59,7 +59,8 @@ void save_calib(const fs::path& file, const CalibFile& c) {
                       {"ring_radius_mm", t.ring_radius_mm}, {"rms_px", t.rms_px}, {"frames", t.frames},
                       {"turn_deg", t.turn_deg}, {"tilt_std_deg", t.tilt_std_deg}, {"shift_std_mm", t.shift_std_mm},
                       {"center_offset_mm", {t.center_offset_mm[0], t.center_offset_mm[1]}},
-                      {"dot_sights", t.dot_sights}, {"date", t.date}, {"cam1_fitted", t.cam1_fitted}};
+                      {"dot_sights", t.dot_sights}, {"date", t.date},
+                      {"cam1_turn", {t.cam1_turn[0], t.cam1_turn[1], t.cam1_turn[2]}}};
     if (t.disc_on_axis)
       j["turntable"]["disc_on_axis"] = {{"R", mat_json(t.disc_on_axis->R)},
                                         {"t", {t.disc_on_axis->t[0], t.disc_on_axis->t[1], t.disc_on_axis->t[2]}}};
@@ -125,12 +126,12 @@ CalibFile load_calib(const fs::path& file) {
       tc.frames = t.value("frames", 0); tc.turn_deg = t.value("turn_deg", 0.0);
       tc.tilt_std_deg = t.value("tilt_std_deg", 0.0); tc.shift_std_mm = t.value("shift_std_mm", 0.0);
       tc.date = t.value("date", "");
-      tc.cam1_fitted = t.value("cam1_fitted", false);
       if (t.contains("center_offset_mm")) {
         const auto& o = t.at("center_offset_mm");
         tc.center_offset_mm = cv::Vec2d(o.at(0).get<double>(), o.at(1).get<double>());
       }
       auto vec = [](const json& a) { return cv::Vec3d(a.at(0).get<double>(), a.at(1).get<double>(), a.at(2).get<double>()); };
+      if (t.contains("cam1_turn")) tc.cam1_turn = vec(t.at("cam1_turn"));
       if (t.contains("disc_on_axis")) {
         const auto& d = t.at("disc_on_axis");
         tc.disc_on_axis = Rigid{mat_from(d.at("R")), vec(d.at("t"))};
