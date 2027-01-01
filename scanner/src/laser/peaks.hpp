@@ -32,6 +32,10 @@ struct PeakParams {
   // ridge use tail_level and smooth_px.
   double steger_sigma = 3.0;       // sigma along the search direction (across the laser line), pixels: more takes in the light beside the line, which fills valleys
   double steger_along = NAN;       // sigma over the neighboring lines: more rounds the edges that cross the laser line; 0 = none, NaN = the same as steger_sigma
+  // method = Steger: every line is measured alone (steger_along and smooth_px are not used), then straight pieces of 2 * line_pieces + 1
+  // lines, reaching ahead, centred and behind, are laid over it and mixed by how well each fits. A piece across a step or a corner
+  // does not fit and does not count, so the laser's grain goes and the edges stay. 0: off.
+  int line_pieces = 0;
   // scan: a peak must be part of a line: this many of the 4 lines before and the 4 after it have their peak in the same place.
   // Glitter and noise, each a bright pixel of its own, are dropped (in camera 1 they also cost the true points they happen to
   // match), and a line whose brightest pixel was one is searched again where its neighbors have the laser. 0: off.

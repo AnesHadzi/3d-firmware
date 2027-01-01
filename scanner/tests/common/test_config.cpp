@@ -66,6 +66,10 @@ TEST(Config, EnumsParse) {
   EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"peaks":{"steger_along":0}})")).peaks.steger_along, 0);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_along":0.2}})")), ConfigError);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_along":9}})")), ConfigError);
+  EXPECT_EQ(c.peaks.line_pieces, 0);   // off unless asked for
+  EXPECT_EQ(load_config(write_tmp(R"({"peaks":{"line_pieces":4}})")).peaks.line_pieces, 4);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"line_pieces":1}})")), ConfigError);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"line_pieces":5}})")), ConfigError);
   EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"turntable":{"crop_z_min_mm":-1}})")).turntable.drop_disc_mm, 0.8);   // the scanners' own files have -1
   EXPECT_THROW(load_config(write_tmp(R"({"turntable":{"drop_disc_mm":-1}})")), ConfigError);
   EXPECT_DOUBLE_EQ(c.peaks.laser_off_threshold, 20);   // a scanner.json from before it gets it

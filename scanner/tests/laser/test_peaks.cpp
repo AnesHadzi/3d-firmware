@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <opencv2/imgcodecs.hpp>
@@ -394,4 +395,48 @@ TEST(Peaks, ALineWithAStepKeepsBothParts) {
   p.line_support = 2;
   const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
   for (int y = 0; y < 60; ++y) EXPECT_NEAR(pk.pos[size_t(y)], y < 30 ? 50.3 : 90.3, 0.6) << y;
+}
+
+// A line with the laser's grain: every pixel's brightness is off by about 30 %. x_of: where the line truly is.
+template <class F> Image16 grainy_line(F x_of, int rows) {
+  std::mt19937 rng(7);
+  std::gamma_distribution<double> grain(11, 1 / 11.0);
+  Image16 im(200, rows);
+  for (int y = 0; y < rows; ++y) for (int x = 0; x < 200; ++x) im.at(x, y) = uint16_t(std::lround(400 * grain(rng) * std::exp(-0.5 * std::pow((x - x_of(y)) / 1.3, 2))));
+  return im;
+}
+template <class F> double line_error(const Peaks& pk, F x_of, int from, int to) {
+  double s = 0;
+  for (int y = from; y < to; ++y) s += std::pow(pk.pos[size_t(y)] - x_of(y), 2);
+  return std::sqrt(s / (to - from));
+}
+
+TEST(Peaks, LinePiecesTakeOutTheGrainAndKeepStepsAndCorners) {
+  PeakParams today, row, pieces;
+  for (PeakParams* p : {&today, &row, &pieces}) { p->method = PeakMethod::Steger; p->steger_sigma = 1.5; p->line_support = 2; p->keep_doubtful = true; }
+  today.steger_along = 1.2; row.steger_along = 0; pieces.steger_along = 1.2; pieces.line_pieces = 3;
+  auto slant = [](int y) { return 60.3 + 0.3 * y; };
+  const Image16 a = grainy_line(slant, 200);
+  const double alone = line_error(find_peaks(a, nullptr, row, LineAxis::Rows), slant, 10, 190);
+  EXPECT_LT(line_error(find_peaks(a, nullptr, pieces, LineAxis::Rows), slant, 10, 190), 0.65 * alone);
+  auto step = [](int y) { return (y / 20) % 2 ? 63.3 : 60.3; };
+  auto corner = [](int y) { return 60.3 + std::abs(y % 40 - 20); };
+  for (const auto& im_of : {std::function<double(int)>(step), std::function<double(int)>(corner)}) {
+    const Image16 im = grainy_line(im_of, 200);
+    const double now = line_error(find_peaks(im, nullptr, today, LineAxis::Rows), im_of, 10, 190);
+    EXPECT_LT(line_error(find_peaks(im, nullptr, pieces, LineAxis::Rows), im_of, 10, 190), 0.75 * now);
+  }
+}
+
+TEST(Peaks, LinePiecesLeaveACleanLineAndItsGapsAlone) {
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 1.5; p.line_pieces = 3;
+  Image16 im(200, 60);
+  auto lit = [](int y) { return y >= 5 && y < 55 && !(y >= 25 && y < 32); };
+  for (int y = 0; y < 60; ++y) for (int x = 0; lit(y) && x < 200; ++x) im.at(x, y) = uint16_t(std::lround(400 * std::exp(-0.5 * std::pow((x - 60.3 - 0.4 * y) / 1.3, 2))));
+  const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (int y = 0; y < 60; ++y) {
+    if (lit(y)) EXPECT_NEAR(pk.pos[size_t(y)], 60.3 + 0.4 * y, 0.05) << y;
+    else EXPECT_TRUE(std::isnan(pk.pos[size_t(y)])) << y;
+  }
 }

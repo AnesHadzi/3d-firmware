@@ -162,13 +162,14 @@ Config load_config(const std::filesystem::path& file) {
     r.get("far_peak_ratio", x.far_peak_ratio); r.get("max_asymmetry", x.max_asymmetry);
     r.get("asym_slack", x.asym_slack); r.get("max_run", x.max_run);
     r.get_enum("method", x.method, {{"centroid", PeakMethod::Centroid}, {"gauss3", PeakMethod::Gauss3}, {"auto", PeakMethod::Auto}, {"steger", PeakMethod::Steger}});
-    r.get("steger_sigma", x.steger_sigma); r.get_nan("steger_along", x.steger_along);
+    r.get("steger_sigma", x.steger_sigma); r.get_nan("steger_along", x.steger_along); r.get("line_pieces", x.line_pieces);
     r.get("auto_fwhm", x.auto_fwhm); r.get("reject_saturated", x.reject_saturated); r.get("tail_level", x.tail_level); r.get("smooth_px", x.smooth_px); r.get("roi_margin_px", x.roi_margin_px);
     r.get("sat_level", x.sat_level); r.get_nan("sat_max_fwhm", x.sat_max_fwhm);
     r.ignore({"roi_z_min_mm", "roi_z_max_mm"});
     r.finish();
     if (!(x.steger_sigma >= 0.8 && x.steger_sigma <= 8)) throw ConfigError(name + ": peaks.steger_sigma must be 0.8..8");
     if (!(std::isnan(x.steger_along) || x.steger_along == 0 || (x.steger_along >= 0.5 && x.steger_along <= 8))) throw ConfigError(name + ": peaks.steger_along must be null (as steger_sigma), 0 (none) or 0.5..8");
+    if (!(x.line_pieces == 0 || (x.line_pieces >= 2 && x.line_pieces <= 4))) throw ConfigError(name + ": peaks.line_pieces must be 0 (off) or 2..4");
     if (!(x.laser_off_threshold >= 0 && x.laser_off_threshold < 1023)) throw ConfigError(name + ": peaks.laser_off_threshold must be 0 (off) or up to 1022");
     if (!(c.turntable.drop_disc_mm >= 0 && c.turntable.drop_disc_mm <= 20)) throw ConfigError(name + ": turntable.drop_disc_mm must be 0 (off) to 20");
   }

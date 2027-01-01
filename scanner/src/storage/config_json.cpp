@@ -39,6 +39,7 @@ nlohmann::json config_to_json(const Config& c) {
                 {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level},
                 {"reject_saturated", p.reject_saturated}, {"tail_level", p.tail_level}, {"smooth_px", p.smooth_px}, {"steger_sigma", p.steger_sigma}, {"roi_margin_px", p.roi_margin_px}};
   j["peaks"]["steger_along"] = std::isnan(p.steger_along) ? json(nullptr) : json(p.steger_along);
+  j["peaks"]["line_pieces"] = p.line_pieces;
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
                   {"match_radius_px", pr.match_radius_px}, {"doubtful_weight", pr.doubtful_weight}, {"snr_ref", pr.snr_ref}, {"max_gap_mm", pr.max_gap_mm}, {"line_neighbors", pr.line_neighbors}, {"line_radius_mm", pr.line_radius_mm}, {"line_trim", pr.line_trim}, {"sheet_reject_mm", pr.sheet_reject_mm}};

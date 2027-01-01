@@ -162,6 +162,7 @@ An update keeps the file on the scanner. The defaults below are the shipped file
 | (scan, fixed) | 2 | A peak needs 2 of the 8 lines around it with their peak in the same place (`PeakParams::line_support`): glitter and noise are dropped, and a line that lost its peak to a speck is searched again between its neighbors |
 | `peaks.steger_sigma` | 1.5 | Smoothing of `steger` across the laser line in pixels (0.8..8): more takes out more speckle, but takes in the light beside the line, which fills narrow valleys |
 | `peaks.steger_along` | 1.2 | Smoothing of `steger` along the laser line in pixels (0.5..8, 0 = none, null = the same as `steger_sigma`): more takes out more speckle and rounds the edges that cross the line |
+| `peaks.line_pieces` | 0 (off) | Takes the laser's grain (zigzag) out of the line and keeps steps and corners: with `steger` every picture row is measured alone, then straight pieces of 2 x this + 1 rows, reaching ahead, centred and behind, are laid over it and mixed by how well they fit. 2..4: 4 is smoother but blunts details under 9 rows. `steger_along` and `smooth_px` are then not used. 0 = off, also when the setting is missing |
 | `peaks.auto_fwhm` | 4.0 | FWHM for the automatic window |
 | `peaks.sat_level` / `peaks.sat_max_fwhm` | 1023 / null | Saturation handling |
 | `peaks.tail_level` / `peaks.smooth_px` | 0.15 / 1.5 | Line center: centroid of everything above background + `tail_level` of the peak (0 = use `method` instead), after a Gaussian smoothing of this sigma over neighboring lines (0 = none) |

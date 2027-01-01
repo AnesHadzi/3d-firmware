@@ -226,6 +226,49 @@ double ridge_center(const Get& get, const RidgeKernels& kr, const RidgeKernels& 
   return k0 - kSearch + at + t / nx;
 }
 
+// PeakParams::line_pieces: straight pieces of 2h+1 lines laid over line i (ahead, centred, behind), mixed by how well each fits.
+void mix_pieces(std::vector<double>& pos, int h) {
+  const std::vector<double> x = pos;
+  const int n = int(x.size());
+  // The grain of this picture: how far a line is from the middle of its two neighbors, typically (edges are rare, the median leaves them out).
+  constexpr double kUsualNoise = 0.12, kMinNoise = 0.05, kMaxNoise = 0.4;   // pixels
+  double noise = kUsualNoise;
+  std::vector<double> off;
+  for (int i = 1; i + 1 < n; ++i) {
+    const double d = x[size_t(i)] - 0.5 * (x[size_t(i - 1)] + x[size_t(i + 1)]);
+    if (std::isfinite(d)) off.push_back(std::fabs(d));
+  }
+  if (off.size() > 50) {
+    const auto mid = off.begin() + long(off.size() / 2);
+    std::nth_element(off.begin(), mid, off.end());
+    noise = std::clamp(1.4826 * *mid / std::sqrt(1.5), kMinNoise, kMaxNoise);
+  }
+  struct Piece { double at, misfit, trust; };
+  std::vector<Piece> pieces;
+  for (int i = 0; i < n; ++i) {
+    if (!std::isfinite(x[size_t(i)])) continue;
+    pieces.clear();
+    double best = kInf;
+    for (int c = i - h; c <= i + h; ++c) {
+      double k = 0, s = 0, ss = 0, sy = 0, sxy = 0, syy = 0;
+      for (int j = std::max(c - h, 0); j <= std::min(c + h, n - 1); ++j) {
+        if (!std::isfinite(x[size_t(j)])) continue;
+        const double d = j - i, y = x[size_t(j)] - x[size_t(i)];
+        k += 1; s += d; ss += d * d; sy += y; sxy += d * y; syy += y * y;
+      }
+      if (k < h + 1) continue;   // too few lines with the laser
+      const double den = k * ss - s * s, slope = (k * sxy - s * sy) / den, at = (sy - slope * s) / k;
+      // a missing line counts like one that fits as well as the grain lets it
+      const double misfit = std::max(syy - at * sy - slope * sxy, 0.0) / (noise * noise) + (2 * h + 1 - k);
+      pieces.push_back({at, misfit, den / ss});   // den / ss: 1 / variance of `at`, an end of a piece is less sure than its middle
+      best = std::min(best, misfit);
+    }
+    double w = 0, sum = 0;
+    for (const Piece& p : pieces) { const double g = p.trust * std::exp(-0.5 * (p.misfit - best)); w += g; sum += g * p.at; }
+    if (w > 0) pos[size_t(i)] = x[size_t(i)] + sum / w;
+  }
+}
+
 }  // namespace
 
 Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi, const Image16* limits) {
@@ -267,13 +310,14 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   std::vector<float> around;
   int guess = off ? 0 : 64;   // the background of the line before
   // Weights of the smoothing over neighboring lines.
-  const int reach = p.smooth_px > 0 ? int(std::ceil(2.5 * p.smooth_px)) : 0;
+  const bool by_pieces = p.method == PeakMethod::Steger && p.line_pieces > 0;   // no smoothing over the lines: mix_pieces does it
+  const int reach = p.smooth_px > 0 && !by_pieces ? int(std::ceil(2.5 * p.smooth_px)) : 0;
   std::vector<float> gauss(size_t(2 * reach + 1), 1.0f);
   for (int d = -reach; reach > 0 && d <= reach; ++d) gauss[size_t(d + reach)] = float(std::exp(-0.5 * d * d / (p.smooth_px * p.smooth_px)));
   float gauss_sum = 0;
   for (float g : gauss) gauss_sum += g;
   const bool steger = p.method == PeakMethod::Steger;
-  const RidgeKernels ridge(steger ? p.steger_sigma : 1.0), over(steger ? (std::isnan(p.steger_along) ? p.steger_sigma : p.steger_along) : 1.0);
+  const RidgeKernels ridge(steger ? p.steger_sigma : 1.0), over(by_pieces ? 0.0 : steger ? (std::isnan(p.steger_along) ? p.steger_sigma : p.steger_along) : 1.0);
   std::vector<double> buf;
   auto value = [&](int line, int k) { return double(proc(rows ? size_t(line) * w + k : size_t(k) * w + line)); };
   auto search = [&](int i, int lo, int hi) {
@@ -313,7 +357,7 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     out.fwhm[i] = o.fwhm; out.reason[i] = o.reason; out.clipped[i] = o.clipped;
   };
   for (int i = 0; i < nlines; ++i) search(i, lo_of(i), hi_of(i));
-  if (p.line_support <= 0) return out;
+  if (p.line_support <= 0) { if (by_pieces) mix_pieces(out.pos, p.line_pieces); return out; }
 
   constexpr int kBeside = 4, kSearchAgainPx = 10;
   constexpr double kPerLinePx = 1.5, kPlayPx = 1;   // how far the laser may step aside from one line to the next, and its noise
@@ -340,6 +384,7 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     a = i;
   }
   drop_alone();
+  if (by_pieces) mix_pieces(out.pos, p.line_pieces);
   return out;
 }
 }
