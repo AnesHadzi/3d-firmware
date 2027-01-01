@@ -46,6 +46,9 @@ struct Options {
   double angle = 10, limit = 0.1;
   int threads = 4;
 };
+// Another size of the triangles, mm, than the usual 0.2 (poisson: 0.27); web/app.js meshOptions has the same numbers. Smaller triangles show
+// more of the grain, so the band is wider and the faces are flattened more. Set o.poisson first.
+void set_size(Options& o, double mm);
 struct Mesh { std::vector<float> verts; std::vector<uint32_t> tris; };
 using Progress = std::function<void(const char* step)>;   // called when a step begins
 

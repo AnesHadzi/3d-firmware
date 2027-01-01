@@ -5,6 +5,7 @@
 #include <optional>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/cameras_moved.hpp"
 #include "capture/capture_controller.hpp"
 #include "cli/cli_util.hpp"
 #include "cli/commands.hpp"
@@ -25,7 +26,9 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   using clock = std::chrono::steady_clock;
   const TurntableConfig& tc = cfg.turntable;
   const Rigid axis_from_rig = calib.turntable->rig_from_axis.inverse();
-  TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track_params_from(tc));
+  TrackParams track = track_params_from(tc);
+  track.find_cam1_turn = calib.turntable->cam1_fitted;   // with an older dot table the turn would make up for the table's error
+  TurntableTracker tt(calib.model, calib.turntable->table, axis_from_rig, track);
   // The table is known up to a quarter turn (four alike index dots): the disc's offset from the motor axis says which one.
   const cv::Vec2d offset = calib.turntable->center_offset_mm;
   SearchCheck check(expect_deg);
@@ -52,11 +55,16 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
   // The pose from all dots of the window at once, together with camera 1's turn. Only with a dot table that was made the
   // same way: with an older one the turn would make up for the table's error, and the points could come out worse.
   const SolveParams solve = track_params_from(tc).solve;
+  bool too_far = false;
   auto with_cameras = [&](PoseMeasurement m) {
     if (!calib.turntable->cam1_fitted) return m;
     std::vector<DotMeas> all;
     for (const DotFrame& f : col.sightings()) all.insert(all.end(), f.found.begin(), f.found.end());
     const StationFit s = fit_station(calib.model, calib.turntable->table, all, m.pose, solve);
+    if (!s.ok && s.used >= 20 && s.rms_px < 0.6) {   // a good fit, but with a turn beyond kMaxCam1TurnDeg
+      too_far = true;
+      return m;
+    }
     if (!s.ok) {
       std::printf("pose: WARNING camera 1's turn could not be measured with these dots: the calibrated cameras are used\n");
       return m;
@@ -91,6 +99,7 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       if (m.ok) {
         done = true;
         result = with_cameras(m);
+        done = !too_far;
         if (log) still_frame = std::move(p);
         return false;
       }
@@ -100,6 +109,8 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
           std::printf("pose: %d of %d frames, dots %d+%d (%d different over %.0f deg of the ring, need %.0f), rms %.2f px, drift %.3f deg %.2f mm (still: %.2f deg %.2f mm)\n",
                       m.frames, tc.pose_frames, e.n_used[0], e.n_used[1], e.dots, e.arc_deg, tc.pose_min_arc_deg, e.rms_px, m.drift_deg, m.drift_mm,
                       tc.pose_still_deg, tc.pose_still_mm);
+        else if (tt.cameras_apart())
+          std::printf("pose: the dots are seen, but the two cameras do not agree on them: a camera has moved\n");
         else {
           const auto a = tt.acquire_info();
           std::printf("pose: dots not found (blobs %d/%d, paired %d, ring %d, matched %d): both cameras must see the bevel dots\n", a.blobs0, a.blobs1,
@@ -110,8 +121,13 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
       return secs() <= tc.pose_timeout_s;
     }, /*laser=*/false, tc.exposure_us);
   }
+  if (!done && (too_far || tt.cameras_apart())) {
+    note_cameras(cfg.capture.calib_dir, calib, std::nullopt);
+    std::cerr << "scanner: pose: the cameras have moved against each other since the calibration: run the camera calibration with new pictures, then the turntable calibration\n";
+    return kExitFail;
+  }
   if (!done) {
-    std::cerr << "scanner: pose: the disc did not stand still with its dots found, over at least " << tc.pose_min_arc_deg << " deg of the ring, within " << tc.pose_timeout_s << " s\n";
+    std::cerr << "scanner: pose: the disc did not stand still with its dots found, over at least " << tc.pose_min_arc_deg << " deg of the ring, within " << tc.pose_timeout_s << " s (if the dots are in view and lit: a camera may have moved, run the camera calibration)\n";
     return kExitFail;
   }
   if (dots) *dots = col.measurements();
@@ -119,8 +135,13 @@ int measure_pose(const Config& cfg, const CalibFile& calib, CaptureController& c
               result.axis.theta_deg, result.axis.tilt_deg, result.axis.tilt_x_deg, result.axis.tilt_y_deg, result.axis.shift_mm[0],
               result.axis.shift_mm[1], result.axis.shift_mm[2], result.frames, result.drift_deg, result.drift_mm, result.spread_deg,
               result.spread_mm, result.rms_px, result.dots[0], result.dots[1], result.dot_count, result.arc_deg);
-  if (calib.turntable->cam1_fitted)
-    std::printf("pose: camera 1 stands %.3f deg off its calibration: corrected\n", cv::norm(result.cam1_turn) * 180 / CV_PI);
+  if (calib.turntable->cam1_fitted) {
+    const double off = cv::norm(result.cam1_turn) * 180 / CV_PI;
+    std::printf("pose: camera 1 stands %.3f deg off its calibration: corrected\n", off);
+    note_cameras(cfg.capture.calib_dir, calib, off);
+    if (off > kCamsMovedDeg)
+      std::printf("pose: WARNING the cameras have moved against each other by %.2f deg, more than by warming up: run the camera calibration with new pictures, then the turntable calibration\n", off);
+  }
   else
     std::printf("pose: WARNING the turntable calibration is from an older version: run it again to have the cameras' warming up corrected\n");
   if (!expect_deg && disc_off_its_axis(offset, result.axis.shift_mm))

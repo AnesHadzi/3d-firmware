@@ -12,3 +12,7 @@ find_program(OPENSSL_BIN openssl)
 if(DPKG_DEB AND OPENSSL_BIN)
   add_test(NAME ScannerUpdate.Script COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/update/test_scanner_update.sh ${PROJECT_SOURCE_DIR}/tools)
 endif()
+
+# CAD (src/cad): known parts there and back.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME Cad.KnownPartsComeBack COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cad/cad_check.py ${PROJECT_SOURCE_DIR}/src/cad/scanner-cad $<TARGET_FILE:scanner-solid>)

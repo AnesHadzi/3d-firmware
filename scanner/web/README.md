@@ -13,7 +13,8 @@ Plain HTML/CSS/JS ES modules, no build step. Served by `scanner serve` at `/`
 - `moved.js`: from the ICP corrections, whether the object slid on the disc (3 stations in a row more than 0.4° or 0.5 mm off the first turn) and from which position; says so when the shape is too round or flat to show it
 - `merge.js`: a second scan of the object turned over, matched and fitted to the first
 - `device_mesh.js`: reads the mesh the scanner built (`scanner mesh`); with the default settings the page asks the scanner, else `mesh_worker.js` builds it here
-- `mesh.js`: the mesh from the processed cloud; the Mesh choice is Realistic (0.2 mm cells where there are points enough, 0.4 mm between sparse lines, flat faces cleaned), Smooth (0.4 mm cells, lightly smoothed) or Fine (0.25 mm cells)
+- `cad.js`: reads the CAD the scanner made of its mesh (`src/cad`); only for a mesh the scanner built
+- `mesh.js`: the mesh from the processed cloud; the Mesh size box changes the size of the triangles (empty: the usual one); the Mesh choice is Realistic (0.2 mm cells where there are points enough, 0.4 mm between sparse lines, flat faces cleaned), Smooth (0.4 mm cells, lightly smoothed) or Fine (0.25 mm cells)
 - `filter.js`: drops the disc, stray points, dim points away from the bright ones (the glow past the end of a line) and loose specks; its result is the processed cloud that is shown and meshed
 - `reflect.js`: with Remove reflections on (the default), drops points no other station saw within 0.5 mm and another looked through, then points that more cameras of other stations look through than see (4 at least)
 - `live.js`: while a scan runs, fits each finished station to the ones before it
@@ -21,3 +22,5 @@ Plain HTML/CSS/JS ES modules, no build step. Served by `scanner serve` at `/`
 - `cloud.js`, `status.js`: small parts of `app.js` without the page, so that they can be tested
 
 Tests: `node tests/web/<name>_check.mjs` from the `scanner` folder.
+
+**A camera that has moved.** `calib.cameras_moved` of `/api/status` (`{"deg": x}`, null when they stand) makes the chip say **Requires calibration**, shows a banner with what to do, and **Scan** asks first. It goes away with the next calibration.

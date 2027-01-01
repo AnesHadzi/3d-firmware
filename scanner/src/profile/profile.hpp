@@ -29,7 +29,7 @@ int drop_stray(std::vector<ProfilePoint>& line, double radius_mm, int neighbors)
 // missing or the next point is further than jump_mm. Returns how many were dropped.
 int trim_line_ends(std::vector<ProfilePoint>& line, LineAxis axis, int trim, double jump_mm);
 // The stats of a scan as JSON (a number that is not finite is null); points: how many the scan has.
-void write_profile_stats(const std::filesystem::path& file, size_t points, const ProfileStats& s, double elapsed_ms);
+void write_profile_stats(const std::filesystem::path& file, size_t points, const ProfileStats& s, double elapsed_ms, double exposure_us = 0, double gain = 0);   // exposure and gain of the laser pictures, 0: left out
 // Adds b's counts to a; the gap is a mean over the points, so it is weighted by two_cam.
 void merge_stats(ProfileStats& a, const ProfileStats& b);
 }

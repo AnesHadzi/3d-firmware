@@ -37,3 +37,30 @@ TEST(ScanLimit, EndsAFullScanButNotAsAnErrorWithoutStations) {
   std::error_code ec;
   fs::remove_all(dir, ec);
 }
+
+// capture.save_lines: a station whose lines cannot be saved (here: pictures too small for a strip) is still scanned.
+TEST(ScanLines, AScanGoesOnWhenTheLinesCannotBeSaved) {
+  char t[] = "/tmp/scan_lines_XXXXXX";
+  const fs::path dir = mkdtemp(t);
+  Config cfg;
+  cfg.capture.fps = 50; cfg.capture.exposure_us = 2000; cfg.capture.min_free_gb = 0; cfg.capture.save_lines = true;
+  cfg.capture.lines_dir = (dir / "lines").string();
+  FakeCamera c0{0, "cam0"}, c1{1, "cam1"};
+  FakePin laser, led;
+  FakePulseSource pulses{c0, c1, laser, led};
+  CaptureController ctl(c0, c1, pulses, laser, led, cfg.capture);
+  ctl.start_cameras();
+  CalibFile calib;
+  calib.model.cam0.K = calib.model.cam1.K = cv::Matx33d(20, 0, 8, 0, 20, 4, 0, 0, 1);
+  calib.model.cam0.size = calib.model.cam1.size = {16, 8};
+  calib.model.T = {-10, 0, 0};
+  ScanArgs a;
+  a.out_dir = dir;
+  a.seconds = 0.3;
+  testing::internal::CaptureStdout();
+  EXPECT_EQ(scan_pose(cfg, calib, ctl, nullptr, a), kExitOk);
+  EXPECT_TRUE(fs::is_symlink(dir / "laser_lines"));
+  EXPECT_NE(testing::internal::GetCapturedStdout().find("the laser lines of this station are not saved"), std::string::npos);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}

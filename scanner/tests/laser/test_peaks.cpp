@@ -314,6 +314,50 @@ TEST(Peaks, ADimLineIsFoundWithTheRoomLightTakenAway) {
   EXPECT_EQ(raw_ok, 0);
 }
 
+// A line, 4 px wide, that jumps 3 px to the side between lines 29 and 30: a horizontal edge of the object.
+static Image16 stepped_line(double slope = 0, double jump = 3) {
+  Image16 im(120, 60);
+  for (int y = 0; y < 60; ++y)
+    for (int x = 0; x < 120; ++x) {
+      const double d = x - (50.3 + slope * y + (y >= 30 ? jump : 0));
+      im.at(x, y) = uint16_t(std::lround(60 + 600 * std::exp(-0.5 * d * d / (1.7 * 1.7))));
+    }
+  return im;
+}
+
+TEST(Peaks, StegerWithoutSmoothingAlongTheLineKeepsAStep) {
+  const Image16 im = stepped_line();
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 1.0; p.steger_along = 0;
+  const Peaks sharp = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (int y = 0; y < 60; ++y) EXPECT_NEAR(sharp.pos[size_t(y)], y < 30 ? 50.3 : 53.3, 0.03) << y;
+  p.steger_sigma = 2.5; p.steger_along = 2.5;
+  const Peaks soft = find_peaks(im, nullptr, p, LineAxis::Rows);
+  EXPECT_GT(soft.pos[29], 50.9);   // the lines beside the step are pulled to the other side
+  EXPECT_LT(soft.pos[30], 52.7);
+}
+
+TEST(Peaks, StegerFindsASlantedLineWithEverySmoothing) {
+  const Image16 im = stepped_line(0.6, 0);
+  PeakParams p;
+  p.method = PeakMethod::Steger;
+  for (const auto& [across, along] : {std::pair{1.0, 0.0}, {1.0, 1.2}, {1.5, 1.2}, {1.0, 2.5}, {2.5, 2.5}}) {
+    p.steger_sigma = across; p.steger_along = along;
+    const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+    for (int y = 8; y < 52; ++y) EXPECT_NEAR(pk.pos[size_t(y)], 50.3 + 0.6 * y, 0.05) << across << " x " << along << " line " << y;
+  }
+}
+
+TEST(Peaks, StegerAlongUnsetIsTheSameAsAcross) {
+  const Image16 im = stepped_line(0.2);
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 2.5;
+  const Peaks a = find_peaks(im, nullptr, p, LineAxis::Rows);
+  p.steger_along = 2.5;
+  const Peaks b = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (size_t y = 0; y < 60; ++y) EXPECT_EQ(a.pos[y], b.pos[y]) << y;
+}
+
 TEST(Peaks, TheRoomLightAloneIsNoLaser) {
   Image16 off(300, 40, 60);
   for (int y = 0; y < 40; ++y) for (int x = 100; x < 110; ++x) off.at(x, y) = 900;
@@ -321,4 +365,33 @@ TEST(Peaks, TheRoomLightAloneIsNoLaser) {
   p.threshold = 30;
   const Peaks pk = find_peaks(off, &off, p, LineAxis::Rows);
   for (Reason r : pk.reason) EXPECT_EQ(r, Reason::NoLaser);
+}
+
+// Glitter on the disc (black part, 2027-01-01): each speck is the brightest pixel of its row, now on the line's row, now where no line is.
+TEST(Peaks, SpecksAreDroppedAndTheLineBesideThemIsFoundAgain) {
+  Image16 im(400, 120);
+  auto x_of = [](int y) { return 150.3 + 0.5 * y; };
+  for (int y = 20; y < 100; ++y)
+    for (int x = 0; x < 400; ++x) im.at(x, y) = uint16_t(std::lround(60 * std::exp(-0.5 * std::pow((x - x_of(y)) / 1.1, 2))));
+  for (int y = 3; y < 120; y += 7) im.at(300 + (y * 37) % 80, y) = 200;
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 1.0; p.threshold = 30; p.keep_doubtful = true;
+  const Peaks before = find_peaks(im, nullptr, p, LineAxis::Rows);
+  EXPECT_GT(before.pos[31], 290);
+  p.line_support = 2;
+  const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (int y = 0; y < 120; ++y) {
+    if (y < 20 || y >= 100) { EXPECT_TRUE(std::isnan(pk.pos[size_t(y)])) << y; EXPECT_EQ(pk.reason[size_t(y)], Reason::NoLaser) << y; }
+    else if (y >= 23 && y < 97) { EXPECT_NEAR(pk.pos[size_t(y)], x_of(y), 0.1) << y; EXPECT_EQ(pk.reason[size_t(y)], Reason::Ok) << y; }
+  }
+}
+
+TEST(Peaks, ALineWithAStepKeepsBothParts) {
+  PeakParams p;
+  p.method = PeakMethod::Steger; p.steger_sigma = 1.0;
+  Image16 im(200, 60);
+  for (int y = 0; y < 60; ++y) for (int x = 0; x < 200; ++x) im.at(x, y) = uint16_t(std::lround(400 * std::exp(-0.5 * std::pow((x - (y < 30 ? 50.3 : 90.3)) / 1.1, 2))));
+  p.line_support = 2;
+  const Peaks pk = find_peaks(im, nullptr, p, LineAxis::Rows);
+  for (int y = 0; y < 60; ++y) EXPECT_NEAR(pk.pos[size_t(y)], y < 30 ? 50.3 : 90.3, 0.6) << y;
 }

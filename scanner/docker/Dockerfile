@@ -7,5 +7,6 @@ RUN printf 'Types: deb\nURIs: http://archive.raspberrypi.com/debian/\nSuites: tr
  && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates build-essential cmake ninja-build pkg-config file dpkg-dev \
     libcamera-dev libopencv-dev libgpiod-dev nlohmann-json3-dev libcli11-dev libgtest-dev libgmock-dev libcpp-httplib-dev \
+    libocct-data-exchange-dev libocct-modeling-algorithms-dev python3-numpy python3-scipy \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

@@ -6,8 +6,11 @@
 namespace scanner {
 struct CaptureConfig {
   double exposure_us = 8000; double calib_exposure_us = 10000; double calib_gain = 1.0; double gain = 6.0; double fps = 10;
+  bool auto_exposure = true;   // scan: exposure and gain of the laser pictures from the first laser pass of the first station, one pair for the whole scan; false: exposure_us and gain
   int pair_tolerance_us = 1000; int frame_timeout_ms = 2000; bool led_for_calib = false;
   double min_free_gb = 1.0;
+  bool save_lines = false;   // scan: also keep the pixels around the laser line of every picture (storage/line_strips.hpp), for tests on a computer
+  std::string lines_dir = "/var/lib/scanner/laser_lines";   // ... here, on the disk: about 1 GB for 45 stations. The scan's folder has a link to it, the next scan that saves lines replaces them
   std::string sessions_dir = "/var/lib/scanner/sessions";
   std::string calib_dir = "/var/lib/scanner/calib";
   std::string libcamera_config = "/etc/scanner/libcamera-timeout.yaml";

@@ -51,3 +51,13 @@ endif()
 file(GLOB cli_srcs CONFIGURE_DEPENDS ${SCANNER_SRC}/cli/*.cpp)
 add_executable(scanner ${cli_srcs})
 target_link_libraries(scanner PRIVATE scanner_core CLI11::CLI11)
+
+# From a mesh to CAD: a program of its own with the CAD library (OpenCASCADE 7.8, Debian), run by src/cad/scanner-cad.
+find_path(OCCT_INCLUDE STEPControl_Writer.hxx PATH_SUFFIXES opencascade REQUIRED)
+add_executable(scanner-solid ${SCANNER_SRC}/cad/solid.cpp)
+target_include_directories(scanner-solid SYSTEM PRIVATE ${OCCT_INCLUDE})
+target_link_libraries(scanner-solid PRIVATE nlohmann_json::nlohmann_json
+  TKDESTEP TKXSBase TKOffset TKBool TKBO TKPrim TKMesh TKShHealing TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
+# RPATH, not RUNPATH: it also holds for the libraries that these libraries need
+set_target_properties(scanner-solid PROPERTIES INSTALL_RPATH /usr/lib/scanner/cad-libs)
+target_link_options(scanner-solid PRIVATE -Wl,--disable-new-dtags)

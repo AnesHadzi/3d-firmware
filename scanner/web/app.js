@@ -1,15 +1,16 @@
 import * as api from './api.js';
 import { RecordStream, PointCloud, addRecords } from './cloud.js';
 import { stationsFromPoses, posesCsv, posesReader, buildScanFile, parseScanFile, binaryStl, duration } from './scanfile.js';
+import { parseCad, cadText } from './cad.js';
 import { turnsOf, movedText } from './moved.js';
-import { scanText, parseTilts, tiltsShown, scanTime, jobClock, calibrated } from './status.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, calibrated, movedText as cameraMovedText } from './status.js';
 
 const $ = (id) => document.getElementById(id);
 const KIND = { scan: 'Old scan', calib: 'Calibration', plane: 'Old laser plane' };   // the folders on the SD card, by name
 
 const S = {
   view: 'scan',
-  status: null, calib: null, viewer: null, meshViewer: null, poller: null,
+  status: null, calib: null, viewer: null, meshViewer: null, cadViewer: null, poller: null,
   scanView: { id: null, n: 0, busy: false, meshed: null, file: null, mesh: null, inputs: null, build: 0, worker: null, add: null, saved: null },   // saved: id:points of the scan Save scan was used for
   lastJobState: '', net: null, updating: false,
 };
@@ -143,6 +144,9 @@ function renderHeader() {
   $('calibChipText').textContent = ok ? 'Calibrated' : 'Requires calibration';
   $('configError').hidden = !bad;
   if (bad) $('configErrorText').textContent = bad;
+  const moved = cameraMovedText(S.status.calib);
+  $('camsMoved').hidden = !moved;
+  $('camsMoved').textContent = moved && moved + '.';
 }
 
 // ---------- scan view ----------
@@ -201,6 +205,9 @@ function renderScan() {
       : 'To scan with tilt, run the turntable calibration once: it covers all angles.';
   }
 
+  $('linesRow').hidden = !st.bench;
+  $('scanLines').disabled = run;
+
   // Pose turns the disc one step (debug).
   $('poseBtn').disabled = run || !st.motor;
   $('tiltBtn').disabled = run || !st.motor;
@@ -220,13 +227,18 @@ $('scanBtn').addEventListener('click', async () => {
     if (['scan', 'pose', 'tilt', 'home'].includes(job.name)) await act(() => api.post('/api/job/cancel'));
     return;
   }
+  const moved = cameraMovedText(S.status && S.status.calib);
+  if (moved && !(await confirmBox({ title: 'Scan without a new calibration?', text: moved + '. The scan can be less exact until then.', ok: 'Scan anyway' }))) {
+    $('scanBtn').disabled = false;
+    return;
+  }
   const tl = S.status && S.status.tilt, tilts = tl && S.status.motor ? parseTilts($('scanTilts').value, tl.min_deg, tl.max_deg) : { angles: [] };
   if (tilts.error) { toast(tilts.error); $('scanBtn').disabled = false; return; }
   if (tilts.angles.length && !(await confirmBox({ title: 'Tilt with the object on?', text: 'The arm tilts to ' + tilts.angles.join('°, ') + '°. The object must be fixed to the disc, and nothing may be in the way of the arm.', ok: 'Scan' }))) {
     $('scanBtn').disabled = false;
     return;
   }
-  await act(() => api.post('/api/scan', { tilts: tilts.angles }));
+  await act(() => api.post('/api/scan', { tilts: tilts.angles, save_lines: !$('linesRow').hidden && $('scanLines').checked }));
 });
 $('poseBtn').addEventListener('click', async () => {
   $('poseBtn').disabled = true;
@@ -244,12 +256,14 @@ $('rotL').addEventListener('click', () => S.viewer && S.viewer.rotate(-30));
 $('rotR').addEventListener('click', () => S.viewer && S.viewer.rotate(30));
 $('rotReset').addEventListener('click', () => S.viewer && S.viewer.resetView());
 $('meshReset').addEventListener('click', () => S.meshViewer && S.meshViewer.resetView());
+$('cadReset').addEventListener('click', () => S.cadViewer && S.cadViewer.resetView());
 
 async function initViewer() {
   try {
     const { createViewer } = await import('./viewer.js');
     S.viewer = createViewer($('viewer'));
     S.meshViewer = createViewer($('meshViewer'));
+    S.cadViewer = createViewer($('cadViewer'));
     syncViewer();
   } catch (e) {
     console.error(e);
@@ -261,6 +275,23 @@ async function initViewer() {
 
 // The Mesh choice -> what buildMesh takes.
 const MESH_STYLES = { real: { voxel: 0.4, fine: 0.2, flat: {} }, smooth: { voxel: 0.4, smooth: 5 }, fine: {} };   // clean: only the scanner can
+
+// The Mesh size box: 0 = empty, the usual size. Anything else is kept within what the scanner takes.
+function meshSize() {
+  const box = $('meshSize'), v = Number(box.value);
+  if (!v) { box.value = ''; return 0; }
+  const mm = Math.min(0.4, Math.max(0.1, v));
+  if (mm !== v) box.value = mm;
+  return mm;
+}
+// The style with triangles of this size: the same numbers as set_size in src/mesh/mesh.cpp.
+function meshOptions(style, mm) {
+  const o = MESH_STYLES[style] || MESH_STYLES.real;
+  if (!mm) return o;
+  const finer = 0.2 / mm, minTriangles = Math.round(100 * finer * finer);
+  if (o.fine) return { ...o, voxel: 2 * mm, fine: Math.max(mm, 0.2 * finer), flat: { rounds: Math.max(1, Math.round(5 * finer * finer)) }, minTriangles };
+  return { ...o, voxel: mm, minTriangles };
+}
 
 // ICP: 'auto' fits the stations of a scan with tilted turns: an object slides there easily. A level scan keeps the poses from the dots.
 const tilted = (poses) => turnsOf(stationsFromPoses(poses)).length > 1;
@@ -297,12 +328,12 @@ async function buildMeshView(id, inputs = scannerInputs) {
     sv.seconds = rig.scan_s || 0;
     showScanSize();
     const how = { dots: $('useDots').checked, icp: icpOn(poses) };
-    const style = $('meshStyle').value;
+    const style = $('meshStyle').value, mm = meshSize();
     let device = null, why = style === 'clean' ? ' · built as Realistic: Clean needs the scan on the scanner, with Dots on' : '';
     if (onScanner(inputs)) {
       info.textContent = how.icp ? 'The scanner is aligning the stations and building the mesh…' : 'The scanner is building the mesh…';
       try {
-        device = await api.postBuffer('/api/scan/mesh', { cut: Number($('cutMm').value) || 0, reflections: $('noReflect').checked, align: how.icp, poisson: style === 'clean' });
+        device = await api.postBuffer('/api/scan/mesh', { cut: Number($('cutMm').value) || 0, reflections: $('noReflect').checked, align: how.icp, poisson: style === 'clean', size: mm });
       } catch (e) {
         if (run !== sv.build) return;
         console.error(e);
@@ -323,25 +354,59 @@ async function buildMeshView(id, inputs = scannerInputs) {
       worker.onerror = (e) => reject(new Error(e.message || 'the mesh worker failed'));
       const add = sv.add && { cloud: sv.add.cloud, poses: sv.add.poses, rig: sv.add.rig, matches: sv.add.matches, index: sv.add.index };
       const cut = Number($('cutMm').value) || 0;
-      worker.postMessage({ cloud, poses, rig, opts: MESH_STYLES[style] || MESH_STYLES.real, how, add, cut, reflect: $('noReflect').checked, device }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer, ...(device ? [device] : [])]);
+      worker.postMessage({ cloud, poses, rig, opts: meshOptions(style, mm), how, add, cut, reflect: $('noReflect').checked, device }, [cloud.pos.buffer, cloud.col.buffer, cloud.w.buffer, cloud.src.buffer, cloud.frame.buffer, ...(device ? [device] : [])]);
     });
     worker.terminate();
     if (run !== sv.build) return; // a newer build or a new scan has started meanwhile
     showStations(m.table);
     showMoved(m.moved, tilted(poses));
     if (sv.add && m.matches) { sv.add.matches = m.matches; showMatch(); }
-    if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; return; }
+    if (!m.tris.length) { info.textContent = 'No surface found: too few points seen by both cameras'; showNoCad('No CAD', 'There is no mesh to make it from.'); return; }
     const size = S.meshViewer.meshSet(m.draw);
     delete m.draw;   // on the graphics card now
     sv.mesh = m;
     renderFileButtons();
     $('meshEmpty').hidden = true;
     info.textContent = 'Size ' + size.map((v) => v.toFixed(0)).join(' × ') + ' mm · ' + (m.tris.length / 3).toLocaleString() + ' triangles · ' + (m.ms / 1000).toFixed(1) + ' s' + (device ? ' on the scanner' : why);
+    if (device) buildCad(run); else showNoCad('No CAD', 'The scanner makes it from the mesh of its own last scan: Mesh surface Realistic or Clean, Dots on, no second scan.');
   } catch (e) {
     console.error(e);
-    if (run === sv.build) info.textContent = 'Mesh failed: ' + e.message;
+    if (run === sv.build) { info.textContent = 'Mesh failed: ' + e.message; showNoCad('No CAD', 'There is no mesh to make it from.'); }
   }
 }
+
+// ---------- the CAD of the scanner's mesh ----------
+const CAD_HINT = 'It is made from the mesh. For now: round parts with flat faces, holes and one ring of teeth; the underside is closed with a flat disc.';
+function showNoCad(title, why) {
+  if (S.cadViewer) S.cadViewer.meshClear();
+  $('stepBtn').disabled = true;
+  $('cadInfo').textContent = '';
+  $('cadTitle').textContent = title; $('cadWhy').textContent = why;
+  $('cadEmpty').hidden = false;
+}
+showNoCad('No CAD yet', CAD_HINT);
+
+async function buildCad(run) {   // run: the mesh it belongs to; another one on screen makes the answer worthless
+  const current = () => run === S.scanView.build;
+  showNoCad('Making the CAD…', 'The scanner measures the mesh and builds a solid from the sizes.');
+  try {
+    const sizes = await api.post('/api/scan/cad');
+    if (!current()) return;
+    const cad = parseCad(await api.getBuffer('/files/cad.bin'));
+    if (!current()) return;
+    S.cadViewer.meshSet(cad);
+    $('cadEmpty').hidden = true;
+    $('cadInfo').textContent = cadText(sizes);
+    $('stepBtn').disabled = false;
+  } catch (e) {
+    if (!current()) return;
+    console.error(e);
+    showNoCad('CAD could not be made', e.message);
+  }
+}
+$('stepBtn').addEventListener('click', async () => {
+  try { await api.download('/files/cad.step', 'scan-' + stamp() + '.step'); } catch (e) { toast('Downloading the CAD failed: ' + e.message); }
+});
 
 // Stops a mesh being built and drops the one on screen.
 function stopMesh() {
@@ -349,6 +414,7 @@ function stopMesh() {
   sv.build++;
   if (sv.worker) { sv.worker.terminate(); sv.worker = null; }
   sv.mesh = null;
+  showNoCad('No CAD yet', CAD_HINT);
   renderFileButtons();
 }
 
@@ -376,6 +442,7 @@ function rebuildMesh() {
   buildMeshView(key, sv.inputs);
 }
 $('meshStyle').addEventListener('change', rebuildMesh);
+$('meshSize').addEventListener('change', rebuildMesh);
 for (const id of ['useDots', 'useIcp']) {
   $(id).addEventListener('change', () => {
     if (S.scanView.add) S.scanView.add.matches = null;   // the points moved: match again
@@ -1011,7 +1078,9 @@ function renderCalib() {
   const pb = $('poseBar');
   pb.style.width = Math.min(100, poses / POSES_MAX * 100) + '%';
   pb.className = 'bar-fill' + (poses >= 25 ? ' ok' : '');
-  stepBadge($('camStep'), c.cameras_ok);
+  const moved = !!cameraMovedText(S.status && S.status.calib);
+  stepBadge($('camStep'), c.cameras_ok && !moved);
+  if (moved) $('camStep').textContent = 'A camera has moved';
   stepBadge($('ttStep'), c.turntable_ok);
   const ttRun = busy && jobOf().name === 'calib-turntable';
   $('btnTurntable').disabled = !ttRun && (busy || !c.cameras_ok);

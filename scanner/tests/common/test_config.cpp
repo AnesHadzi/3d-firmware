@@ -62,9 +62,15 @@ TEST(Config, EnumsParse) {
   EXPECT_EQ(c.peaks.method, PeakMethod::Steger);
   EXPECT_DOUBLE_EQ(c.peaks.steger_sigma, 2.5);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_sigma":0}})")), ConfigError);
+  EXPECT_TRUE(std::isnan(c.peaks.steger_along));   // a scanner.json from before it: the same as steger_sigma
+  EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"peaks":{"steger_along":0}})")).peaks.steger_along, 0);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_along":0.2}})")), ConfigError);
+  EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"steger_along":9}})")), ConfigError);
   EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"turntable":{"crop_z_min_mm":-1}})")).turntable.drop_disc_mm, 0.8);   // the scanners' own files have -1
   EXPECT_THROW(load_config(write_tmp(R"({"turntable":{"drop_disc_mm":-1}})")), ConfigError);
-  EXPECT_DOUBLE_EQ(c.peaks.laser_off_threshold, 30);   // a scanner.json from before it gets it
+  EXPECT_DOUBLE_EQ(c.peaks.laser_off_threshold, 20);   // a scanner.json from before it gets it
+  EXPECT_TRUE(c.capture.auto_exposure);
+  EXPECT_FALSE(load_config(write_tmp(R"({"capture":{"auto_exposure":false}})")).capture.auto_exposure);
   EXPECT_DOUBLE_EQ(load_config(write_tmp(R"({"peaks":{"laser_off_threshold":0}})")).peaks.laser_off_threshold, 0);
   EXPECT_THROW(load_config(write_tmp(R"({"peaks":{"laser_off_threshold":-1}})")), ConfigError);
 }

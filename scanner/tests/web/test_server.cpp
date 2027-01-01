@@ -10,6 +10,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/cameras_moved.hpp"
 #include "geometry/ply.hpp"
 #include "web/server.hpp"
 namespace fs = std::filesystem;
@@ -63,7 +64,16 @@ struct Fixture {
                           "if { [ \"$3\" = scan ] || [ \"$3\" = scan-pose ]; } && [ -f '" << (dir / "fail_scan").string() << "' ]; then exit 1; fi\n"
                           "exit 0\n";
     fs::permissions(cli, fs::perms::owner_all);
+    const fs::path cad = dir / "fake_cad.sh";
+    std::ofstream(cad) << "#!/bin/sh\n"
+                          "echo \"cad $*\" >> '" << (dir / "calls.txt").string() << "'\n"
+                          "while [ -f '" << (dir / "slow_cad").string() << "' ]; do sleep 0.05; done\n"
+                          "if [ -f '" << (dir / "fail_cad").string() << "' ]; then echo 'The side walls are not round'; exit 1; fi\n"
+                          "if [ -f '" << (dir / "crash_cad").string() << "' ]; then echo 'cad: measuring'; exit 9; fi\n"
+                          "echo STEP > \"$2/cad.step\"; echo VIEW > \"$2/cad.bin\"; echo '{\"diameter\": 54}' > \"$2/cad.json\"\n";
+    fs::permissions(cad, fs::perms::owner_all);
     ServerOptions o;
+    o.cad = cad.string();
     o.cfg.capture.sessions_dir = (dir / "sessions").string();
     o.cfg.capture.calib_dir = (dir / "calib").string();
     o.config_path = dir / "scanner.json";
@@ -341,6 +351,10 @@ TEST(WebServer, TheTiltAnglesComeWithTheScan) {
   ASSERT_EQ(post(a, "/api/scan", {{"tilts", json::array()}})->status, 200);   // none, though the settings have one
   f.wait_idle();
   EXPECT_NE(f.calls().find("pose.json --tilts=0\n"), std::string::npos) << f.calls();
+  EXPECT_EQ(f.calls().find("--save-lines"), std::string::npos);
+  ASSERT_EQ(post(a, "/api/scan", {{"tilts", json::array()}, {"save_lines", true}})->status, 200);
+  f.wait_idle();
+  EXPECT_NE(f.calls().find("pose.json --tilts=0 --save-lines\n"), std::string::npos) << f.calls();
 }
 
 TEST(WebServer, AScanWithTiltGoesHome) {
@@ -866,6 +880,9 @@ TEST(WebServer, TheScannerBuildsTheMesh) {
   EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 2.5 --align --keep-reflections"), std::string::npos);
   EXPECT_EQ(ask(a, R"({"poisson": true})")->status, 200);
   EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 1.5 --poisson"), std::string::npos);
+  EXPECT_EQ(ask(a, R"({"size": 0.1})")->status, 200);
+  EXPECT_NE(slurp(f.dir / "calls.txt").find("--cut 1.5 --size 0.1"), std::string::npos);
+  EXPECT_EQ(ask(a, R"({"size": 0.05})")->status, 400);
   std::ofstream(f.dir / "fail_mesh") << "1";
   r = ask(a);
   EXPECT_EQ(r->status, 500);
@@ -881,6 +898,58 @@ TEST(WebServer, TheScannerBuildsTheMesh) {
   EXPECT_EQ(status, 409);
   f.server->jobs().wait();
   EXPECT_FALSE(fs::exists(f.dir / "scan/mesh.bin"));
+}
+
+TEST(WebServer, TheScannerMakesCadOfTheMesh) {
+  Fixture f;
+  auto a = f.client(), b = f.client("B");
+  a.set_read_timeout(10s);
+  const auto mesh = [&](const char* body = "{}") { return a.Post("/api/scan/mesh", body, "application/json")->status; };
+  const auto ask = [](httplib::Client& c) { return c.Post("/api/scan/cad", "{}", "application/json"); };
+  const auto made = [&] { size_t n = 0; const std::string c = f.calls(); for (size_t at = 0; (at = c.find("cad /", at)) != std::string::npos; ++at) n++; return n; };
+  EXPECT_EQ(ask(a)->status, 409);   // no mesh yet
+  EXPECT_EQ(ask(b)->status, 403);
+  fs::create_directories(f.dir / "scan");
+  write_ply(f.dir / "scan/scan.ply", {ProfilePoint{{1, 2, 3}, 1, 2, 0, 0, 0, {}}});
+  ASSERT_EQ(mesh(), 200);
+  EXPECT_EQ(a.Get("/files/cad.step")->status, 404);
+  for (int i = 0; i < 2; i++) {
+    const auto r = ask(a);
+    ASSERT_EQ(r->status, 200);
+    EXPECT_EQ(json::parse(r->body)["diameter"], 54);
+  }
+  EXPECT_EQ(made(), 1u);
+  EXPECT_EQ(a.Get("/files/cad.step")->body, "STEP\n");
+  EXPECT_EQ(a.Get("/files/cad.bin")->body, "VIEW\n");
+  EXPECT_EQ(b.Get("/files/cad.step")->status, 403);
+  // another mesh: the old CAD is gone; why there is none is told, and is not worked out twice
+  std::ofstream(f.dir / "fail_cad") << "1";
+  ASSERT_EQ(mesh(R"({"cut": 2})"), 200);
+  EXPECT_EQ(a.Get("/files/cad.step")->status, 404);
+  for (int i = 0; i < 2; i++) {
+    const auto r = ask(a);
+    EXPECT_EQ(r->status, 422);
+    EXPECT_EQ(json::parse(r->body)["error"], "The side walls are not round");
+  }
+  EXPECT_EQ(made(), 2u);
+  fs::remove(f.dir / "fail_cad");
+  // it broke: tried again the next time
+  std::ofstream(f.dir / "crash_cad") << "1";
+  ASSERT_EQ(mesh(R"({"cut": 3})"), 200);
+  EXPECT_EQ(ask(a)->status, 500);
+  fs::remove(f.dir / "crash_cad");
+  EXPECT_EQ(ask(a)->status, 200);
+  // a new scan ends it
+  std::ofstream(f.dir / "slow_cad") << "1";
+  ASSERT_EQ(mesh(R"({"cut": 4})"), 200);
+  int status = 0;
+  std::thread waiting([&] { auto c = f.client(); c.set_read_timeout(10s); if (auto q = ask(c)) status = q->status; });
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(a.Post("/api/scan", "{}", "application/json")->status, 200);
+  waiting.join();
+  EXPECT_EQ(status, 409);
+  f.server->jobs().wait();
+  EXPECT_FALSE(fs::exists(f.dir / "scan/cad.step"));
 }
 
 // The mesh of a full scan is made when the scan ends, without a page asking; the page then gets that one.
@@ -900,7 +969,7 @@ TEST(WebServer, AFullScanGetsItsMeshByItself) {
     EXPECT_NE(f.calls().find(want), std::string::npos) << f.calls();
     const auto meshes = [&] { size_t n = 0; const std::string c = f.calls(); for (size_t at = 0; (at = c.find(" mesh --scan", at)) != std::string::npos; ++at) n++; return n; };
     const auto ask = [&](const json& b) { return a.Post("/api/scan/mesh", b.dump(), "application/json"); };
-    for (int i = 0; i < 2; ++i) EXPECT_EQ(ask({{"cut", 1.5}, {"reflections", true}, {"align", tilted}})->status, 200);
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(ask({{"cut", 1.5}, {"reflections", true}, {"align", tilted}, {"size", 0}})->status, 200);
     EXPECT_EQ(meshes(), 1u);
     EXPECT_EQ(ask({{"cut", 2}, {"reflections", true}, {"align", tilted}})->status, 200);   // other settings: a new one
     EXPECT_EQ(meshes(), 2u);
@@ -930,6 +999,37 @@ TEST(WebServer, PosesAreSentAsTheyAre) {   // packing them took the scanner seco
   ASSERT_EQ(r->status, 200);
   EXPECT_FALSE(r->has_header("Content-Encoding"));
   EXPECT_EQ(r->body, csv);
+}
+
+// The note of the last dot measurement counts only for the calibration it was made with.
+TEST(WebServer, StatusSaysThatACameraHasMovedUntilTheNextCalibration) {
+  Fixture f;
+  auto a = f.client();
+  CalibFile c;
+  c.created = "2026-12-31T23:39:02+0000";
+  c.model.cam0.K = c.model.cam1.K = cv::Matx33d(1800, 0, 700, 0, 1800, 500, 0, 0, 1);
+  c.model.cam0.size = c.model.cam1.size = {1456, 1088};
+  c.turntable = TurntableCalib{};
+  c.turntable->table.dots.resize(72);
+  c.turntable->date = "2027-01-01T00:16:39+0000";
+  const auto dir = f.dir / "calib";
+  save_calib(dir / "calib.json", c);
+  const auto moved = [&] { return J(a.Get("/api/status"))["calib"]["cameras_moved"]; };
+  EXPECT_TRUE(moved().is_null());
+  note_cameras(dir, c, 0.07);   // warming up
+  EXPECT_TRUE(moved().is_null());
+  note_cameras(dir, c, 0.10);
+  EXPECT_NEAR(moved()["deg"].get<double>(), 0.10, 1e-9);
+  note_cameras(dir, c, std::nullopt);
+  ASSERT_TRUE(moved().is_object());
+  EXPECT_TRUE(moved()["deg"].is_null());
+  note_cameras(dir, c, 0.02);   // back where it was
+  EXPECT_TRUE(moved().is_null());
+  note_cameras(dir, c, 0.10);
+  c.turntable->date = "2027-01-01T01:00:00+0000";
+  std::this_thread::sleep_for(20ms);
+  save_calib(dir / "calib.json", c);
+  EXPECT_TRUE(moved().is_null());
 }
 
 // What a scan needs is the camera and the turntable calibration.

@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -72,12 +73,15 @@ int run_mesh(const Config& cfg, const MeshCmdOptions& o) {
   const mesh::Poses poses = mesh::read_poses(csv.str(), rig);
 
   std::error_code ec;
-  const double need = double(fs::file_size(o.scan / "scan.ply", ec)) / double(kPlyVertexBytes) * 110 / 1e6 + 200, have = available_mb();   // 80 bytes per point measured on 6 M points
-  if (!ec && need > have) { std::cerr << "scanner: mesh: not enough memory: " << int(need) << " MB needed, " << int(have) << " MB free\n"; return kExitFail; }
+  // 80 bytes per point measured on 6 M points; smaller triangles on 3.7 M: 3.6 MB for each 1 / mm^2 more, with poisson 11 (0.1 mm: 1.4 GB)
+  const double usual = o.poisson ? 0.27 : 0.2, finer = o.size > 0 ? std::max(0.0, 1 / (o.size * o.size) - 1 / (usual * usual)) : 0;
+  const double need = double(fs::file_size(o.scan / "scan.ply", ec)) / double(kPlyVertexBytes) * 110 / 1e6 + 200 + finer * (o.poisson ? 18 : 6), have = available_mb();
+  if (!ec && need > have) { std::cerr << "scanner: mesh: not enough memory: " << int(need) << " MB needed, " << int(have) << " MB free" << (o.size > 0 ? "; try a bigger mesh size" : "") << "\n"; return kExitFail; }
   mesh::Points p = read_scan(o.scan / "scan.ply");
   const uint32_t total = uint32_t(p.size());
   mesh::Options opt;
   opt.cut = o.cut; opt.reflections = o.reflections; opt.align = o.align; opt.poisson = o.poisson; opt.threads = o.threads;
+  if (o.size > 0) mesh::set_size(opt, o.size);
   mesh::Alignment aligned;
   const mesh::Mesh m = mesh::build(p, poses, opt, [](const char* step) { std::cout << "mesh: " << step << std::endl; }, &aligned);
   std::vector<float> moves;   // per station: the turn (3 x 3, row by row) and the shift; then the grip

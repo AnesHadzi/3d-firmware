@@ -14,6 +14,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include "calib/calib_file.hpp"
+#include "calib/cameras_moved.hpp"
 #include "calib/calib_report.hpp"
 #include "common/version.hpp"
 #include "common/util.hpp"
@@ -186,6 +187,7 @@ Server::Server(ServerOptions o)
       lock_([] { return std::chrono::steady_clock::now(); }, o_.lock_timeout),
       jobs_(cli({"off"}), o_.kill_after),
       mesh_jobs_({}, o_.kill_after),
+      cad_jobs_({}, o_.kill_after),
       net_(o_.net),
       http_(std::make_unique<httplib::Server>()) {
   names_.push_back(host_name());
@@ -270,20 +272,42 @@ std::shared_ptr<const CalibFile> Server::calib() {
 }
 
 // The mesh of the scan with these settings: the one being built or already there, else a new one. With mesh_mu_ held.
-unsigned Server::make_mesh(double cut, bool align, bool keep_reflections, bool poisson) {
+unsigned Server::make_mesh(double cut, bool align, bool keep_reflections, bool poisson, double size) {
   std::vector<std::string> args{"mesh", "--scan", o_.scan_dir.string(), "--out", mesh_file().string(), "--cut", num(cut)};
   if (align) args.push_back("--align");
   if (keep_reflections) args.push_back("--keep-reflections");
   if (poisson) args.push_back("--poisson");
+  if (size > 0) { args.push_back("--size"); args.push_back(num(size)); }
   if (args == mesh_args_) return mesh_run_;
   ++mesh_run_;
   mesh_jobs_.cancel();
+  drop_cad();
   std::error_code ec;
   fs::remove(mesh_file(), ec);
   mesh_args_.clear();
   if (!mesh_jobs_.start("mesh", {cli(args)})) throw ProjectError(409, "the mesh is being built");
   mesh_args_ = args;
   return mesh_run_;
+}
+
+void Server::drop_cad() {
+  cad_jobs_.cancel();
+  cad_run_ = 0;
+  std::error_code ec;
+  for (const char* f : {"cad.json", "cad.step", "cad.bin"}) fs::remove(o_.scan_dir / f, ec);
+}
+
+void Server::send_cad(Response& res, const char* name) {
+  const fs::path f = o_.scan_dir / name;
+  auto file = std::make_shared<std::ifstream>();
+  std::error_code ec;
+  std::uintmax_t size = 0;
+  {
+    std::lock_guard<std::mutex> g(mesh_mu_);
+    if (!cad_jobs_.running() && fs::exists(o_.scan_dir / "cad.json", ec)) { size = fs::file_size(f, ec); file->open(f, std::ios::binary); }
+  }
+  if (ec || !size || !*file) return send_error(res, 404, "no CAD");
+  send_file(res, file, 0, size);
 }
 
 // A full scan that has ended well gets its mesh at once, with the page's usual settings: it is there when a page asks for it.
@@ -425,12 +449,16 @@ void Server::routes() {
     const auto c = calib();
     j["calib"] = {{"cameras", c != nullptr}, {"turntable", c && c->turntable},
                   {"tilt", c && c->turntable && c->turntable->tilt_axis},
+                  {"cameras_moved", nullptr},   // {"deg": x}, x null: too far to measure
                   {"fx", c ? c->model.cam0.K(0, 0) : 0.0}};   // focal length in pixels: the viewer sizes points by it
+    if (c)
+      if (const auto m = cameras_moved(o_.cfg.capture.calib_dir, *c)) j["calib"]["cameras_moved"] = {{"deg", m->deg ? json(*m->deg) : json(nullptr)}};
     send_json(res, j);
   });
 
   // Scan: with the motor board `scan` (a full turn: pose, scan-pose and move at every station), without it one pose
   // measurement and then scan-pose until Stop.
+  // {"save_lines": true}: also keeps the pixels around the laser line of every picture (without it: capture.save_lines).
   // {"tilts": [20, -15]}: also a full turn at each of these angles (without the key: motor.scan_tilts_deg).
   s.Post("/api/scan", owner_only([this](const Request& req, Response& res) {
     std::lock_guard<std::mutex> ops(ops_mu_);
@@ -447,6 +475,7 @@ void Server::routes() {
       }
       if (const std::string e = scan_tilts_error(motor); !e.empty()) throw ProjectError(400, e);
     }
+    const bool save_lines = body.contains("save_lines") && body["save_lines"].is_boolean() && body["save_lines"].get<bool>();
     const bool tilts = !motor.scan_tilts_deg.empty(), with_motor = fs::exists(o_.cfg.motor.device);
     const auto c = calib();
     if (tilts && with_motor && !(c && c->turntable && c->turntable->tilt_axis))
@@ -456,6 +485,7 @@ void Server::routes() {
       ++mesh_run_;
       mesh_args_.clear();
       mesh_jobs_.cancel();
+      drop_cad();
     }
     // One scan replaces the previous one; it lives in RAM only.
     std::error_code ec;
@@ -471,11 +501,16 @@ void Server::routes() {
         for (double a : motor.scan_tilts_deg) list += (list.empty() ? "" : ",") + num(a);
         args.push_back("--tilts=" + (list.empty() ? "0" : list));   // one word: a list may begin with a minus
       }
+      if (save_lines) args.push_back("--save-lines");
       mesh_due_ = start_job(res, "scan", {cli(args)}, true);
       home_due_ = mesh_due_ && tilts;
       mesh_align_ = tilts;
     }
-    else start_job(res, "scan", {cli({"pose", "--out", pose}), cli({"scan-pose", "--out", out, "--pose", pose})}, true);   // no motor: until Stop
+    else {
+      std::vector<std::string> args{"scan-pose", "--out", out, "--pose", pose};
+      if (save_lines) args.push_back("--save-lines");
+      start_job(res, "scan", {cli({"pose", "--out", pose}), cli(args)}, true);
+    }   // no motor: until Stop
   }));
   // Turns the disc one step (debug). The job is named "pose" after its button.
   s.Post("/api/pose", owner_only([this](const Request&, Response& res) {
@@ -551,13 +586,15 @@ void Server::routes() {
     const bool keep = body.contains("reflections") && body["reflections"].is_boolean() && !body["reflections"].get<bool>();
     const bool align = body.contains("align") && body["align"].is_boolean() && body["align"].get<bool>();
     const bool poisson = body.contains("poisson") && body["poisson"].is_boolean() && body["poisson"].get<bool>();
+    const double size_mm = body.contains("size") && body["size"].is_number() ? body["size"].get<double>() : 0;   // 0: the usual
+    if (size_mm != 0 && !(size_mm >= 0.1 && size_mm <= 0.4)) throw ProjectError(400, "the mesh size must be 0.1..0.4 mm");
     unsigned run;
     {
       std::lock_guard<std::mutex> g(mesh_mu_);
       const std::string job = jobs_.status().name;
       if (jobs_.running() && (job == "scan" || job == "pose")) throw ProjectError(409, "a scan is running");
       if (!scan_file_info(o_.scan_dir / "scan.ply")) throw ProjectError(404, "no scan");
-      run = make_mesh(cut, align, keep, poisson);
+      run = make_mesh(cut, align, keep, poisson, size_mm);
     }
     while (run == mesh_run_ && mesh_jobs_.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     auto file = std::make_shared<std::ifstream>();
@@ -574,6 +611,36 @@ void Server::routes() {
     }
     send_file(res, file, 0, size);
   }));
+  // The CAD of the mesh that is there: its sizes (cad.json), or 422 with the reason why there is none. Takes a few seconds; asked again, the
+  // answer is the same one. A new mesh or a scan ends it.
+  s.Post("/api/scan/cad", owner_only([this](const Request&, Response& res) {
+    unsigned run;
+    {
+      std::lock_guard<std::mutex> g(mesh_mu_);
+      run = mesh_run_;
+      if (mesh_args_.empty() || mesh_jobs_.running() || mesh_jobs_.status().state != JobState::Done) throw ProjectError(409, "there is no mesh yet");
+      if (cad_run_ != run) {
+        drop_cad();
+        if (!cad_jobs_.start("cad", {{o_.cad, mesh_file().string(), o_.scan_dir.string()}})) throw ProjectError(409, "the CAD is being made");
+        cad_run_ = run;
+      }
+    }
+    while (run == mesh_run_ && cad_jobs_.running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::lock_guard<std::mutex> g(mesh_mu_);
+    if (run != mesh_run_ || cad_run_ != run) throw ProjectError(409, "a newer mesh was asked for");
+    const JobStatus st = cad_jobs_.status();
+    if (st.state != JobState::Done) {
+      if (st.exit_code == 1 && !st.log.empty()) throw ProjectError(422, st.log.back());   // the program's own reason
+      cad_run_ = 0;   // it was killed or did not start: the next request tries again
+      throw ProjectError(500, "the program that makes the CAD stopped early" + (st.exit_code ? " (code " + std::to_string(*st.exit_code) + ")" : std::string()));
+    }
+    std::ifstream f(o_.scan_dir / "cad.json");
+    const json sizes = json::parse(f, nullptr, false);
+    if (sizes.is_discarded()) { cad_run_ = 0; throw ProjectError(500, "the CAD could not be read"); }
+    send_json(res, sizes);
+  }));
+  s.Get("/files/cad.step", owner_only([this](const Request&, Response& res) { send_cad(res, "cad.step"); }));
+  s.Get("/files/cad.bin", owner_only([this](const Request&, Response& res) { send_cad(res, "cad.bin"); }));   // for web/cad.js
   // ... and for the viewer and the PC: raw vertex records (kPlyVertexBytes each, layout in the PLY header of
   // /files/scan.ply), from vertex ?from=N, sent as they are produced; the response ends when the scan job ends.
   // Owner only, and one stream at a time: an open stream holds one of the server's threads until the scan ends.

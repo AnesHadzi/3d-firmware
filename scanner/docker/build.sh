@@ -6,7 +6,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-TAG=scanner-build:trixie
+TAG=scanner-build:trixie-cad   # another name whenever the Dockerfile changes: the old image is then not used by mistake
 BUILD_DIR="${BUILD_DIR:-build}"
 cmd="${1:-build}"; shift || true
 

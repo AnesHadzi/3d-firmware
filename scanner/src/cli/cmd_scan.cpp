@@ -38,6 +38,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
   const CalibFile calib = load_calib(cf);
   LaserSheet sheet(cfg.profile.sheet_reject_mm);
   sheet.load(laser_axis_file(cfg), calib.created);
+  std::optional<LaserExposure> exposure;   // one for all stations
   if (!calib.turntable) {
     std::cerr << "scanner: scan: no turntable calibration (run turntable-calib)\n";
     return kExitNoCalib;
@@ -194,7 +195,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
     };
     s.scan = [&](int k) {
       ScanArgs a;
-      a.out_dir = out_dir; a.pose_file = pose_file; a.append = k > 0; a.seconds = cfg.io.servo_sweep_period_s; a.sheet = &sheet;
+      a.out_dir = out_dir; a.pose_file = pose_file; a.append = k > 0; a.seconds = cfg.io.servo_sweep_period_s; a.sheet = &sheet; a.exposure = &exposure; a.notes = &notes;
       Config turn_cfg = cfg;
       if (k >= stations) turn_cfg.io.servo_scan_cycles = cfg.motor.tilt_scan_cycles;
       const int r = scan_pose(turn_cfg, calib, ctl, servo.get(), a);
@@ -254,6 +255,7 @@ int run_scan(const Config& cfg, const std::filesystem::path& out_dir, const std:
       return int(kExitOk);
     };
     result = scan_loop(stations, s, turns);
+    if (exposure) std::printf("scan: laser pictures: exposure %.1f ms, gain %.1f, chosen by the scanner\n", exposure->exposure_us / 1000, exposure->gain);
     for (const std::string& n : notes) std::printf("scan: NOTE %s\n", n.c_str());
   }, [&] {
     try { board.send("STOP"); board.send("OFF"); } catch (...) {}   // held between stations, free afterwards

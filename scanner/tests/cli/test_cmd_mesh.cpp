@@ -50,6 +50,21 @@ TEST(CmdMesh, WritesTheMeshAndWhichPointsWereKept) {
   std::memcpy(v, b.data() + 32, 12);
   EXPECT_NEAR(v[2], 10, 0.05);
   EXPECT_EQ(h[5], 0u);
+  for (const bool poisson : {false, true}) {   // half the size: about four times the triangles, at the same height (poisson: not finer than its points)
+    uint32_t count[2];
+    for (const int k : {0, 1}) {
+      MeshCmdOptions s = o;
+      s.poisson = poisson; s.size = (poisson ? 0.4 : 0.2) / (k ? 2 : 1); s.out = dir / "size.bin";
+      ASSERT_EQ(run_mesh(cfg, s), kExitOk);
+      std::ifstream sf(s.out, std::ios::binary);
+      const std::string sb(std::istreambuf_iterator<char>(sf), {});
+      std::memcpy(&count[k], sb.data() + 20, 4);
+      std::memcpy(v, sb.data() + 32, 12);
+      EXPECT_NEAR(v[2], 10, 0.05);
+    }
+    EXPECT_GT(count[1], count[0] * 2);
+    EXPECT_LT(count[1], count[0] * 6);
+  }
   o.align = true;   // the same with how the two stations were moved: 12 numbers each and the grip
   ASSERT_EQ(run_mesh(cfg, o), kExitOk);
   std::ifstream af(o.out, std::ios::binary);

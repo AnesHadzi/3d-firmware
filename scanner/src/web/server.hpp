@@ -23,6 +23,7 @@ struct ServerOptions {
   std::string cli = "/proc/self/exe";   // every hardware action runs `<cli> --config <config_path> ...` as a child
   std::filesystem::path web_root = "/usr/share/scanner/web";
   std::filesystem::path three_root = "/usr/share/javascript/three";
+  std::string cad = "/usr/lib/scanner/scanner-cad";   // `<cad> MESH OUT_DIR`: CAD of the mesh (src/cad)
   std::string hwcheck = "/usr/lib/scanner/hw_check.sh";
   std::chrono::milliseconds lock_timeout = std::chrono::seconds(10);
   std::chrono::milliseconds kill_after = std::chrono::seconds(5);
@@ -68,8 +69,10 @@ private:
   std::shared_ptr<const CalibFile> calib();
   void go_home_after_scan();
   void mesh_after_scan();
-  unsigned make_mesh(double cut, bool align, bool keep_reflections, bool poisson);
+  unsigned make_mesh(double cut, bool align, bool keep_reflections, bool poisson, double size = 0);
   std::filesystem::path mesh_file() const { return o_.scan_dir / "mesh.bin"; }
+  void drop_cad();   // stops one being made and removes the files. With mesh_mu_ held
+  void send_cad(httplib::Response& res, const char* name);
   std::vector<std::string> cli(std::vector<std::string> args) const;
   bool start_job(httplib::Response& res, const std::string& name, std::vector<std::vector<std::string>> cmds,
                  bool off_on_failure = false);
@@ -91,6 +94,8 @@ private:
   std::mutex mesh_mu_;             // guards starting it and reading its result
   std::atomic<unsigned> mesh_run_{0};   // the newest request: older ones give up
   std::vector<std::string> mesh_args_;  // the command of the mesh that is there or being built, empty: none
+  JobRunner cad_jobs_;             // the CAD of that mesh, guarded by mesh_mu_ as well
+  unsigned cad_run_ = 0;           // the mesh_run_ it was made from
   bool mesh_due_ = false, mesh_align_ = false;   // a full scan was started: its mesh once it is over, fitted if it has tilted turns (guarded by ops_mu_)
   Network net_;
   std::mutex ops_mu_;   // held across "no job running" check + project change / job start

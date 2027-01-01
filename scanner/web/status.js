@@ -3,15 +3,24 @@
 const reason = (log) => [...log].reverse().find((l) => /^scanner:/.test(l)) || log[log.length - 1] || '';   // `scanner off` logs after the error
 const because = (log) => { const why = reason(log); return why ? ' · ' + why : ''; };
 
-// A scan needs both calibrations.
-export const calibrated = (calib) => !!(calib && calib.cameras && calib.turntable);
+// A scan needs both calibrations, and the cameras where they were then.
+export const calibrated = (calib) => !!(calib && calib.cameras && calib.turntable && !calib.cameras_moved);
+
+// What to do when a camera was bumped ('' when none was). The scanner sees it with the white dots.
+export function movedText(calib) {
+  const m = calib && calib.cameras_moved;
+  if (!m) return '';
+  return 'A camera has moved since the calibration' + (typeof m.deg === 'number' ? ' (' + m.deg.toFixed(2) + '°)' : '') +
+    '. Check its screws and cable, press Start over, take new pictures and calibrate the cameras, then the turntable';
+}
 
 // How a scan ended. The scan is in the scanner's memory only, until the next scan or power off: say so until it is saved.
 export function outcome(job, saved) {
   const log = job.log || [], kept = saved ? 'saved on this computer' : 'not saved yet: press Save scan to keep it on this computer';
   // A tilt angle that was left out, or came out different.
   const notes = [...new Set(log.filter((l) => l.startsWith('scan: NOTE ')).map((l) => l.slice(11)))].join(' · ');
-  if (job.state === 'done') return 'Done · ' + kept + (notes ? ' · ' + notes.replace(/(-?[\d.]+) deg/g, '$1°') : '');
+  const light = log.map((l) => /^scan: laser pictures: (exposure [\d.]+ ms, gain [\d.]+)/.exec(l)).find(Boolean);   // capture.auto_exposure
+  if (job.state === 'done') return 'Done · ' + kept + (light ? ' · ' + light[1] : '') + (notes ? ' · ' + notes.replace(/(-?[\d.]+) deg/g, '$1°') : '');
   return (job.cancelled ? 'Stopped · ' + kept : 'Failed (exit code ' + job.exit_code + ')') + because(log);
 }
 
@@ -75,5 +84,6 @@ export function scanText(st, saved) {
   }
   if (job.name === 'scan') return outcome(job, saved);
   if (run) return 'Scanner is busy: ' + job.name;
+  if (movedText(st.calib)) return 'A camera has moved: calibrate again';
   return calibrated(st.calib) ? 'Ready' : st.calib && st.calib.cameras ? 'Calibrate the turntable first' : 'Calibrate the cameras first';
 }

@@ -48,9 +48,9 @@ struct LineOut {
   float median = 0;   // the line's background
 };
 
-// im: processed intensities (background removed), raw: raw values, n = line length, xi: the first brightest pixel of im,
+// im: processed intensities (background removed), seen: the same with 0 where it is only noise, raw: raw values, n = line length, xi: the first brightest pixel of seen,
 // guess: about the median of the line (updated).
-LineOut analyze_line(const uint16_t* im, const uint16_t* raw, int n, int xi, const PeakParams& p, int& guess) {
+LineOut analyze_line(const uint16_t* im, const uint16_t* seen, const uint16_t* raw, int n, int xi, const PeakParams& p, int& guess) {
   LineOut o;
   const float peak = im[xi];
   const float med = median_of(im, n, guess);
@@ -121,7 +121,7 @@ LineOut analyze_line(const uint16_t* im, const uint16_t* raw, int n, int xi, con
   // split
   const int outside_d = 2 * std::max(width, 2) + 1;
   // brightest pixel at a distance d from xi: outside_d < d <= split_radius (near), d > split_radius (far)
-  auto max_in = [&](int from, int to) { from = std::max(from, 0); to = std::min(to, n); return to > from ? float(max_of(im + from, to - from)) : 0.0f; };
+  auto max_in = [&](int from, int to) { from = std::max(from, 0); to = std::min(to, n); return to > from ? float(max_of(seen + from, to - from)) : 0.0f; };
   const int sr = p.split_radius, far_from = std::max(sr, -1) + 1;
   const float second_near = std::max(max_in(xi - sr, xi - outside_d), max_in(xi + outside_d + 1, xi + sr + 1));
   const float second_far = std::max(max_in(0, xi - far_from + 1), max_in(xi + far_from, n));
@@ -174,6 +174,7 @@ double tail_center(const std::vector<float>& v, int near, float background, doub
 struct RidgeKernels {
   int reach; std::vector<double> g, d, dd;   // Gaussian, first and second derivative
   explicit RidgeKernels(double sigma) : reach(int(std::ceil(3 * sigma))) {
+    if (sigma <= 0) { g = {1}; d = dd = {0}; return; }   // no smoothing: only the line itself
     const double s2 = sigma * sigma;
     double sum = 0, dd_sum = 0;
     for (int o = -reach; o <= reach; ++o) { g.push_back(std::exp(-0.5 * o * o / s2)); sum += g.back(); }
@@ -186,16 +187,17 @@ struct RidgeKernels {
     for (double& v : dd) v -= dd_sum / double(dd.size());   // a constant background has no curvature
   }
 };
-template <class Get>   // get(line, k): picture value
-double ridge_center(const Get& get, const RidgeKernels& kr, int i, int k0, int nlines, int len, std::vector<double>& buf) {
+template <class Get>   // get(line, k): picture value; kr: across the laser line (along k), ka: over the lines
+double ridge_center(const Get& get, const RidgeKernels& kr, const RidgeKernels& ka, int i, int k0, int nlines, int len, std::vector<double>& buf) {
   constexpr int kSearch = 5;   // the ridge is within this many pixels of the half-height centroid
   constexpr double kMaxStep = 1.5, kMinAcross = 0.2;   // pixels from the pixel to the ridge; a line nearly along the search direction has no position
   const int r = kr.reach, from = k0 - kSearch - r, n = 2 * (kSearch + r) + 1;
   buf.assign(size_t(3 * n), 0.0);
   double *a0 = buf.data(), *a1 = a0 + n, *a2 = a1 + n;   // smoothed, first, second derivative over the lines
-  for (int o = -r; o <= r; ++o) {
+  for (int o = -ka.reach; o <= ka.reach; ++o) {
     const int line = std::clamp(i + o, 0, nlines - 1);
-    const double g = kr.g[size_t(o + r)], d = kr.d[size_t(o + r)], dd = kr.dd[size_t(o + r)];
+    const size_t w = size_t(o + ka.reach);
+    const double g = ka.g[w], d = ka.d[w], dd = ka.dd[w];
     for (int k = 0; k < n; ++k) {
       const double v = get(line, std::clamp(from + k, 0, len - 1));
       a0[k] += g * v; a1[k] += d * v; a2[k] += dd * v;
@@ -226,10 +228,11 @@ double ridge_center(const Get& get, const RidgeKernels& kr, int i, int k0, int n
 
 }  // namespace
 
-Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi) {
+Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, LineAxis axis, const LaserRoi* roi, const Image16* limits) {
   if (on.empty()) throw std::invalid_argument("find_peaks: empty image");
   if (off && (off->width != on.width || off->height != on.height))
     throw std::invalid_argument("find_peaks: laser_off size differs from laser_on");
+  if (limits && (!off || limits->data.size() != on.data.size())) throw std::invalid_argument("find_peaks: limits need a laser_off of the same size");
   const int w = on.width, h = on.height;
   const bool rows = axis == LineAxis::Rows;
   const int nlines = rows ? h : w, len = rows ? w : h;
@@ -239,7 +242,7 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   out.fwhm.resize(nlines); out.reason.resize(nlines); out.clipped.resize(nlines);
 
   // The picture without the room light, made once per frame (each camera has its own thread, and with it its own buffer).
-  static thread_local std::vector<uint16_t> without;
+  static thread_local std::vector<uint16_t> without, above;
   if (off) {
     without.resize(on.data.size());
     const uint16_t *a = on.data.data(), *b = off->data.data();
@@ -247,13 +250,20 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     for (size_t k = 0, all = on.data.size(); k < all; ++k) d[k] = a[k] > b[k] ? uint16_t(a[k] - b[k]) : uint16_t(0);
   }
   const uint16_t* const lit = off ? without.data() : on.data.data();
+  if (limits) {
+    above.resize(on.data.size());
+    const uint16_t *a = without.data(), *l = limits->data.data();
+    uint16_t* d = above.data();
+    for (size_t k = 0, all = on.data.size(); k < all; ++k) d[k] = a[k] > l[k] ? a[k] : uint16_t(0);
+  }
+  const uint16_t* const clear = limits ? above.data() : lit;
   auto proc = [&](size_t idx) { return lit[idx]; };
   if (roi && (roi->lo.size() != size_t(nlines) || roi->hi.size() != size_t(nlines)))
     throw std::invalid_argument("find_peaks: laser ROI does not match the image");
   // The searched part of line i is [lo(i), hi(i)): the whole line, or what the ROI leaves.
   auto lo_of = [&](int i) { return roi ? std::clamp(roi->lo[size_t(i)], 0, len) : 0; };
   auto hi_of = [&](int i) { return roi ? std::clamp(roi->hi[size_t(i)], 0, len) : len; };
-  std::vector<uint16_t> im_buf(len), raw_buf(len);
+  std::vector<uint16_t> im_buf(len), seen_buf(len), raw_buf(len);
   std::vector<float> around;
   int guess = off ? 0 : 64;   // the background of the line before
   // Weights of the smoothing over neighboring lines.
@@ -263,30 +273,30 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
   float gauss_sum = 0;
   for (float g : gauss) gauss_sum += g;
   const bool steger = p.method == PeakMethod::Steger;
-  const RidgeKernels ridge(steger ? p.steger_sigma : 1.0);
+  const RidgeKernels ridge(steger ? p.steger_sigma : 1.0), over(steger ? (std::isnan(p.steger_along) ? p.steger_sigma : p.steger_along) : 1.0);
   std::vector<double> buf;
   auto value = [&](int line, int k) { return double(proc(rows ? size_t(line) * w + k : size_t(k) * w + line)); };
-  for (int i = 0; i < nlines; ++i) {
-    const int lo = lo_of(i), n = hi_of(i) - lo;   // the line is analyzed as if it were only this part
+  auto search = [&](int i, int lo, int hi) {
+    const int n = hi - lo;   // the line is analyzed as if it were only this part
     auto no_laser = [&](int col) {   // same result as analyze_line gives for a line that does not exceed the threshold
       out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.col[i] = col;
       out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0;
     };
-    if (n <= 0) { no_laser(0); continue; }
-    const uint16_t *im = im_buf.data(), *raw = raw_buf.data();
-    if (rows) { im = lit + size_t(i) * w + lo; raw = on.data.data() + size_t(i) * w + lo; }
+    if (n <= 0) { no_laser(0); return; }
+    const uint16_t *im = im_buf.data(), *seen = seen_buf.data(), *raw = raw_buf.data();
+    if (rows) { im = lit + size_t(i) * w + lo; seen = clear + size_t(i) * w + lo; raw = on.data.data() + size_t(i) * w + lo; }
     else
       for (int k = 0; k < n; ++k) {
         const size_t idx = size_t(lo + k) * w + i;
-        raw_buf[size_t(k)] = on.data[idx]; im_buf[size_t(k)] = proc(idx);
+        raw_buf[size_t(k)] = on.data[idx]; im_buf[size_t(k)] = proc(idx); seen_buf[size_t(k)] = clear[idx];
       }
-    const uint16_t peak = max_of(im, n);
-    const int xi = int(std::find(im, im + n, peak) - im);
-    if (!(peak > p.threshold)) { no_laser(lo + xi); continue; }
-    LineOut o = analyze_line(im, raw, n, xi, p, guess);
+    const uint16_t peak = max_of(seen, n);
+    const int xi = int(std::find(seen, seen + n, peak) - seen);
+    if (!(peak > p.threshold)) { no_laser(lo + xi); return; }
+    LineOut o = analyze_line(im, seen, raw, n, xi, p, guess);
     o.pos += lo; o.col += lo;
     double on_ridge = NAN;
-    if (steger && std::isfinite(o.pos)) on_ridge = ridge_center(value, ridge, i, int(std::lround(o.pos)), nlines, len, buf);
+    if (steger && std::isfinite(o.pos)) on_ridge = ridge_center(value, ridge, over, i, int(std::lround(o.pos)), nlines, len, buf);
     if (std::isfinite(on_ridge)) o.pos = on_ridge;
     else if (p.tail_level > 0 && std::isfinite(o.pos)) {   // also for Steger where the ridge is not clear
       const int from = std::max(o.col - p.max_run, 0), to = std::min(o.col + p.max_run + 1, len);
@@ -301,7 +311,35 @@ Peaks find_peaks(const Image16& on, const Image16* off, const PeakParams& p, Lin
     }
     out.pos[i] = o.pos; out.value[i] = o.value; out.width[i] = o.width; out.col[i] = o.col;
     out.fwhm[i] = o.fwhm; out.reason[i] = o.reason; out.clipped[i] = o.clipped;
+  };
+  for (int i = 0; i < nlines; ++i) search(i, lo_of(i), hi_of(i));
+  if (p.line_support <= 0) return out;
+
+  constexpr int kBeside = 4, kSearchAgainPx = 10;
+  constexpr double kPerLinePx = 1.5, kPlayPx = 1;   // how far the laser may step aside from one line to the next, and its noise
+  auto near = [&](int i, int j, double x) { return std::isfinite(out.pos[j]) && std::fabs(out.pos[j] - x) <= kPerLinePx * std::abs(j - i) + kPlayPx; };
+  auto stands_alone = [&](int i) {
+    int n = 0;
+    for (int j = std::max(i - kBeside, 0); j <= std::min(i + kBeside, nlines - 1); ++j) n += j != i && near(i, j, out.pos[i]);
+    return n < p.line_support;
+  };
+  auto drop_alone = [&] {
+    std::vector<int> alone;
+    for (int i = 0; i < nlines; ++i) if (std::isfinite(out.pos[i]) && stands_alone(i)) alone.push_back(i);
+    for (int i : alone) { out.pos[i] = NAN; out.value[i] = 0; out.width[i] = 0; out.fwhm[i] = NAN; out.reason[i] = Reason::NoLaser; out.clipped[i] = 0; }
+  };
+  drop_alone();
+  // Between two lines with the laser that agree: there it is, if anywhere.
+  for (int a = -1, i = 0; i < nlines; ++i) {
+    if (!std::isfinite(out.pos[i])) continue;
+    if (a >= 0 && i - a > 1 && i - a <= 2 * kBeside && near(a, i, out.pos[a]))
+      for (int k = a + 1; k < i; ++k) {
+        const int x = int(std::lround(out.pos[a] + (out.pos[i] - out.pos[a]) * (k - a) / (i - a)));
+        search(k, std::max(lo_of(k), x - kSearchAgainPx), std::min(hi_of(k), x + kSearchAgainPx + 1));
+      }
+    a = i;
   }
+  drop_alone();
   return out;
 }
 }

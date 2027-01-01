@@ -20,12 +20,16 @@
 #include "cli/pose_scan.hpp"
 #include "cli/servo.hpp"
 #include "io/servo.hpp"
+#include "common/errors.hpp"
 #include "common/util.hpp"
 #include "geometry/ply.hpp"
+#include "laser/exposure.hpp"
 #include "laser/peaks.hpp"
+#include "profile/disc_lines.hpp"
 #include "profile/laser_axis.hpp"
 #include "profile/laser_roi.hpp"
 #include "profile/profile.hpp"
+#include "storage/line_strips.hpp"
 #include "storage/session.hpp"
 #include "turntable/crop.hpp"
 #include "turntable/camera_drift.hpp"
@@ -45,12 +49,20 @@ constexpr uint32_t kLaserPictureEvery = 500, kLaserPictureFirst = 250;
 // The probe that limits the sweep: a frame shows the object if it has this many points higher than this over the disc.
 constexpr float kObjectMinZmm = 2.0f;
 constexpr size_t kObjectMinPoints = 20;
-// The cameras' black level (58 to 63 counts measured). It goes with the room light, so the weight of a point gets it back: the same
-// line then weighs what it did, and the limit for dim points (mesh/filter.cpp, web/filter.js) holds for new and old scans.
-constexpr double kBlackLevel = 60;
-constexpr double kProbeLimit = 2;         // times laser_off_threshold: the probe's long exposure shows faint glow too, which must not widen the sweep
+constexpr int kLineSupport = 2;             // PeakParams::line_support
+constexpr double kProbeLimit = 60;        // counts: the probe's long exposure shows faint glow too, which must not widen the sweep
 constexpr double kSweepMarginDeg = 2.0;   // added on each side of where the object was seen (the servo lags a little)
 constexpr double kServoTravelS = 0.3;     // the servo catches up with its angle
+constexpr double kDarkProbe = 3000;       // us x gain of the probe's dark half: the line on a white object stays below the clipping level
+constexpr double kLongestLaserUs = 11500; // capture.auto_exposure: the laser moves on during a longer one
+constexpr double kOverexposedShare = 0.05;
+
+// The laser-off picture of a station and what must stand above it to be the laser.
+struct Room {
+  StereoPair off;
+  Image16 lim0, lim1;
+  Room(StereoPair p, double gain, double least) : off(std::move(p)), lim0(light_limits(off.f0.img, gain, least)), lim1(light_limits(off.f1.img, gain, least)) {}
+};
 
 // Line test (a flat target, nothing moving): per image row the mean and spread of the laser peak over the frames. The
 // spread is the noise of one peak in pixels, with no motion, slope or hole in it.
@@ -99,7 +111,8 @@ public:
     ply_.append(r.points);
     merge_stats(stats_, r.stats);
   }
-  void write_stats(double elapsed_ms) const { write_profile_stats(dir_ / "scan.json", ply_.count(), stats_, elapsed_ms); }
+  void write_stats(double elapsed_ms) const { write_profile_stats(dir_ / "scan.json", ply_.count(), stats_, elapsed_ms, light.exposure_us, light.gain); }
+  LaserExposure light{0, 0};   // of the laser pictures
   size_t points() const { return ply_.count(); }
 private:
   fs::path dir_;
@@ -238,6 +251,10 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
   const bool append = a.append;
   const double line_test_s = a.line_test_s;
   const size_t max_points = a.max_points;
+  auto note = [&](const char* text) {
+    std::printf("scan: NOTE %s\n", text);
+    if (a.notes && std::find(a.notes->begin(), a.notes->end(), text) == a.notes->end()) a.notes->push_back(text);
+  };
   const fs::path cf = calib_file(cfg);   // for the messages
   const bool disc = cfg.turntable.enabled && calib.turntable && line_test_s <= 0;   // the laser search is limited to the disc
   std::optional<Rigid> fixed;
@@ -260,7 +277,12 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
   } else if (line_test_s <= 0)
     std::cerr << "warning: no pose given (scan-pose --pose <file>, from `scanner pose --out`): points stay in the rig frame\n";
   fs::create_directories(out_dir);
-  if (!append) { std::error_code ec; fs::remove(out_dir / kScanTimeFile, ec); }   // the last scan's
+  if (!append) {
+    std::error_code ec;
+    fs::remove(out_dir / kScanTimeFile, ec);   // the last scan's
+    try { start_line_strips(out_dir, cfg.capture.save_lines && line_test_s <= 0 ? cfg.capture.lines_dir : ""); }
+    catch (const std::exception& e) { std::printf("scan: NOTE the folder for the laser lines: %s\n", e.what()); }
+  }
   ScanOutput out(out_dir, append);
   RowNoise noise0, noise1;   // line test: how much each row's peak moves from frame to frame
   std::unique_ptr<PoseLog> poses;
@@ -282,30 +304,47 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       } catch (...) {}
     }
   } finish{out, elapsed_ms, &noise0, &noise1, out_dir};
-  ctl.use_gain(cfg.capture.gain);
+  // Exposure and gain of the laser pictures: the settings', or chosen at the first station.
+  LaserExposure light{cfg.capture.exposure_us, cfg.capture.gain};
+  const bool chosen = a.exposure && a.exposure->has_value();
+  if (chosen) light = **a.exposure;
+  ctl.use_gain(light.gain);
   {
     // Before the sweep, laser and LED off: proves both cameras deliver, checks the frame size against the calibration, and
     // gives the room light, which is taken away from every laser picture of this station (nothing but the laser moves). The
     // laser is switched on after it and stays on until the scan ends.
     const bool no_room_light = cfg.peaks.laser_off_threshold > 0;
     const bool probe = servo && !pose_file.empty() && line_test_s <= 0 && cfg.io.servo_probe_exposure_us > 0;
-    const StereoPair snap = no_room_light ? ctl.laser_off() : ctl.snapshot(false, false);
-    const std::optional<StereoPair> probe_off = no_room_light && probe ? std::optional<StereoPair>(ctl.laser_off(cfg.io.servo_probe_exposure_us)) : std::nullopt;
-    const StereoPair* room = nullptr;   // what is taken away from the pictures now: the probe has its own exposure
+    const bool choose = cfg.capture.auto_exposure && a.exposure && !chosen && no_room_light && probe;
+    const double least = cfg.peaks.laser_off_threshold;
+    std::optional<Room> snap, probe_off, dark_off;
+    if (choose) {}   // after the probe
+    else if (no_room_light) snap.emplace(ctl.laser_off(light.exposure_us), light.gain, least);
+    else snap.emplace(ctl.snapshot(false, false), light.gain, least);
+    const double dark_us = std::min(kDarkProbe / light.gain, cfg.io.servo_probe_exposure_us / 2);
+    if (no_room_light && probe) probe_off.emplace(ctl.laser_off(cfg.io.servo_probe_exposure_us), light.gain, kProbeLimit);
+    if (choose) dark_off.emplace(ctl.laser_off(dark_us), light.gain, least);
+    const Room* room = nullptr;   // what is taken away from the pictures now: the probe has its own exposure
     if (servo) {
       servo->glide_to(cfg.io.servo_center_deg);
       std::printf("scan: LASER SWEEP: servo GPIO%d %.0f +- %.0f deg, %.1f s per cycle; centered again on Stop\n", cfg.io.servo_gpio,
                   cfg.io.servo_center_deg, cfg.io.servo_sweep_amp_deg, cfg.io.servo_sweep_period_s);
     }
-    require_frame_size(calib, {snap.f0.img.width, snap.f0.img.height}, {snap.f1.img.width, snap.f1.img.height});
+    {
+      const StereoPair& s = (snap ? *snap : *probe_off).off;
+      require_frame_size(calib, {s.f0.img.width, s.f0.img.height}, {s.f1.img.width, s.f1.img.height});
+    }
     PeakParams scan_peaks = cfg.peaks;   // a lopsided or split line still gives a point, with less weight (profile.doubtful_weight)
     scan_peaks.keep_doubtful = cfg.profile.doubtful_weight > 0;
+    scan_peaks.line_support = kLineSupport;
     ProfileConfig profile = cfg.profile;
     if (no_room_light) {
-      room = &snap;
+      if (snap) room = &*snap;
+      // The black level goes with the room light, so the weight of a point gets it back: the same line then weighs what it did, and
+      // the limit for dim points (mesh/filter.cpp, web/filter.js) holds for new and old scans.
       profile.snr_black = kBlackLevel;
-      scan_peaks.threshold = cfg.peaks.laser_off_threshold;
-      std::printf("scan: room light taken away with a laser-off picture, a line must stand %.0f counts above it\n", scan_peaks.threshold);
+      scan_peaks.threshold = least;
+      std::printf("scan: room light taken away with a laser-off picture, a line must stand %.0f counts and 5 times the noise above it\n", least);
     }
     std::optional<LaserRoi> roi0, roi1;
     auto line_len = [&](const CameraModel& c) { return cfg.profile.line_axis == LineAxis::Rows ? c.size.width : c.size.height; };
@@ -333,19 +372,21 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     // Peaks of both cameras, triangulation and, with a pose, into the turntable's frame inside the crop.
     LaserSheet* sheet = nullptr;   // set after the probe, whose high exposure is no measure for the laser
     double sheet_ms = 0;
+    DiscLines skip;   // capture.save_lines: what is not worth keeping
     auto points_of = [&](StereoPair& p) {
       // The two cameras are independent: cam1 runs on another core.
       cam1_worker.submit([&] {
         const auto a = clock::now();
-        pk1 = find_peaks(p.f1.img, room ? &room->f1.img : nullptr, scan_peaks, cfg.profile.line_axis, roi1 ? &*roi1 : nullptr);
+        pk1 = find_peaks(p.f1.img, room ? &room->off.f1.img : nullptr, scan_peaks, cfg.profile.line_axis, roi1 ? &*roi1 : nullptr, room ? &room->lim1 : nullptr);
         find1_ms += std::chrono::duration<double, std::milli>(clock::now() - a).count();
       });
       const auto a0 = clock::now();
-      pk0 = find_peaks(p.f0.img, room ? &room->f0.img : nullptr, scan_peaks, cfg.profile.line_axis, roi0 ? &*roi0 : nullptr);
+      pk0 = find_peaks(p.f0.img, room ? &room->off.f0.img : nullptr, scan_peaks, cfg.profile.line_axis, roi0 ? &*roi0 : nullptr, room ? &room->lim0 : nullptr);
       find0_ms += std::chrono::duration<double, std::milli>(clock::now() - a0).count();
       cam1_worker.wait();
       t_b = clock::now();
       ProfileResult r = build_profile(model, pk0, pk1, profile);
+      if (cfg.capture.save_lines && fixed) skip = disc_lines(r.points, model, inv, cfg.turntable, cfg.profile.line_axis, pk0.size(), pk1.size());
       if (sheet) {
         const auto a = clock::now();
         r.stats.off_sheet = sheet->check(r.points);
@@ -367,27 +408,62 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       return r;
     };
     auto after_settle = [] { return clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kLaserSettle)); };
+    // The brightness of the laser line (camera 0) on the object, counts above black; clipped lines read kClippedLight.
+    auto object_light = [&](const StereoPair& p, const ProfileResult& r, std::vector<double>& to) {
+      const Image16& im = p.f0.img;
+      for (const ProfilePoint& pt : r.points) {
+        if (!(pt.X[2] > kObjectMinZmm)) continue;
+        const bool rows = cfg.profile.line_axis == LineAxis::Rows;
+        const size_t i = size_t(std::lround(rows ? pt.v : pt.u));
+        if (i >= pk0.size()) continue;
+        to.push_back(pk0.clipped[i] ? kClippedLight : double(rows ? im.at(pk0.col[i], int(i)) : im.at(int(i), pk0.col[i])) - kBlackLevel);
+      }
+    };
     // The probe: from the center over the full sweep and back to the center, at a high exposure, only to see where the object is; no point is kept. The
     // laser stays on from the probe into the scan, so the scan needs no kLaserSettle of its own.
+    // It passes every angle twice. To choose the exposure the second of four quarters and the third are dark, so every angle is
+    // seen at both: a dark object shows in the bright pictures, a white one clips there and is measured in the dark ones.
     IoConfig sweep = cfg.io;
     bool probed = false;
     if (probe && fixed) {
       std::vector<double> seen;
-      if (probe_off) { room = &*probe_off; scan_peaks.threshold = kProbeLimit * cfg.peaks.laser_off_threshold; }
-      const auto t_probe = clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kServoTravelS));
-      ctl.stream([&](StereoPair&& p) {
-        const auto now = clock::now();
-        if (now < t_probe) return true;
-        const double t = std::chrono::duration<double>(now - t_probe).count();
-        const double angle = servo_probe_angle(cfg.io, t);
-        servo->set_angle(angle);
-        const ProfileResult r = points_of(p);
-        const auto high = std::count_if(r.points.begin(), r.points.end(), [](const ProfilePoint& pt) { return pt.X[2] > kObjectMinZmm; });
-        if (size_t(high) >= kObjectMinPoints) seen.push_back(angle);
-        return t < cfg.io.servo_sweep_period_s + kServoTravelS;   // held at the center until the servo is there
-      }, /*laser=*/true, cfg.io.servo_probe_exposure_us, /*keep_laser=*/true);
-      probed = true;
-      if (probe_off) { room = &snap; scan_peaks.threshold = cfg.peaks.laser_off_threshold; }
+      LineLight bright{cfg.io.servo_probe_exposure_us, light.gain, {}}, dark{dark_us, light.gain, {}};
+      auto pass = [&](double from, double to, LineLight& l, const std::optional<Room>& off, double limit, bool keep_laser) {
+        if (off) { room = &*off; scan_peaks.threshold = limit; }
+        const auto t_from = clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kServoTravelS));
+        ctl.stream([&](StereoPair&& p) {
+          const auto now = clock::now();
+          if (now < t_from) return true;
+          const double t = from + std::chrono::duration<double>(now - t_from).count();
+          const double angle = servo_probe_angle(cfg.io, std::min(t, to));
+          servo->set_angle(angle);
+          const ProfileResult r = points_of(p);
+          const auto high = std::count_if(r.points.begin(), r.points.end(), [](const ProfilePoint& pt) { return pt.X[2] > kObjectMinZmm; });
+          if (size_t(high) >= kObjectMinPoints) seen.push_back(angle);
+          if (choose) object_light(p, r, l.counts);
+          return t < to;
+        }, /*laser=*/true, l.exposure_us, keep_laser);
+      };
+      const double whole = cfg.io.servo_sweep_period_s, end = whole + kServoTravelS;   // held at the center until the servo is there
+      if (choose) {
+        pass(0, whole / 4, bright, probe_off, kProbeLimit, true);
+        pass(whole / 4, whole * 3 / 4, dark, dark_off, least, true);
+        pass(whole * 3 / 4, end, bright, probe_off, kProbeLimit, false);
+        if (const auto c = choose_exposure(bright, dark, std::clamp(1e6 / cfg.capture.fps - kFrameMarginUs, 1000.0, kLongestLaserUs))) {
+          light = {c->exposure_us, c->gain};
+          std::printf("scan: exposure %.1f ms, gain %.1f chosen: the line on the object reads %.0f (middle) to %.0f (brightest) of 1023\n",
+                      light.exposure_us / 1000, light.gain, c->middle + kBlackLevel, c->strong + kBlackLevel);
+        } else
+          note("exposure and gain are those of the settings: the first laser pass saw too little of the object to choose them");
+        std::fflush(stdout);
+        *a.exposure = light;
+        ctl.use_gain(light.gain);
+        snap.emplace(ctl.laser_off(light.exposure_us), light.gain, least);   // switches the laser off: it settles again below
+      } else {
+        pass(0, end, bright, probe_off, kProbeLimit, true);
+        probed = true;
+      }
+      if (no_room_light) { room = &*snap; scan_peaks.threshold = least; }
       find0_ms = find1_ms = 0;   // the timings below are the scan's own
       sweep = servo_narrowed(cfg.io, seen, kSweepMarginDeg);
       std::printf("scan: probe: %s, sweep %.1f..%.1f deg\n", seen.empty() ? "no object seen" : "object found",
@@ -404,6 +480,18 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     if (sheet) std::printf("scan: laser axis: %s\n", sheet->axis() ? "known, pairs off the laser's sheet are dropped" : "not known yet, learned from this scan");
     std::vector<std::pair<uint32_t, StereoPair>> pictures;   // by the frame number in the points
     bool full = false;   // the point limit is reached
+    std::optional<LineStripWriter> lines;
+    double lines_ms = 0;
+    if (cfg.capture.save_lines && line_test_s <= 0) {
+      char name[40];
+      std::snprintf(name, sizeof name, "station_%06u.bin", first_frame);
+      try {
+        if (free_space_gb(cfg.capture.lines_dir) < cfg.capture.min_free_gb) throw CaptureError("too little space left");
+        lines.emplace(fs::path(cfg.capture.lines_dir) / name, snap->off.f0.img.width, snap->off.f0.img.height, cfg.profile.line_axis);
+      } catch (const std::exception& e) { std::printf("scan: NOTE the laser lines of this station are not saved: %s\n", e.what()); }
+    }
+    out.light = light;
+    std::vector<double> on_object;   // object_light of some pictures: is the exposure right here too?
     std::printf("scan: started\n");
     std::fflush(stdout);
     ctl.stream([&](StereoPair&& p) {
@@ -412,10 +500,23 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
       if (servo) servo->set_angle(servo_sweep_angle(sweep, std::chrono::duration<double>(t_a - t_start).count(), cfg.io.servo_center_deg));
       ProfileResult r = points_of(p);
       if (line_test_s > 0) { noise0.add(pk0); noise1.add(pk1); }
+      if (fixed && a.exposure && frame % 10 == 0) object_light(p, r, on_object);
       for (ProfilePoint& pt : r.points) { pt.frame = frame; pt.color = {255, 255, 255}; }   // mono cameras: white
       if (fixed) poses->add(frame, t_offset_ms + std::chrono::duration<double, std::milli>(clock::now() - t_start).count(), fixed_axis);
       const auto t_c = clock::now();
       out.add(r);
+      if (lines) {
+        const auto t_l = clock::now();
+        try {
+          if ((frame - first_frame) % 60 == 59 && free_space_gb(cfg.capture.lines_dir) < cfg.capture.min_free_gb) throw CaptureError("too little space left");
+          lines->add(frame, 0, p.f0.img, room ? &room->off.f0.img : nullptr, pk0, skip.cam0);
+          lines->add(frame, 1, p.f1.img, room ? &room->off.f1.img : nullptr, pk1, skip.cam1);
+        } catch (const std::exception& e) {   // the scan goes on without them
+          std::printf("scan: NOTE no more laser lines are saved from picture %u on: %s\n", frame, e.what());
+          lines.reset();
+        }
+        lines_ms += std::chrono::duration<double, std::milli>(clock::now() - t_l).count();
+      }
       if ((frame - first_frame) % kLaserPictureEvery == kLaserPictureFirst) pictures.emplace_back(frame, std::move(p));   // p is done with
       ++frame;
       const auto t_d = clock::now();
@@ -448,7 +549,11 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
         return false;
       }
       return true;   // runs until Stop (SIGTERM -> all_off -> stream throws "shutting down"), the limit or an error
-    }, /*laser=*/true);
+    }, /*laser=*/true, light.exposure_us);
+    if (cfg.capture.auto_exposure && on_object.size() >= 300 &&
+        double(std::count_if(on_object.begin(), on_object.end(), [](double c) { return c >= kClippedLight; })) > kOverexposedShare * double(on_object.size()))
+      note("parts of the object are overexposed: they are brighter than what the first laser pass saw");
+    if (lines) std::printf("scan: laser lines saved: %.1f MB, %.2f ms per picture\n", double(lines->bytes()) / 1e6, lines_ms / std::max(1u, frame - first_frame));
     if (sheet && sheet->fit()) {
       const LaserAxis& x = *sheet->axis();
       std::printf("scan: laser axis learned from %d pictures: they fit it to %.3f mm (95%%: %.3f mm)\n", x.planes, x.err_median_mm, x.err_p95_mm);
@@ -459,7 +564,7 @@ int scan_pose(const Config& cfg, const CalibFile& calib, CaptureController& ctl,
     if (no_room_light && line_test_s <= 0) {   // test record: with it the laser pictures can be worked on again later
       char name[32];
       std::snprintf(name, sizeof name, "station_%06u", first_frame);   // the first frame it belongs to
-      try { write_stereo_png16(out_dir / "laser_off", name, snap, kKeepForScanGb); }
+      try { write_stereo_png16(out_dir / "laser_off", name, snap->off, kKeepForScanGb); }
       catch (const std::exception& e) { std::fprintf(stderr, "scan: warning: laser-off picture not saved: %s\n", e.what()); }
     }
     for (const auto& [n, pair] : pictures) {
@@ -496,7 +601,8 @@ int run_scan_pose(const Config& cfg, const fs::path& out_dir, bool bench, size_t
   // into the turntable's frame with it. Without a pose file the points stay in the rig frame.
   LaserSheet sheet(cfg.profile.sheet_reject_mm);
   sheet.load(laser_axis_file(cfg), calib.created);
-  const ScanArgs args{out_dir, pose_file, false, 0, line_test_s, max_points, &sheet};
+  std::optional<LaserExposure> exposure;
+  const ScanArgs args{out_dir, pose_file, false, 0, line_test_s, max_points, &sheet, &exposure};
   int r = kExitFail;
   with_capture(cfg, cfg.capture, [&](CaptureController& ctl, Hardware&) { r = scan_pose(cfg, calib, ctl, servo.get(), args); },
                [&] { if (servo) servo->finish(cfg.io.servo_center_deg); });   // after the all-off, on every exit and on Stop

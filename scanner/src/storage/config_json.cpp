@@ -11,10 +11,10 @@ nlohmann::json config_to_json(const Config& c) {
   const auto& cap = c.capture; const auto& io = c.io; const auto& b = c.board; const auto& l = c.limits;
   const auto& p = c.peaks; const auto& pr = c.profile;
   json j;
-  j["capture"] = {{"exposure_us", cap.exposure_us}, {"calib_exposure_us", cap.calib_exposure_us}, {"calib_gain", cap.calib_gain}, {"gain", cap.gain}, {"fps", cap.fps},
+  j["capture"] = {{"exposure_us", cap.exposure_us}, {"calib_exposure_us", cap.calib_exposure_us}, {"calib_gain", cap.calib_gain}, {"gain", cap.gain}, {"auto_exposure", cap.auto_exposure}, {"fps", cap.fps},
                   {"pair_tolerance_us", cap.pair_tolerance_us},
                   {"frame_timeout_ms", cap.frame_timeout_ms}, {"led_for_calib", cap.led_for_calib},
-                  {"min_free_gb", cap.min_free_gb}, {"sessions_dir", cap.sessions_dir},
+                  {"min_free_gb", cap.min_free_gb}, {"save_lines", cap.save_lines}, {"lines_dir", cap.lines_dir}, {"sessions_dir", cap.sessions_dir},
                   {"calib_dir", cap.calib_dir}, {"libcamera_config", cap.libcamera_config}};
   j["io"] = {{"pwm_sysfs", io.pwm_sysfs}, {"pwm_device_suffix", io.pwm_device_suffix}, {"pwm_channel", io.pwm_channel},
              {"gpio_chip_label", io.gpio_chip_label}, {"laser_gpio", io.laser_gpio}, {"led_gpio", io.led_gpio},
@@ -38,6 +38,7 @@ nlohmann::json config_to_json(const Config& c) {
                 {"max_asymmetry", p.max_asymmetry}, {"asym_slack", p.asym_slack}, {"max_run", p.max_run},
                 {"method", method_name(p.method)}, {"auto_fwhm", p.auto_fwhm}, {"sat_level", p.sat_level},
                 {"reject_saturated", p.reject_saturated}, {"tail_level", p.tail_level}, {"smooth_px", p.smooth_px}, {"steger_sigma", p.steger_sigma}, {"roi_margin_px", p.roi_margin_px}};
+  j["peaks"]["steger_along"] = std::isnan(p.steger_along) ? json(nullptr) : json(p.steger_along);
   j["peaks"]["sat_max_fwhm"] = std::isnan(p.sat_max_fwhm) ? json(nullptr) : json(p.sat_max_fwhm);
   j["profile"] = {{"line_axis", pr.line_axis == LineAxis::Rows ? "rows" : "cols"},
                   {"match_radius_px", pr.match_radius_px}, {"doubtful_weight", pr.doubtful_weight}, {"snr_ref", pr.snr_ref}, {"max_gap_mm", pr.max_gap_mm}, {"line_neighbors", pr.line_neighbors}, {"line_radius_mm", pr.line_radius_mm}, {"line_trim", pr.line_trim}, {"sheet_reject_mm", pr.sheet_reject_mm}};

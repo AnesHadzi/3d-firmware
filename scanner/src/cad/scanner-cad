@@ -1,0 +1,365 @@
+#!/usr/bin/python3
+"""CAD of a round part (one vertical axis: discs, rims, holes, one ring of teeth) from the mesh of a scan.
+
+  scanner-cad MESH.bin OUT_DIR     writes cad.step, cad.bin (for the page) and cad.json into OUT_DIR
+
+Every size is measured from the mesh that `scanner mesh` made. The underside is not scanned: it becomes a flat disc where the
+outer wall ends. The finished solid is compared with the mesh; if they do not agree there is no CAD. The last line printed is then
+the reason (the page shows it) and the exit code is 1.
+"""
+import json, os, struct, subprocess, sys, time
+import numpy as np
+from scipy import ndimage
+from scipy.optimize import least_squares
+from scipy.spatial import cKDTree
+
+SOLID = os.environ.get('SCANNER_SOLID', '/usr/lib/scanner/scanner-solid')   # builds the solid (src/cad/solid.cpp)
+MAX_MEDIAN, MAX_90 = 0.25, 0.6   # mm between mesh and CAD; the gears measured have 0.13 and 0.33
+TAU = 2 * np.pi
+
+
+class NoCad(Exception):
+    pass
+
+
+def unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+def read_mesh(file):
+    """vertices, their normals and the triangles of the file `scanner mesh` writes"""
+    b = open(file, 'rb').read()
+    if b[:8] != b'SCMESH1\n':
+        raise NoCad('There is no mesh to make the CAD from')
+    nv, nt = struct.unpack_from('<6I', b, 8)[2:4]
+    v = np.frombuffer(b, '<f4', nv * 3, 32).reshape(-1, 3).astype(float)
+    t = np.frombuffer(b, '<u4', nt * 3, 32 + nv * 12).reshape(-1, 3)
+    if nt < 5000:
+        raise NoCad('The mesh has too little surface to measure')
+    fn = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+    n = np.stack([sum(np.bincount(t[:, k], fn[:, i], nv) for k in range(3)) for i in range(3)], 1)
+    return v, unit(n)
+
+
+def frame_of(m):
+    """rotation whose third row is m"""
+    x = unit(np.cross([0, 1, 0], m))
+    return np.array([x, np.cross(m, x), m])
+
+
+def robust(x, w=.25):
+    m = np.median(x)
+    for _ in range(8):
+        m = np.median(x[abs(x - m) < w])
+    return float(m)
+
+
+def circle(xy, r0, w=.35):
+    s = np.array([0, 0, r0], float)
+    for _ in range(4):
+        u = xy[abs(np.hypot(xy[:, 0] - s[0], xy[:, 1] - s[1]) - s[2]) < w]
+        if len(u) < 30:
+            return None
+        s = least_squares(lambda s: np.hypot(u[:, 0] - s[0], u[:, 1] - s[1]) - s[2], s, loss='soft_l1', f_scale=.05).x
+    return s
+
+
+def straighten(v, n, rng):
+    """the part with its axis on z and its biggest level face at z = 0; also the radius of its outer wall"""
+    pick = rng.choice(len(v), min(len(v), 60000), False)
+    a, na = v[pick], n[pick]
+    up = np.flatnonzero(na[:, 2] > .97)
+    if len(up) < 1500:
+        raise NoCad('No flat top face found: CAD works for round parts with flat faces for now')
+    best, face = 0, None
+    for i in rng.choice(up, 300):
+        g = (abs((a[up] - a[i]) @ na[i]) < .15) & (na[up] @ na[i] > .985)
+        if g.sum() > best:
+            best, face = g.sum(), up[g]
+    for _ in range(5):
+        o = a[face].mean(0)
+        m = np.linalg.svd(a[face] - o, full_matrices=False)[2][-1]
+        m *= np.sign(m[2])
+        face = up[(abs((a[up] - o) @ m) < .15) & (na[up] @ m > .98)]
+    R = frame_of(m)
+    b, nb = (a - o) @ R.T, na @ R.T
+    side = abs(nb[:, 2]) < .2
+    if side.sum() < 1000:
+        raise NoCad('No side walls found: the part is too flat to measure')
+    B, N = b[side][:, :2], unit(nb[side][:, :2])
+    best, c0 = 0, None                          # the normals of round walls all point at the axis
+    for _ in range(1500):
+        i, j = rng.integers(len(B), size=2)
+        M = np.c_[N[i], -N[j]]
+        if abs(np.linalg.det(M)) < .3:
+            continue
+        x = B[i] + np.linalg.solve(M, B[j] - B[i])[0] * N[i]
+        d = B - x
+        k = (abs(d[:, 0] * N[:, 1] - d[:, 1] * N[:, 0]) < .5).sum()
+        if k > best:
+            best, c0 = k, x
+    if c0 is None or best < .2 * len(B):
+        raise NoCad('The side walls are not round: CAD works for round parts for now')
+    r = np.hypot(*(B - c0).T)
+    out = ((B - c0) * N).sum(1) / r > .95
+    h, e = np.histogram(r[out], np.arange(1, 150, .2))
+    h = np.convolve(h / e[:-1], [1, 1, 1], 'same')
+    ro = float(e[np.flatnonzero(h > .35 * h.max()).max()] + .1)
+    q, qn = (v - o) @ R.T, n @ R.T
+    q[:, :2] -= c0
+    # the outer wall decides the direction of the axis: it is less hidden than the faces are short
+    w = q[(abs(np.hypot(*q[:, :2].T) - ro) < .9) & (abs(qn[:, 2]) < .3)]
+    if len(w) < 1000:
+        raise NoCad('Too little of the outer wall was scanned')
+    seen = len(np.unique((np.arctan2(w[:, 1], w[:, 0]) * 18 / np.pi).astype(int)))
+    if seen < 24:
+        raise NoCad('The outer wall is round only in part (%d of 36 directions): CAD works for whole round parts for now' % seen)
+    w = w[rng.choice(len(w), min(20000, len(w)), False)]
+
+    def off(s):
+        m = unit(np.array([s[2], s[3], 1.]))
+        d = w - [s[0], s[1], 0]
+        return np.linalg.norm(d - np.outer(d @ m, m), axis=1) - s[4]
+    s = least_squares(off, [0, 0, 0, 0, ro], loss='soft_l1', f_scale=.05).x
+    m2 = unit(np.array([s[2], s[3], 1.]))
+    if m2[2] > np.cos(np.radians(3)):           # a short wall cannot say it: the flat face then does
+        R2 = frame_of(m2)
+        q, qn = (q - [s[0], s[1], 0]) @ R2.T, qn @ R2.T
+    return q, qn, float(s[4])
+
+
+def underside(q, qn, ro):
+    """where the outer wall ends: in each direction, where it gets less than half as dense as it is further up"""
+    w = q[(abs(np.hypot(*q[:, :2].T) - ro) < .3) & (abs(qn[:, 2]) < .3)]
+    a = ((np.arctan2(w[:, 1], w[:, 0]) + np.pi) * 18 / np.pi).astype(int)
+    e, ends = np.arange(w[:, 2].min() - .2, w[:, 2].max() + .2, .2), []
+    for k in range(36):
+        h = np.histogram(w[a == k, 2], e)[0]
+        if h.sum() < 30:
+            continue
+        h = np.convolve(h, [1, 1, 1], 'same')
+        full = np.flatnonzero(h >= .5 * np.percentile(h[h > 0], 80))
+        gap = np.flatnonzero(np.diff(full) > 5)        # what lies further down is not this wall
+        ends.append(e[full[gap[-1] + 1] if len(gap) else full[0]] + .1)
+    return float(np.percentile(ends, 25))
+
+
+def measure(q, n, ro):
+    bottom = underside(q, n, ro)
+    k = (q[:, 2] > bottom + .1) & (np.hypot(*q[:, :2].T) < ro + 1)
+    p, n = q[k].copy(), n[k]
+    side, up = abs(n[:, 2]) < .3, n[:, 2] > .9
+    c = circle(p[side & (abs(np.hypot(*p[:, :2].T) - ro) < 1)][:, :2], ro)
+    p[:, :2] -= c[:2]
+    ro = float(c[2])
+    R, T = np.hypot(*p[:, :2].T), np.arctan2(p[:, 1], p[:, 0])
+    nr = (n[:, 0] * p[:, 0] + n[:, 1] * p[:, 1]) / np.maximum(R, 1e-9)
+
+    # levels: heights where upward faces pile up
+    h, e = np.histogram(p[up, 2], np.arange(bottom + 1, p[:, 2].max() + .3, .1))
+    hs, lev = np.convolve(h, [1, 1, 1], 'same'), []
+    for j in np.argsort(hs)[::-1]:
+        z = e[j] + .05
+        if hs[j] > 600 and all(abs(z - x) > 1.2 for x in lev):
+            lev.append(z)
+    lev = sorted(robust(p[up, 2][abs(p[up, 2] - z) < .4]) for z in lev)
+    if not lev:
+        raise NoCad('No level faces found')
+
+    # which level each ring of the part is at
+    rb, top = np.arange(0, ro, .1), []
+    for a in rb:
+        m = up & (R >= a) & (R < a + .1)
+        best = np.nan
+        for z in lev:
+            at = m & (abs(p[:, 2] - z) < .45)
+            if len(np.unique((T[at] * 8 / np.pi).astype(int))) >= 4 and at.sum() >= .2 * m.sum():
+                best = z
+        top.append(best)
+    rings, last = [], np.nan                   # [radius, level inside, level outside]
+    for a, z in zip(rb, top):
+        if np.isfinite(z):
+            if np.isfinite(last) and z != last:
+                lo, hi = min(z, last), max(z, last)
+                m = side & ((nr > .9) if last > z else (nr < -.9)) & (abs(R - a) < 1) & (p[:, 2] > lo + .6) & (p[:, 2] < hi - .5)
+                rings.append([robust(R[m]) if m.sum() >= 60 else float(a), last, z])
+            last = z
+    if not np.isfinite(last):
+        raise NoCad('No level faces found')
+    first = top[int(np.flatnonzero(np.isfinite(top))[0])]
+    edges = [0.] + [x[0] for x in rings] + [ro]
+    tops = [first] + [x[2] for x in rings]
+    if any(b - a < .3 for a, b in zip(edges, edges[1:])):
+        raise NoCad('The steps of the part are too close together to measure')
+    holes = find_holes(p, n, R, side, nr, edges, tops)
+    gear = find_teeth(p, n, R, T, side, tops, edges)
+    return dict(bottom=bottom, edges=edges, tops=tops, holes=holes, gear=gear), p
+
+
+def find_holes(p, n, R, side, nr, edges, tops):
+    found = []
+    m = side & (nr < -.8) & (R < .6 * edges[1]) & (p[:, 2] > tops[0] - 4)
+    if m.sum() > 60:                           # the bore
+        s = circle(p[m][:, :2], robust(R[m], .5))
+        if s is not None and np.hypot(s[0], s[1]) < .5:
+            found.append([*map(float, s)])
+    g, ro = .1, edges[-1]
+    N, O = int(2 * (ro + 2) / g), -(ro + 2)
+    grid = (np.indices((N, N)) + .5) * g + O
+    rr, small = np.hypot(*grid), []
+    for a, b, z in zip(edges[1:-1], edges[2:], tops[1:]):   # empty places in each level face, at the height of that face
+        if b - a < 3:
+            continue
+        m = (abs(p[:, 2] - z) < .45) & (n[:, 2] > .7) & (R > a - .5) & (R < b + .5)
+        D = np.zeros((N, N))
+        np.add.at(D, tuple(((p[m][:, :2] - O) / g).astype(int).T), 1)
+        D = ndimage.gaussian_filter(D, 3)
+        ring = (rr > a + .6) & (rr < b - .6)
+        lab, k = ndimage.label(ring & (D < .5 * np.median(D[ring])))
+        for l, box in enumerate(ndimage.find_objects(lab), 1):
+            w = (np.argwhere(lab[box] == l) + [s.start for s in box] + .5) * g + O
+            if len(w) * g * g < 3:
+                continue
+            c, r = w.mean(0), np.sqrt(len(w) * g * g / np.pi)
+            if np.hypot(*(w - c).T).max() > 1.25 * r + .15:
+                print('cad: an empty patch of %.0f mm2 at %.1f, %.1f is not round: left closed' % (len(w) * g * g, *c))
+                continue
+            small.append([float(c[0]), float(c[1]), float(r), float(z)])
+    return found + [x[:3] for x in even_holes(small, p)]
+
+
+def even_holes(h, p):
+    """equal holes on one circle get one size and equal angles; one that is missing is added only if the mesh is empty there"""
+    if len(h) < 3:
+        return h
+    x, y, r, z = np.array(h).T
+    rc, an = np.hypot(x, y), np.arctan2(y, x)
+    if np.ptp(rc) > .6 or np.ptp(r) > .5 or np.ptp(z) > .01:
+        return h
+    C, r0, z0 = float(np.median(rc)), float(np.median(r)), z[0]
+    for k in range(len(h), 13):
+        ph = np.angle(np.exp(1j * k * an).mean()) / k
+        spot = np.round((an - ph) * k / TAU).astype(int)
+        if abs((an - ph) - spot * TAU / k).max() * C > .4 or len(set(spot % k)) != len(h):
+            continue
+        face = p[abs(p[:, 2] - z0) < .45][:, :2]
+
+        def points(t, rad):
+            return (np.hypot(face[:, 0] - C * np.cos(t), face[:, 1] - C * np.sin(t)) < rad).sum() / rad ** 2
+        between = np.median([points(ph + TAU * (t + .5) / k, 1) for t in range(k)])
+        if any(points(ph + TAU * t / k, .7 * r0) > .3 * between for t in range(k) if t not in spot % k):
+            return h
+        print('cad: %d equal holes, %d of them seen whole' % (k, len(h)))
+        return [[float(C * np.cos(ph + TAU * t / k)), float(C * np.sin(ph + TAU * t / k)), r0, z0] for t in range(k)]
+    return h
+
+
+def find_teeth(p, n, R, T, side, tops, edges):
+    """teeth around the innermost step, straight or twisted"""
+    if len(tops) < 2 or tops[0] - tops[1] < 3:
+        return None
+    z0, z1, ra = tops[1], tops[0], edges[1]
+    m = side & (R > .7 * ra) & (R < ra + 1) & (p[:, 2] > z0 + 1) & (p[:, 2] < z1 - 1)
+    if m.sum() < 1000:
+        return None
+    t, z, r = T[m], p[m, 2], R[m]
+    if np.percentile(r, 95) - np.percentile(r, 5) < .6:
+        return None                            # a plain round wall
+    o = r > np.percentile(r, 75)
+    to, zo = t[o], z[o]
+
+    def strength(N, k):
+        return abs(np.exp(1j * N * (to - k * zo)).mean())
+    s, N, k = max((strength(N, k), N, k) for N in range(6, 61) for k in np.arange(-.08, .0801, .004))
+    for step in (.001, .0001):
+        k = max(np.arange(k - 5 * step, k + 5.5 * step, step), key=lambda x: strength(N, x))
+    if strength(N, k) < .6:
+        raise NoCad('The shape around the middle is neither round nor a regular ring of teeth')
+    ph = np.angle(np.exp(1j * N * (to - k * zo)).mean()) / N
+    f = abs((t - k * z - ph + np.pi / N) % (TAU / N) - np.pi / N)
+    near, far = r[f < .15 * np.pi / N], r[f > .9 * np.pi / N]
+    if min(len(near), len(far)) < 30:
+        raise NoCad('The teeth were not scanned well enough to measure')
+    tip, root = robust(near), robust(far)
+    if tip - root < .6:
+        return None
+    nt = abs(-n[m, 0] * np.sin(t) + n[m, 1] * np.cos(t))
+    flank = []
+    for a in np.arange(root + .4, tip - .15, max(.2, (tip - root) / 12)):
+        w = (abs(r - a) < .1) & (nt > .4)
+        if w.sum() > 20:
+            flank.append([float(a), float(np.median(f[w]))])
+    if len(flank) < 4:
+        raise NoCad('The sides of the teeth were not scanned well enough to measure')
+    half = [float(x) for x in np.polyval(np.polyfit(*np.array(flank).T, 2), np.linspace(root, tip, 6))]
+    if min(half) <= 0 or max(half) >= np.pi / N:
+        raise NoCad('The sides of the teeth were not scanned well enough to measure')
+    return dict(teeth=N, twist=float(k), phase=float(ph), tip=tip, root=root, half=half)
+
+
+def read_cad(file):
+    b = open(file, 'rb').read()
+    nv, nt = struct.unpack_from('<2I', b, 8)
+    v = np.frombuffer(b, '<f4', nv * 3, 16).reshape(-1, 3).astype(float)
+    return v[np.frombuffer(b, '<u4', nt * 3, 16 + nv * 24).reshape(-1, 3)]
+
+
+def distance(tri, p, rng):
+    """from points to the surface of the CAD, by points spread over it"""
+    area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    i = rng.choice(len(tri), 300000, p=area / area.sum())
+    u, w = np.sqrt(rng.random(len(i))), rng.random(len(i))
+    s = (1 - u)[:, None] * tri[i, 0] + (u * (1 - w))[:, None] * tri[i, 1] + (u * w)[:, None] * tri[i, 2]
+    n = unit(np.cross(tri[i, 1] - tri[i, 0], tri[i, 2] - tri[i, 0]))
+    d, j = cKDTree(s).query(p, k=6, workers=4)
+    plane = abs(((p[:, None] - s[j]) * n[j]).sum(2))
+    return np.where(d < 1, np.maximum(plane, np.sqrt(np.maximum(d ** 2 - plane ** 2 - .25, 0))), d).min(1)
+
+
+def main(mesh, out):
+    os.nice(10)                                # whatever moves or measures meanwhile goes first
+    t0, rng = time.time(), np.random.default_rng(0)
+    for f in ('cad.step', 'cad.bin', 'cad.json'):
+        if os.path.exists(os.path.join(out, f)):
+            os.remove(os.path.join(out, f))
+    print('cad: measuring', flush=True)
+    q, n, ro = straighten(*read_mesh(mesh), rng)
+    part, p = measure(q, n, ro)
+    down = part['bottom']                      # the underside at z = 0
+    part['tops'] = [z - down for z in part['tops']]
+    if part['gear']:
+        part['gear']['phase'] += part['gear']['twist'] * down
+    part['bottom'], p[:, 2] = 0., p[:, 2] - down
+    print('cad: building the solid', flush=True)
+    sizes, step, show = (os.path.join(out, f) for f in ('cad.json.part', 'cad.step.part', 'cad.bin.part'))
+    with open(sizes, 'w') as f:
+        json.dump(part, f)
+    r = subprocess.run([SOLID, sizes, step, show], capture_output=True, text=True)
+    if r.returncode:
+        print(r.stdout + r.stderr)
+        raise NoCad('The solid could not be built from the measured sizes')
+    d = distance(read_cad(show), p[rng.choice(len(p), min(len(p), 20000), False)], rng)
+    med, p90 = float(np.median(d)), float(np.percentile(d, 90))
+    print('cad: mesh to CAD: half within %.2f mm, 90%% within %.2f mm' % (med, p90), flush=True)
+    if med > MAX_MEDIAN or p90 > MAX_90:
+        raise NoCad('The CAD does not match the scan well enough (90%% within %.1f mm, %.1f needed): the part has shapes that are not supported yet' % (p90, MAX_90))
+    part.update(diameter=2 * part['edges'][-1], height=max(part['tops']), volume=float(r.stdout.split()[-1]), median=med, within90=p90, seconds=round(time.time() - t0, 1))
+    with open(sizes, 'w') as f:
+        json.dump(part, f)
+    for f in (step, show, sizes):              # cad.json last: once it is there, all of it is
+        os.replace(f, f[:-5])
+    print('cad: done in %.1f s' % (time.time() - t0))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit('usage: scanner-cad MESH.bin OUT_DIR')
+    try:
+        main(*sys.argv[1:])
+    except NoCad as e:
+        print(e)
+        sys.exit(1)
+    except Exception as e:                     # a shape nobody thought of: the details go to the log, the page gets a sentence
+        print('cad: %s: %s' % (type(e).__name__, e), file=sys.stderr, flush=True)
+        print('The sizes of this part could not be measured')
+        sys.exit(1)

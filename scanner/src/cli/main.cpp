@@ -72,6 +72,10 @@ int main(int argc, char** argv) {
   std::vector<double> full_tilts;
   auto* o_tilts = full->add_option("--tilts", full_tilts, "Also a full turn at each of these tilt angles, e.g. 20,-15 (default: motor.scan_tilts_deg; 0: level only)")->delimiter(',');
 
+  bool save_lines = false;
+  for (CLI::App* c : {full, scan})
+    c->add_flag("--save-lines", save_lines, "Also keep the pixels around the laser line of every picture (laser_lines/), for tests on a computer; default: capture.save_lines");
+
   double move_deg = 0;
   auto* move_cmd = app.add_subcommand("move", "Turn the disc by this many degrees (motor board on USB)");
   move_cmd->add_option("deg", move_deg, "Relative angle in degrees")->required()->check(CLI::Range(-360.0, 360.0));
@@ -98,6 +102,7 @@ int main(int argc, char** argv) {
   mesh_cmd->add_option("--scan", mesh_scan, "Scan directory")->capture_default_str();
   mesh_cmd->add_option("--out", mesh_out, "File to write")->required();
   mesh_cmd->add_option("--cut", mesh_opt.cut, "Points lower than this (mm) are the disc")->capture_default_str()->check(CLI::Range(0.0, 100.0));
+  mesh_cmd->add_option("--size", mesh_opt.size, "Size of the triangles (mm), 0.1 to 0.4; without it 0.2, with --poisson 0.27")->check(CLI::Range(0.1, 0.4));
   mesh_cmd->add_flag("--align", mesh_opt.align, "Fit the stations to each other by the shape of the object first (ICP)");
   mesh_cmd->add_flag("--poisson", mesh_opt.poisson, "One closed, smooth surface through all points (screened Poisson), cut back to where points are");
   mesh_cmd->add_flag("--keep-reflections", mesh_all, "Do not look for reflections");
@@ -167,6 +172,7 @@ int main(int argc, char** argv) {
     if (calibrate->parsed()) return run_calibrate(cfg, session_dir);
     if (tt_calib->parsed()) return run_turntable_calib(cfg);
     if (pose_cmd->parsed()) return run_pose(cfg, pose_out);
+    if (save_lines) cfg.capture.save_lines = true;
     if (scan->parsed()) return run_scan_pose(cfg, scan_out, scan_bench, scan_max_points, scan_line_test, scan_pose_file);
     if (mesh_cmd->parsed()) { mesh_opt.scan = mesh_scan; mesh_opt.out = mesh_out; mesh_opt.reflections = !mesh_all; return run_mesh(cfg, mesh_opt); }
     if (full->parsed()) {

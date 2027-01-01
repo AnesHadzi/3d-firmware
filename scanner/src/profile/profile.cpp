@@ -182,7 +182,7 @@ void merge_stats(ProfileStats& a, const ProfileStats& b) {
   a.unmatched_multi += b.unmatched_multi;
 }
 
-void write_profile_stats(const std::filesystem::path& file, size_t points, const ProfileStats& s, double elapsed_ms) {
+void write_profile_stats(const std::filesystem::path& file, size_t points, const ProfileStats& s, double elapsed_ms, double exposure_us, double gain) {
   std::ofstream f(file, std::ios::trunc);
   if (!f) throw std::runtime_error("cannot write " + file.string());
   f << "{\n"
@@ -198,8 +198,9 @@ void write_profile_stats(const std::filesystem::path& file, size_t points, const
     << "  \"gap_mean_mm\": " << num(s.gap_mean_mm) << ",\n"
     << "  \"reasons_cam0\": " << reasons_json(s.reasons_cam0) << ",\n"
     << "  \"reasons_cam1\": " << reasons_json(s.reasons_cam1) << ",\n"
-    << "  \"elapsed_ms\": " << num(elapsed_ms) << "\n"
-    << "}\n";
+    << "  \"elapsed_ms\": " << num(elapsed_ms);
+  if (gain > 0) f << ",\n  \"exposure_us\": " << num(exposure_us) << ",\n  \"gain\": " << num(gain);
+  f << "\n}\n";
   if (!f) throw std::runtime_error("write failed: " + file.string());
 }
 }  // namespace scanner

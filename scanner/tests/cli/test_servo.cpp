@@ -118,3 +118,31 @@ TEST(Servo, ARunningChannelTakesTheConfiguredFrequency) {
   EXPECT_EQ(get("duty_cycle"), "1400000");
   fs::remove_all(root);
 }
+
+// At a slow sweep one picture asks for less than 1 us more (0.066 deg = 0.66 us). Every such step must reach the servo: when small
+// ones were held back, the laser rested for a picture and then jumped twice as far.
+TEST(Servo, EverySmallStepOfASlowSweepReachesTheServo) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() / ("servo_small_" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  const fs::path ch = root / "pwmchip0" / "pwm0";
+  fs::create_directories(ch);
+  fs::create_directories(root / "1f00098000.pwm");
+  fs::create_directory_symlink(root / "1f00098000.pwm", root / "pwmchip0" / "device");
+  auto set = [&](const char* name, const char* v) { std::ofstream(ch / name) << v; };
+  auto duty = [&] { std::ifstream in(ch / "duty_cycle"); long v = 0; in >> v; return v; };
+  set("enable", "1"); set("period", "6666667"); set("duty_cycle", "1200000");
+  IoConfig io;
+  io.pwm_sysfs = root.string();
+  io.servo_pwm_hz = 150;
+  Servo servo(io);
+  servo.set_angle(60);
+  long last = duty();
+  EXPECT_EQ(last, 1200000);
+  for (int i = 1; i <= 30; ++i) {
+    servo.set_angle(60 + 0.066 * i);
+    EXPECT_NEAR(duty() - last, 660, 1) << "step " << i;
+    last = duty();
+  }
+  fs::remove_all(root);
+}

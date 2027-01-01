@@ -16,6 +16,7 @@ struct TrackParams {
   int lost_after = 1;            // consecutive frames below min_dots before the lock is dropped (then the next frame searches again; the search keeps the table frame)
   double max_rms_px = 1.0;       // a pose with a larger dot error is not trusted
   double acquire_gate_px = 6;    // blob-to-dot distance accepted while acquiring
+  bool find_cam1_turn = false;   // a search whose dots fit each camera but not both: look for a turn of camera 1 (camera_drift.hpp) and go on with it
 };
 // What one camera saw in one frame (tracking: the dots found in the windows; acquiring: every blob in the image).
 struct CamObs {
@@ -54,6 +55,8 @@ public:
   // What the last search for the turntable found (for the message when it fails): blobs per camera, stereo points, ring inliers.
   struct AcquireInfo { int blobs0 = 0, blobs1 = 0, paired = 0, ring = 0, matched = 0; };
   AcquireInfo acquire_info() const { return info_; }
+  // find_cam1_turn: the last search found the dots in both cameras, but no small turn brings the two together: the cameras have moved.
+  bool cameras_apart() const { return cameras_apart_; }
   void reset() { locked_ = false; rebase_ = false; have_theta_ = false; rate_deg_s_ = 0; have_prev_ = false; have_prev2_ = false; lost_ = 0; }
   // Calibration: measure the turn about this axis frame (axis <- rig) from now on; the turn counter restarts at 0.
   // The disc center's offset from the axis (disc frame, from the turntable calibration): a search uses it to pick the
@@ -71,6 +74,12 @@ private:
   // dot positions that look alike (the index dots are all the same size, 90 deg apart) are told apart by it.
   bool label_shifted(const std::vector<DotMeas>& meas, const std::vector<char>& kept) const;
   bool acquire(const CamObs& c0, const CamObs& c1, PoseSolution& sol, std::vector<DotMeas>& meas, bool have_expect, double expect_deg) const;
+  bool good(const PoseSolution& s) const { return s.ok && s.n_used[0] + s.n_used[1] >= p_.min_dots && s.rms_px <= p_.max_rms_px; }
+  bool acquire_turned(const CamObs& c0, const CamObs& c1, PoseSolution& sol, std::vector<DotMeas>& meas, bool have_expect, double expect_deg);
+  StereoModel calibrated_;   // m_ may have camera 1 turned
+  mutable std::vector<DotMeas> wide_; mutable Rigid wide_pose_;   // of the last search: the dots as matched with a wide gate
+  bool cameras_apart_ = false, apart_before_ = false;
+  int failed_searches_ = 0;
   StereoModel m_; DotTable table_; Rigid axis_from_rig_; TrackParams p_;
   double ring_r_ = 87.5, ring_dz_ = -2.5;
   cv::Vec2d offset_{0, 0};

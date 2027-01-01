@@ -83,6 +83,7 @@ canvas.cov{width:100%;height:auto;display:block;background:var(--bg);border:1px 
 .rep-table td.note{white-space:normal;text-align:left;color:var(--muted)}
 h2+.kv,h2+div>.kv:first-child{margin-top:8px}
 #cutMm{width:64px}
+#meshSize{width:76px}
 .table{width:100%;min-width:620px;border-collapse:collapse}
 .table th{text-align:left;font-weight:400;color:var(--muted);padding:12px 16px}
 .table td{padding:12px 16px;border-top:1px solid var(--line)}

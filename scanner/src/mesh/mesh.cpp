@@ -67,6 +67,13 @@ void keep_only(Points& p, const std::vector<uint8_t>& keep, int threads) {
   });
 }
 
+void set_size(Options& o, double mm) {
+  const double finer = 0.2 / mm;
+  if (o.poisson) o.poisson_cell = mm;
+  else { o.voxel = 2 * mm; o.fine = std::max(mm, 0.2 * finer); o.rounds = std::max(1, int(std::lround(5 * finer * finer))); }
+  o.min_triangles = uint32_t(std::lround(100 * finer * finer));   // the same area
+}
+
 Mesh build(Points& p, Poses poses, const Options& o, const Progress& progress, Alignment* aligned) {
   const auto say = [&](const char* s) { if (progress) progress(s); };
   if (o.align) {

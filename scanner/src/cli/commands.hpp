@@ -29,8 +29,8 @@ struct ServeOptions {
   std::string cli = "/proc/self/exe";
   std::string config_error;   // the settings file could not be read: the page says so
 };
-// The mesh of a saved scan (scan.ply and poses.csv in `scan`), with calib.json as it is now -> one file for the web page (web/device_mesh.js).
-struct MeshCmdOptions { std::filesystem::path scan = "/run/scanner/scan", out; double cut = 1.5; bool reflections = true, align = false, poisson = false; int threads = 4; };
+// The mesh of a saved scan (scan.ply and poses.csv in `scan`), with calib.json as it is now -> one file for the web page (web/device_mesh.js). size: of the triangles, mm, 0 = the usual.
+struct MeshCmdOptions { std::filesystem::path scan = "/run/scanner/scan", out; double cut = 1.5, size = 0; bool reflections = true, align = false, poisson = false; int threads = 4; };
 inline constexpr const char* kMeshMagic = "SCMESH1\n";
 int run_mesh(const Config& cfg, const MeshCmdOptions& o);
 // Web UI server (never touches the hardware itself; runs this program as a child for every hardware action).

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(scanner VERSION 1.1.13 LANGUAGES CXX)
+project(scanner VERSION 1.1.21 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,8 +30,16 @@ add_subdirectory(src)
 add_subdirectory(tests)
 
 install(TARGETS scanner RUNTIME DESTINATION /usr/bin)
+# The CAD library comes along in the package: an update may not need packages that the scanner does not have (tools/scanner-update).
+set(CAD_LIBS /usr/lib/scanner/cad-libs)
+install(TARGETS scanner-solid RUNTIME_DEPENDENCIES PRE_INCLUDE_REGEXES "libTK" "libfreeimage" "libjxrglue" "libjpegxr" "libraw" PRE_EXCLUDE_REGEXES ".*"
+        RUNTIME DESTINATION /usr/lib/scanner LIBRARY DESTINATION ${CAD_LIBS})
+install(FILES /usr/share/doc/libocct-foundation-7.8/copyright DESTINATION /usr/share/doc/scanner RENAME LICENSE.OpenCASCADE)
+install(FILES /usr/share/doc/libfreeimage3/copyright DESTINATION /usr/share/doc/scanner RENAME LICENSE.FreeImage)
+install(FILES /usr/share/doc/libraw23t64/copyright DESTINATION /usr/share/doc/scanner RENAME LICENSE.LibRaw)
+install(FILES /usr/share/doc/libjxr0t64/copyright DESTINATION /usr/share/doc/scanner RENAME LICENSE.jxrlib)
 install(FILES config/scanner.json DESTINATION /etc/scanner)
-install(PROGRAMS tools/hw_check.sh tools/scanner-update DESTINATION /usr/lib/scanner)
+install(PROGRAMS tools/hw_check.sh tools/scanner-update src/cad/scanner-cad DESTINATION /usr/lib/scanner)
 install(FILES third_party/poisson/LICENSE DESTINATION /usr/share/doc/scanner RENAME LICENSE.PoissonRecon)
 install(FILES pico/main.py DESTINATION /usr/share/scanner/pico)
 install(FILES config/update-key.pem DESTINATION /usr/share/scanner)
@@ -50,10 +58,12 @@ set(CPACK_PACKAGE_CONTACT "scanner maintainers <root@localhost>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Raspberry Pi 5 stereo laser 3D scanner control program")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE arm64)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS ${CAD_LIBS})
 # Shlibdeps adds the library deps (incl. libcpp-httplib0.18); libjs-three is
-# not linked but is served by the web UI at /three; openssl verifies update files.
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libjs-three, openssl")
+# not linked but is served by the web UI at /three; openssl verifies update files; scanner-cad is Python.
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libjs-three, openssl, python3-numpy, python3-scipy")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_COMPRESSION_TYPE xz)   # with the CAD library gzip comes close to the size limit of an update (64 MB)
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "")
 # /etc files are conffiles automatically; listed explicitly for clarity.
 file(WRITE ${CMAKE_BINARY_DIR}/conffiles "/etc/scanner/scanner.json\n/etc/udev/rules.d/99-scanner-pwm.rules\n/etc/udev/rules.d/99-scanner-motor.rules\n/etc/sudoers.d/scanner\n")

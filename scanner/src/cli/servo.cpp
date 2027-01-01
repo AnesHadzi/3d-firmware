@@ -78,7 +78,7 @@ void Servo::glide_to(double deg) {
 void Servo::set_angle(double deg) {
   const double us = servo_pulse_us(io_, deg);
   std::lock_guard<std::mutex> l(m_);
-  if (done_ || std::fabs(us - last_us_) < 1.0) return;
+  if (done_ || us == last_us_) return;   // every small step goes out: a slow sweep asks for under 1 us per picture
   write_pulse(us);
   last_us_ = us;
 }

@@ -12,8 +12,8 @@ enum class LineAxis { Rows, Cols };
 struct PeakParams {
   double threshold = 160;           // counts of the raw picture, black level (about 60) and room light included
   // scan: the room light is taken away first (a picture of the station with the laser off, at the scan's exposure), and a line must
-  // stand this many counts above it, instead of `threshold`. 0: no such picture, `threshold` on the raw one.
-  double laser_off_threshold = 30;
+  // stand this many counts above it, more where the picture is bright (light_limits), instead of `threshold`. 0: no such picture, `threshold` on the raw one.
+  double laser_off_threshold = 20;
   double min_contrast = 2.0; double second_peak_ratio = 0.5; int split_radius = 40;
   double far_peak_ratio = 0.8; double max_asymmetry = 2.0; double asym_slack = 0.15; int max_run = 40;
   PeakMethod method = PeakMethod::Centroid; double auto_fwhm = 4.0;
@@ -28,9 +28,14 @@ struct PeakParams {
   double tail_level = 0.15;
   // Gaussian sigma of a smoothing over neighboring lines before that (0 = none): 0.054 -> 0.036 mm, mixes about 0.15 mm of surface.
   double smooth_px = 0.7;
-  // method = Steger: the ridge of the picture smoothed with this sigma in both directions, looked for across the line whatever
-  // its slant. Averages the speckle of a wide or dim line better. Lines without a clear ridge use tail_level and smooth_px.
-  double steger_sigma = 3.0;
+  // method = Steger: the ridge of the smoothed picture, looked for across the line whatever its slant. Lines without a clear
+  // ridge use tail_level and smooth_px.
+  double steger_sigma = 3.0;       // sigma along the search direction (across the laser line), pixels: more takes in the light beside the line, which fills valleys
+  double steger_along = NAN;       // sigma over the neighboring lines: more rounds the edges that cross the laser line; 0 = none, NaN = the same as steger_sigma
+  // scan: a peak must be part of a line: this many of the 4 lines before and the 4 after it have their peak in the same place.
+  // Glitter and noise, each a bright pixel of its own, are dropped (in camera 1 they also cost the true points they happen to
+  // match), and a line whose brightest pixel was one is searched again where its neighbors have the laser. 0: off.
+  int line_support = 0;
   double roi_margin_px = 100;       // scan: search the laser on the turntable's disc and this far around it (<= 0: whole line)
 };
 // Per line, the part of it that is searched: [lo, hi). Empty (hi <= lo): the line has no laser.
@@ -48,7 +53,9 @@ struct Peaks {
   size_t size() const { return reason.size(); }
 };
 // laser_on: raw frame. laser_off: background frame or nullptr. Port of oak4dpr laserline.find_peaks.
-Peaks find_peaks(const Image16& laser_on, const Image16* laser_off, const PeakParams& p, LineAxis axis, const LaserRoi* roi = nullptr);
+// limits (light_limits, with laser_off only): a pixel not brighter than this above laser_off is noise: no peak and no second peak.
+Peaks find_peaks(const Image16& laser_on, const Image16* laser_off, const PeakParams& p, LineAxis axis, const LaserRoi* roi = nullptr,
+                 const Image16* limits = nullptr);
 // Pixel coordinate (x, y) of line i's peak.
 inline void peak_pixel(const Peaks& pk, size_t i, double& x, double& y) {
   if (pk.axis == LineAxis::Rows) { x = pk.pos[i]; y = double(i); } else { x = double(i); y = pk.pos[i]; }

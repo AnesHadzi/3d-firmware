@@ -1,6 +1,6 @@
 // Run: node tests/web/status_check.mjs
 import assert from 'node:assert/strict';
-import { scanText, parseTilts, tiltsShown, scanTime, jobClock, outcome, calibrated } from '../../web/status.js';
+import { scanText, parseTilts, tiltsShown, scanTime, jobClock, outcome, calibrated, movedText } from '../../web/status.js';
 
 const job = (name, state, log = [], more = {}) => ({ name, state, log, exit_code: state === 'done' ? 0 : 1, cancelled: false, ...more });
 const st = (j, more = {}) => ({ job: j, calib: { cameras: true, turntable: true }, ...more });
@@ -51,6 +51,14 @@ assert.equal(scanText(st(job(null, 'idle')), false), 'Ready');
 assert.equal(calibrated({ cameras: true, turntable: true, plane: false }), true);
 assert.equal(calibrated({ cameras: true, turntable: false, plane: true }), false);
 assert.equal(calibrated(null), false);
+// A bumped camera: the button asks for a calibration again.
+const bumped = { cameras: true, turntable: true, cameras_moved: { deg: 0.1 } };
+assert.equal(calibrated(bumped), false);
+assert.equal(calibrated({ ...bumped, cameras_moved: null }), true);
+assert.match(movedText(bumped), /has moved since the calibration \(0\.10°\).*Start over/);
+assert.match(movedText({ ...bumped, cameras_moved: { deg: null } }), /since the calibration\. Check/);
+assert.equal(movedText({ cameras: true, turntable: true }), '');
+assert.equal(scanText({ job: job(null, 'idle'), calib: bumped }, false), 'A camera has moved: calibrate again');
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: true, turntable: false } }, false), 'Calibrate the turntable first');
 assert.equal(scanText({ job: job(null, 'idle'), calib: { cameras: false, turntable: false } }, false), 'Calibrate the cameras first');
 // the tilt angles typed for a scan; 0 is always scanned, so it may be there or not
@@ -69,6 +77,7 @@ assert.match(parseTilts('a', -30, 30).error, /number/);
 assert.match(parseTilts('5 6 7 8 9', -30, 30).error, /4/);
 
 // an angle that was left out is told with the result
+assert.match(outcome(job('scan', 'done', ['scan: laser pictures: exposure 11.5 ms, gain 4.0, chosen by the scanner']), true), /^Done · saved .* · exposure 11.5 ms, gain 4.0$/);
 const left = job('scan', 'done', ['scan: 9 points', 'scan: NOTE 25 deg left out: the dots are not visible there', 'scan: NOTE 25 deg left out: the dots are not visible there', 'scan: NOTE 28 deg scanned at 26.5 deg: the arm came no closer']);
 assert.equal(scanText(st(left), true), 'Done · saved on this computer · 25° left out: the dots are not visible there · 28° scanned at 26.5°: the arm came no closer');
 console.log('status ok');
